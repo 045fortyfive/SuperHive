@@ -4685,6 +4685,20 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
    *   在房间里发「允许 / 拒绝」给邮箱的主人，批了才由服务端改，结果以回执写回房间。
    *   整箱的按申请时数到的那些算（只到当时最大的那封），批准前才到的新邮件不会被一起标掉。
    */
+  /**
+   * 每个任务（按触发它的那条消息算）里 Agent 已经直接改掉的封数：拆成好几次、每次 50 封以内，
+   * 累计超过 50 封后面的照样要房主批准。只在内存里，留最近的几百个任务
+   */
+  const mailDirectMarks = new Map<string, number>();
+  function addDirectMarks(taskId: string, delta: number): void {
+    const next = (mailDirectMarks.get(taskId) ?? 0) + delta;
+    mailDirectMarks.delete(taskId);
+    mailDirectMarks.set(taskId, Math.max(0, next));
+    while (mailDirectMarks.size > 500) {
+      mailDirectMarks.delete(mailDirectMarks.keys().next().value!);
+    }
+  }
+
   async function markMailForAgent(agent: Participant, input: AgentMailMark) {
     const { parent } = mailTask(agent);
     const mailbox = mailHub.pick(agent.roomId, input.mailbox);
@@ -4710,8 +4724,21 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         );
       }
       const seen = input.seen ?? true;
-      if (uids.length <= MAIL_MARK_DIRECT_MAX) return direct({ seen, uids }, "markIds");
-      return requestMailMark(agent, parent, mailbox, { kind: "ids", seen, uids });
+      // 同一个任务里直接改的累计算：先占上这次的封数（并发调用也绕不过），做完按实际改了的算
+      if ((mailDirectMarks.get(parent.id) ?? 0) + uids.length <= MAIL_MARK_DIRECT_MAX) {
+        addDirectMarks(parent.id, uids.length);
+        try {
+          const result = await direct({ seen, uids }, "markIds");
+          addDirectMarks(parent.id, result.done - uids.length);
+          return result;
+        } catch (error) {
+          addDirectMarks(parent.id, -uids.length);
+          throw error;
+        }
+      }
+      // 批准可能晚到一天：申请时记下 UIDVALIDITY，收件箱这期间重建过就不改（id 指的已经是别的信）
+      const { validity } = await mailHub.unread(mailbox);
+      return requestMailMark(agent, parent, mailbox, { kind: "ids", seen, uids, validity });
     }
     if (input.all) {
       if (input.seen === false) {
@@ -4737,9 +4764,14 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         validity: count.validity,
       });
     }
-    const last = mailHub.lastMark(mailbox);
-    if (!last) {
+    if (!mailHub.lastMark(mailbox)) {
       throw new HiveError("MAIL_NOTHING_TO_UNDO", serverText("error.mail.markNothingToUndo"));
+    }
+    // 收件箱重建过的，记下的邮件 id 已经对不上：申请前就说清楚，不要批了才失败
+    const counted = await mailHub.unread(mailbox);
+    const last = mailHub.lastMark(mailbox);
+    if (!last || last.validity !== counted.validity) {
+      throw new HiveError("MAIL_MESSAGE_MOVED", serverText("error.mail.markValidity"));
     }
     if (last.done <= MAIL_MARK_DIRECT_MAX) return direct({ undo: true }, "undo");
     return requestMailMark(agent, parent, mailbox, {
@@ -4751,7 +4783,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   }
 
   type MailMarkPlan =
-    | { kind: "ids"; seen: boolean; uids: number[] }
+    | { kind: "ids"; seen: boolean; uids: number[]; validity: string }
     | { kind: "all"; seen: true; count: number; upTo: number; validity: string }
     | { kind: "undo"; seen: boolean; count: number; at: string };
 
@@ -4850,7 +4882,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         }
         const work =
           plan.kind === "ids"
-            ? mailHub.mark(current, { seen: plan.seen, uids: plan.uids, agent: agent.username })
+            ? mailHub.mark(current, {
+                seen: plan.seen,
+                uids: plan.uids,
+                validity: plan.validity,
+                agent: agent.username,
+              })
             : plan.kind === "all"
               ? mailHub.mark(current, {
                   seen: true,
@@ -4873,7 +4910,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
             mailFlagsChanged(result);
             if (result.error) {
               receipt(
-                serverText("mail.markPartial", {
+                serverText(plan.kind === "undo" ? "mail.undoPartial" : "mail.markPartial", {
                   mailbox: result.mailbox,
                   action: markAction(result.seen),
                   total: result.total,
@@ -4882,6 +4919,21 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
                   error: result.error,
                 }),
               );
+              return;
+            }
+            // 撤销完了没有可以再撤的；一封都没改时上一次记的还是更早那次，都不提「撤销这次」
+            if (plan.kind === "undo") {
+              receipt(
+                serverText("mail.undone", {
+                  mailbox: result.mailbox,
+                  count: result.done,
+                  action: markAction(result.seen),
+                }),
+              );
+              return;
+            }
+            if (result.done === 0) {
+              receipt(serverText("mail.markNoop", summary));
               return;
             }
             receipt(

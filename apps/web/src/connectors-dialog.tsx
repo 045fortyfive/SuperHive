@@ -860,6 +860,7 @@ type UnreadState =
  *   免得一直连邮箱服务器。
  * - 点了先确认，写明哪个邮箱、几封；只标到数的时候那封，确认之后才到的新邮件不会被一起标掉。
  * - 中途断了写明标好了几封（停在哪封对人没用，不写），「接着标」只改剩下的；接着标完的和前面的算同一次，撤销一起撤。
+ * - 撤销断在半路写「没撤完」，给「接着撤销」；绝不给「接着标」（那会把刚改回未读的又标掉）。
  */
 function MailUnread({
   base,
@@ -873,8 +874,14 @@ function MailUnread({
   const timeOptions = useTimeOptions();
   const [state, setState] = useState<UnreadState>({ kind: "loading" });
   const [busy, setBusy] = useState<"mark" | "undo">();
-  /** 上一次「全部标为已读」没做完：写明标好了几封，给「接着标」（照原来数的那些标，之后到的新邮件不算） */
-  const [partial, setPartial] = useState<{ result: MailMarkResult; count?: MailUnreadResponse }>();
+  /**
+   * 上一次没做完：「全部标为已读」断了给「接着标」（只照原来数的那些标，之后到的新邮件不算，所以必须带着 count）；
+   * 撤销断了给「接着撤销」
+   */
+  const [partial, setPartial] = useState<
+    | { kind: "mark"; result: MailMarkResult; count: MailUnreadResponse }
+    | { kind: "undo"; result: MailMarkResult }
+  >();
   const [error, setError] = useState<string>();
 
   const load = useCallback(
@@ -896,31 +903,40 @@ function MailUnread({
     });
   }, [load, mailbox.address]);
 
-  const run = async (kind: "mark" | "undo", count?: MailUnreadResponse) => {
+  const finish = async (work: () => Promise<MailMarkResult>, kind: "mark" | "undo") => {
     setBusy(kind);
     setError(undefined);
     try {
-      const result = await markMailbox(
-        base,
-        adminToken,
-        mailbox.id,
-        kind === "undo"
-          ? { undo: true }
-          : {
-              all: true,
-              ...(count?.upTo ? { upTo: count.upTo } : {}),
-              ...(count?.validity ? { validity: count.validity } : {}),
-            },
-      );
-      setPartial(result.error ? { result, ...(count ? { count } : {}) } : undefined);
-      if (result.done > 0) emitMailFlagsChanged(mailbox.address);
-      await load();
+      return await work();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
+      return undefined;
     } finally {
+      // 出错了也重新数：收件箱重建过时拿到新的 UIDVALIDITY，不然按钮一直带着旧的、怎么点都失败
+      await load();
       setBusy(undefined);
     }
   };
+
+  const markAllAgain = (count: MailUnreadResponse) =>
+    finish(async () => {
+      const result = await markMailbox(base, adminToken, mailbox.id, {
+        all: true,
+        upTo: count.upTo,
+        validity: count.validity,
+      });
+      setPartial(result.error ? { kind: "mark", result, count } : undefined);
+      if (result.done > 0) emitMailFlagsChanged(mailbox.address);
+      return result;
+    }, "mark");
+
+  const undo = () =>
+    finish(async () => {
+      const result = await markMailbox(base, adminToken, mailbox.id, { undo: true });
+      setPartial(result.error ? { kind: "undo", result } : undefined);
+      if (result.done > 0) emitMailFlagsChanged(mailbox.address);
+      return result;
+    }, "undo");
 
   const markAll = async (count: MailUnreadResponse) => {
     const confirmed = await confirmAction({
@@ -933,7 +949,7 @@ function MailUnread({
       ),
       confirmLabel: t("全部标为已读"),
     });
-    if (confirmed) await run("mark", count);
+    if (confirmed) await markAllAgain(count);
   };
 
   const count = state.kind === "ready" ? state.count : undefined;
@@ -980,26 +996,30 @@ function MailUnread({
       {last && !partial && (
         <div className="mail-unread-row mail-unread-last">
           <span>
-            {last.seen
-              ? last.agent
-                ? t("{0} {1} 把 {2} 封标为已读", lastParams)
-                : t("{0} 把 {2} 封标为已读", lastParams)
-              : last.agent
-                ? t("{0} {1} 把 {2} 封改回未读", lastParams)
-                : t("{0} 把 {2} 封改回未读", lastParams)}
+            {last.undoStopped
+              ? last.seen
+                ? t("撤销没做完：还有 {0} 封没改回未读", { 0: last.done.toLocaleString() })
+                : t("撤销没做完：还有 {0} 封没改回已读", { 0: last.done.toLocaleString() })
+              : last.seen
+                ? last.agent
+                  ? t("{0} {1} 把 {2} 封标为已读", lastParams)
+                  : t("{0} 把 {2} 封标为已读", lastParams)
+                : last.agent
+                  ? t("{0} {1} 把 {2} 封改回未读", lastParams)
+                  : t("{0} 把 {2} 封改回未读", lastParams)}
           </span>
           <Button
             size="sm"
             variant="ghost"
             loading={busy === "undo"}
             disabled={Boolean(busy)}
-            onClick={() => void run("undo")}
+            onClick={() => void undo()}
           >
-            {t("撤销这次")}
+            {last.undoStopped ? t("接着撤销") : t("撤销这次")}
           </Button>
         </div>
       )}
-      {partial && (
+      {partial?.kind === "mark" && (
         <div className="im-problem warning" role="status">
           <strong>
             {t("没标完：{0} 封里标好了 {1} 封", {
@@ -1018,9 +1038,35 @@ function MailUnread({
               variant="primary"
               loading={busy === "mark"}
               disabled={Boolean(busy)}
-              onClick={() => void run("mark", partial.count)}
+              onClick={() => void markAllAgain(partial.count)}
             >
               {t("接着标")}
+            </Button>
+          </div>
+        </div>
+      )}
+      {partial?.kind === "undo" && (
+        <div className="im-problem warning" role="status">
+          <strong>
+            {t("没撤完：{0} 封里改回了 {1} 封", {
+              0: partial.result.total.toLocaleString(),
+              1: partial.result.done.toLocaleString(),
+            })}
+          </strong>
+          <p>
+            {serverString(partial.result.error, t("邮箱服务器没改成。"))}
+            <br />
+            {t("点「接着撤销」只改回剩下的，改回了的不会重复改。")}
+          </p>
+          <div>
+            <Button
+              size="sm"
+              variant="primary"
+              loading={busy === "undo"}
+              disabled={Boolean(busy)}
+              onClick={() => void undo()}
+            >
+              {t("接着撤销")}
             </Button>
           </div>
         </div>

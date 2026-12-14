@@ -538,9 +538,13 @@ function uidOf(id: string): number {
 }
 
 /** 提醒里记下的 UIDVALIDITY 和收件箱现在的不一样：同一个 id 已经是别的信了 */
-function checkValidity(box: { uidValidity: bigint }, validity: string | undefined): void {
+function checkValidity(
+  box: { uidValidity: bigint },
+  validity: string | undefined,
+  key: "error.mail.messageMoved" | "error.mail.markValidity" = "error.mail.messageMoved",
+): void {
   if (validity !== undefined && String(box.uidValidity) !== validity) {
-    throw new MailError(serverText("error.mail.messageMoved"));
+    throw new MailError(serverText(key));
   }
 }
 
@@ -822,6 +826,8 @@ export type MailMarkOutcome = {
   done: number;
   /** 实际改了的邮件 id：撤销时原样改回去 */
   changed: number[];
+  /** 中途断了：要改但还没改的邮件 id（撤销断在半路时留着接着撤） */
+  pending: number[];
   unread?: number;
   error?: ServerText;
   stoppedAt?: string;
@@ -846,7 +852,8 @@ export async function markMail(
     clients,
     "inbox",
     async (client, box) => {
-      checkValidity(box, input.validity);
+      // 收件箱重建过：邮件 id 全变了，一封都不改（和「这条提醒里的邮件对不上了」分开说）
+      checkValidity(box, input.validity, "error.mail.markValidity");
       const validity = String(box.uidValidity);
       let targets: number[];
       if (input.all) {
@@ -905,6 +912,8 @@ export async function markMail(
         total: targets.length,
         done: changed.length,
         changed,
+        // 按批顺序改、断在第一批失败的地方：没改的就是后面这些
+        pending: targets.slice(changed.length),
         ...(unread === undefined ? {} : { unread }),
         ...(failure ?? {}),
       };

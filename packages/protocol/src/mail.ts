@@ -264,6 +264,8 @@ export type MailLastMark = {
   at: string;
   /** 谁做的：房主在网页上点的没有；Agent 代做的写 Agent 名字 */
   agent?: string;
+  /** 撤销这一次时断在了半路：done 是还没改回去的封数，再撤销一次接着改回 */
+  undoStopped?: boolean;
 };
 
 /** 网页的「全部标为已读」和「撤销」：只认这两种，单封的照旧用 /messages/:uid/flags */
@@ -294,7 +296,7 @@ export type MailMarkResult = {
   total: number;
   /** 实际改了几封 */
   done: number;
-  /** 接着上一次没标完的整箱做：前面那几次已经标好的封数（已经算进 total、done） */
+  /** 接着上一次没做完的做（整箱标已读、撤销）：前面那几次已经改好的封数（已经算进 total、done） */
   previous?: number;
   /** 收件箱现在还有几封未读（查不到时不带） */
   unread?: number;

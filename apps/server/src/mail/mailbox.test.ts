@@ -426,7 +426,7 @@ describe("邮箱操作", () => {
 
       await expect(
         markMail(QQ, clients, { seen: true, all: {}, validity: "8" }),
-      ).rejects.toMatchObject({ text: { key: "error.mail.messageMoved" } });
+      ).rejects.toMatchObject({ text: { key: "error.mail.markValidity" } });
       server.searchFails = true;
       await expect(markMail(QQ, clients, { seen: true, all: {} })).rejects.toMatchObject({
         text: { key: "error.mail.searchFailed" },
@@ -1589,6 +1589,17 @@ describe("邮箱连接器接进房间", () => {
     await until(() => [mails[0]!, ...mails.slice(3)].every((item) => !item.seen) || undefined);
     expect(mails[1]!.seen && mails[2]!.seen).toBe(true);
     expect(late.seen).toBe(false);
+    // 撤销好了的回执不再叫人「撤销这次」：已经没有可撤的了
+    const undone = await until(() =>
+      rd.events.find(
+        (event) =>
+          event.type === "message.created" &&
+          event.message.kind === "receipt" &&
+          event.message.content.includes("撤销好了"),
+      ),
+    );
+    expect(undone.message.content).toContain("✅ bot@qq.com：撤销好了，58 封已经改回未读。");
+    expect(undone.message.content).not.toContain("撤销这次");
 
     // 超过 50 封的指定 id 也要批
     const many = await call(client, "hive_mail_mark", {
@@ -1605,6 +1616,190 @@ describe("邮箱连接器接进房间", () => {
       )
     ).message as ChatMessage;
     expect(manyQuestion.content).toContain(`邮件 id：${mails[0]!.uid}:${mails[54]!.uid}`);
+    await client.close();
+  });
+
+  it("撤销断在半路：剩下的留着接着撤，封数连上前面的；回执说「再撤销一次」，不说「再做一次」", async () => {
+    const { server, api, join, connect } = await start();
+    await join("rd", "human");
+    const mailbox = await connect();
+    const count = MAIL_MARK_BATCH * 2 + 100;
+    const mails = Array.from({ length: count }, (_, index) =>
+      server.deliver({ from: `s${index}@example.com`, subject: `#${index}` }),
+    );
+    expect((await api("POST", `/api/mail/${mailbox.id}/mark`, { all: true })).body).toMatchObject({
+      done: count,
+    });
+
+    // 撤销到第 2 批断开：改回了一批，剩下的还记着
+    server.failStoreAt = server.storeCommands.length + 1;
+    const first = await api("POST", `/api/mail/${mailbox.id}/mark`, { undo: true });
+    expect(first.body).toMatchObject({ seen: false, total: count, done: MAIL_MARK_BATCH });
+    expect(first.body.error).toBeTruthy();
+    server.failStoreAt = undefined;
+    expect(mails.filter((item) => !item.seen)).toHaveLength(MAIL_MARK_BATCH);
+    expect((await api("GET", `/api/mail/${mailbox.id}/unread`)).body.lastMark).toMatchObject({
+      seen: true,
+      done: count - MAIL_MARK_BATCH,
+      undoStopped: true,
+    });
+
+    // 再撤一次：接着改回剩下的，全部回到未读；封数连上前面的
+    const rest = await api("POST", `/api/mail/${mailbox.id}/mark`, { undo: true });
+    expect(rest.body).toMatchObject({
+      seen: false,
+      total: count,
+      done: count,
+      previous: MAIL_MARK_BATCH,
+    });
+    expect(rest.body.error).toBeUndefined();
+    expect(mails.every((item) => !item.seen)).toBe(true);
+    expect((await api("GET", `/api/mail/${mailbox.id}/unread`)).body.lastMark).toBeUndefined();
+    expect((await api("POST", `/api/mail/${mailbox.id}/mark`, { undo: true })).status).toBe(409);
+
+    // 没撤完的记录不会被下一次「全部标为已读」当成没标完的接着做
+    await api("POST", `/api/mail/${mailbox.id}/mark`, { all: true });
+    server.failStoreAt = server.storeCommands.length + 1;
+    await api("POST", `/api/mail/${mailbox.id}/mark`, { undo: true });
+    server.failStoreAt = undefined;
+    const again = await api("POST", `/api/mail/${mailbox.id}/mark`, { all: true });
+    expect(again.body).toMatchObject({ total: MAIL_MARK_BATCH, done: MAIL_MARK_BATCH });
+    expect(again.body.previous).toBeUndefined();
+
+    // 收件箱重建过：撤销报专门的一句（不借用「这条提醒里的邮件对不上了」），也不再记得
+    server.validity = 8n;
+    const moved = await api("POST", `/api/mail/${mailbox.id}/mark`, { undo: true });
+    expect(moved).toMatchObject({ status: 410, body: { code: "MAIL_MESSAGE_MOVED" } });
+    expect(JSON.stringify(moved.body)).toContain("error.mail.markValidity");
+    expect((await api("POST", `/api/mail/${mailbox.id}/mark`, { undo: true })).status).toBe(409);
+  });
+
+  it("Agent 撤销断在半路：回执说「撤销没做完」，再撤一次接着改回剩下的", async () => {
+    const { server, api, join, mcp, running, connect } = await start();
+    const rd = await join("rd", "human");
+    const helper = await join("helper", "agent");
+    const mailbox = await connect();
+    const count = MAIL_MARK_BATCH + 20;
+    const mails = Array.from({ length: count }, (_, index) =>
+      server.deliver({ from: `s${index}@example.com`, subject: `#${index}` }),
+    );
+    await api("POST", `/api/mail/${mailbox.id}/mark`, { all: true });
+    rd.send({ type: "message.send", clientMessageId: "ask", content: "@helper 撤销刚才的已读" });
+    await running(helper, "撤销刚才的已读");
+    const client = await mcp("helper");
+    const allowUndo = async (clientMessageId: string) => {
+      const asked = await call(client, "hive_mail_mark", { undo: true });
+      expect(asked.structuredContent).toMatchObject({ status: "waiting_approval" });
+      rd.send({
+        type: "question.answer",
+        questionMessageId: asked.structuredContent!.questionMessageId,
+        selected: ["A"],
+        clientMessageId,
+      });
+    };
+    server.failStoreAt = server.storeCommands.length + 1;
+    await allowUndo("allow-1");
+    const partial = await until(() =>
+      rd.events.find(
+        (event) =>
+          event.type === "message.created" &&
+          event.message.kind === "receipt" &&
+          event.message.content.includes("撤销没做完"),
+      ),
+    );
+    expect(partial.message.content).toContain(`${count} 封里改回了 ${MAIL_MARK_BATCH} 封`);
+    expect(partial.message.content).toContain("再撤销一次会接着改回剩下的");
+    expect(partial.message.content).not.toContain("再做一次");
+    // 「原因」单独一行，标点不重复
+    expect(partial.message.content).not.toMatch(/[。.]{2}/);
+    server.failStoreAt = undefined;
+    // 剩下的 20 封：50 封以内，直接撤
+    const rest = await call(client, "hive_mail_mark", { undo: true });
+    expect(rest.structuredContent).toMatchObject({
+      status: "done",
+      seen: false,
+      total: count,
+      done: count,
+      previous: MAIL_MARK_BATCH,
+    });
+    expect(mails.every((item) => !item.seen)).toBe(true);
+    await client.close();
+  });
+
+  it("Agent 拆成每次 50 封以内也绕不过审批：同一个任务里直接改的累计超过 50 封就要批；批准晚了收件箱重建过就不改", async () => {
+    const { server, join, mcp, running, connect } = await start();
+    const rd = await join("rd", "human");
+    const helper = await join("helper", "agent");
+    await connect();
+    const mails = Array.from({ length: 200 }, (_, index) =>
+      server.deliver({ from: `s${index}@example.com`, subject: `#${index}` }),
+    );
+    const ids = (from: number, to: number) => mails.slice(from, to).map((item) => String(item.uid));
+    rd.send({ type: "message.send", clientMessageId: "ask", content: "@helper 标 200 封" });
+    await running(helper, "标 200 封");
+    const client = await mcp("helper");
+    const receipt = (includes: string) =>
+      until(() =>
+        rd.events.find(
+          (event) =>
+            event.type === "message.created" &&
+            event.message.kind === "receipt" &&
+            event.message.content.includes(includes),
+        ),
+      );
+
+    // 第 1 次 50 封：直接改
+    const first = await call(client, "hive_mail_mark", { ids: ids(0, 50) });
+    expect(first.structuredContent).toMatchObject({ status: "done", done: 50 });
+    // 第 2 次：累计超过 50，要批
+    const second = await call(client, "hive_mail_mark", { ids: ids(50, 100) });
+    expect(second.structuredContent).toMatchObject({ status: "waiting_approval", total: 50 });
+    expect(mails.slice(50, 100).some((item) => item.seen)).toBe(false);
+    // 1 封也一样要批
+    const single = await call(client, "hive_mail_mark", { ids: ids(100, 101) });
+    expect(single.structuredContent).toMatchObject({ status: "waiting_approval", total: 1 });
+    // 已经用满 50 封：同时再发两个 30 封，也一个都不直接改
+    const [a, b] = await Promise.all([
+      call(client, "hive_mail_mark", { ids: ids(101, 131) }),
+      call(client, "hive_mail_mark", { ids: ids(131, 161) }),
+    ]);
+    expect([a, b].filter((item) => item.structuredContent?.status === "done")).toHaveLength(0);
+
+    // 批准第 2 次：改了 50 封，回执照常
+    rd.send({
+      type: "question.answer",
+      questionMessageId: second.structuredContent!.questionMessageId,
+      selected: ["A"],
+      clientMessageId: "allow-second",
+    });
+    expect((await receipt("已经把 50 封")).message.content).toContain("撤销这次");
+    expect(mails.slice(0, 100).every((item) => item.seen)).toBe(true);
+
+    // 一封都没改（本来就是已读）：回执说没有要改的，不指向更早那次
+    const noop = await call(client, "hive_mail_mark", { ids: ids(0, 60) });
+    rd.send({
+      type: "question.answer",
+      questionMessageId: noop.structuredContent!.questionMessageId,
+      selected: ["A"],
+      clientMessageId: "allow-noop",
+    });
+    const nothing = await receipt("没有要改的");
+    expect(nothing.message.content).not.toContain("撤销这次");
+
+    // 申请时记下了 UIDVALIDITY：批准前收件箱重建过，就不改（id 指的已经是别的信）
+    const later = await call(client, "hive_mail_mark", { ids: ids(150, 200) });
+    expect(later.structuredContent).toMatchObject({ status: "waiting_approval" });
+    server.validity = 8n;
+    const stores = server.storeCommands.length;
+    rd.send({
+      type: "question.answer",
+      questionMessageId: later.structuredContent!.questionMessageId,
+      selected: ["A"],
+      clientMessageId: "allow-later",
+    });
+    expect((await receipt("重建过")).message.content).toContain("已读没有改");
+    expect(server.storeCommands).toHaveLength(stores);
+    expect(mails.slice(150).some((item) => item.seen)).toBe(false);
     await client.close();
   });
 

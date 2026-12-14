@@ -111,7 +111,8 @@ export class MailHub {
   private readonly marking = new Set<string>();
   /**
    * 每个邮箱上一次改的已读（整批的、Agent 指定几封的）：撤销用，只在内存里。
-   * all：是不是整箱标的；unfinished：中途断了没标完，下一次整箱标已读算接着做（合在一起撤销）
+   * all：是不是整箱标的；unfinished：中途断了没标完，下一次整箱标已读算接着做（合在一起撤销）；
+   * undone：撤销断在半路时，前面已经改回去的封数（changed 只剩还没改回去的，接着撤）
    */
   private readonly lastMarks = new Map<
     string,
@@ -120,6 +121,7 @@ export class MailHub {
       changed: number[];
       all: boolean;
       unfinished: boolean;
+      undone: number;
       view: MailLastMark;
     }
   >();
@@ -401,7 +403,8 @@ export class MailHub {
           error.text.key === "error.mail.messageNotFound" ||
           error.text.key === "error.mail.attachmentNotFound"
             ? "MAIL_MESSAGE_NOT_FOUND"
-            : error.text.key === "error.mail.messageMoved"
+            : error.text.key === "error.mail.messageMoved" ||
+                error.text.key === "error.mail.markValidity"
               ? "MAIL_MESSAGE_MOVED"
               : "MAIL_FAILED";
         throw new HiveError(code, error.text);
@@ -466,6 +469,8 @@ export class MailHub {
   async unread(mailbox: StoredMailbox): Promise<MailUnreadResponse> {
     const result = await this.run(() => countUnread(this.account(mailbox), this.deps.clients));
     const last = this.lastMarks.get(mailbox.id);
+    // 收件箱重建过：记下的邮件 id 已经对不上，撤销不了，不再记得
+    if (last && last.validity !== result.validity) this.lastMarks.delete(mailbox.id);
     return {
       ...result,
       ...(last && last.validity === result.validity ? { lastMark: last.view } : {}),
@@ -513,12 +518,41 @@ export class MailHub {
     try {
       const outcome = await this.run(() =>
         markMail(this.account(mailbox), this.deps.clients, plan),
-      );
-      const { changed, ...rest } = outcome;
-      if (input.undo) {
-        // 撤销只撤一步：撤完（哪怕只撤了一部分）就不再记得，没撤到的照旧是上一次改成的样子
-        this.lastMarks.delete(mailbox.id);
-        return { mailbox: mailbox.address, ...rest };
+      ).catch((error: unknown) => {
+        // 收件箱重建过：记下的邮件 id 对不上了，这次撤销永远做不成，不再记得
+        if (input.undo && error instanceof HiveError && error.code === "MAIL_MESSAGE_MOVED") {
+          this.lastMarks.delete(mailbox.id);
+        }
+        throw error;
+      });
+      const { changed, pending, ...rest } = outcome;
+      if (input.undo && last) {
+        // 撤销只撤一步：撤完就不再记得。断在半路时留下还没改回去的，接着撤；
+        // 封数连上前面几次已经改回去的（人眼里是同一次撤销）
+        const previous = last.undone;
+        if (outcome.error && pending.length > 0) {
+          this.lastMarks.set(mailbox.id, {
+            ...last,
+            changed: pending,
+            unfinished: false,
+            undone: previous + outcome.done,
+            view: {
+              ...last.view,
+              done: pending.length,
+              at: new Date().toISOString(),
+              undoStopped: true,
+            },
+          });
+        } else {
+          this.lastMarks.delete(mailbox.id);
+        }
+        return {
+          mailbox: mailbox.address,
+          ...rest,
+          ...(previous
+            ? { total: previous + outcome.total, done: previous + outcome.done, previous }
+            : {}),
+        };
       }
       // 上一次整箱标已读没标完，这次接着标（网页的「接着标」、Agent 再调一次）：人眼里是同一次，
       // 封数合计，撤销时连前面标好的一起改回去
@@ -537,6 +571,7 @@ export class MailHub {
           changed: merged,
           all: true,
           unfinished: Boolean(outcome.error),
+          undone: 0,
           view: {
             seen: outcome.seen,
             done: merged.length,
@@ -559,6 +594,7 @@ export class MailHub {
           changed,
           all: Boolean(input.all),
           unfinished: Boolean(outcome.error),
+          undone: 0,
           view: {
             seen: outcome.seen,
             done: outcome.done,

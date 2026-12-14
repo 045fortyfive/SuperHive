@@ -2784,6 +2784,10 @@ export const serverTexts = {
     zh: "邮箱服务器没改成，可能是连接断了，或者服务器拒绝了这次修改。",
     en: "The mail server didn't apply the change. The connection may have dropped, or the server refused it.",
   },
+  "error.mail.markValidity": {
+    zh: "收件箱刚被邮箱服务器重建过，邮件 id 全变了，这次什么都没改。请重新数一下未读（Agent 用 hive_mail_search 重新查 id）再改。",
+    en: "The mail server rebuilt the inbox, so every email id changed. Nothing was changed. Count the unread emails again (agents: look the ids up again with hive_mail_search) and retry.",
+  },
   "error.mail.markBusy": {
     zh: "这个邮箱正在整批改已读，等这次做完再试。",
     en: "This mailbox is already being updated in bulk. Try again when that finishes.",
@@ -2858,8 +2862,27 @@ export const serverTexts = {
     en: "Nothing changed in {mailbox}: nobody approved it in time ({count}, {action}).",
   },
   "mail.markPartial": {
-    zh: "⚠️ {mailbox}：没做完，{total} 封里改好了 {done} 封（{action}），停在邮件 {at}：{error}。再做一次会接着改剩下的，改好的不会重复改。",
-    en: "⚠️ {mailbox}: not finished. {done} of {total} changed ({action}), stopped at email {at}: {error}. Doing it again picks up the rest; emails already changed aren't touched again.",
+    zh: "⚠️ {mailbox}：没做完，{total} 封里改好了 {done} 封（{action}），停在邮件 {at}。再做一次会接着改剩下的，改好的不会重复改。\n原因：{error}",
+    en: "⚠️ {mailbox}: not finished. {done} of {total} changed ({action}), stopped at email {at}. Doing it again picks up the rest; emails already changed aren't touched again.\nReason: {error}",
+  },
+  "mail.undoPartial": {
+    zh: "⚠️ {mailbox}：撤销没做完，{total} 封里改回了 {done} 封（{action}），停在邮件 {at}。再撤销一次会接着改回剩下的：让 Agent 用 hive_mail_mark 撤销（undo），或在网页左侧「连接器」里这个邮箱下点「接着撤销」。\n原因：{error}",
+    en: "⚠️ {mailbox}: undo not finished. {done} of {total} changed back ({action}), stopped at email {at}. Undoing again changes back the rest: ask an agent to undo with hive_mail_mark, or click Continue undo under this mailbox in Connectors on the left of the web app.\nReason: {error}",
+  },
+  "mail.undone": {
+    zh: "✅ {mailbox}：撤销好了，{count} 封已经{action}。",
+    en: {
+      one: "✅ {mailbox}: undone. {count} email changed back ({action}).",
+      other: "✅ {mailbox}: undone. {count} emails changed back ({action}).",
+    },
+  },
+  "mail.markNoop": {
+    zh: "✅ {mailbox}：没有要改的：这 {count} 封已经是这个状态，或者已经不在收件箱里了（{action}）。",
+    en: {
+      one: "✅ {mailbox}: nothing to change. The {count} email is already in that state or no longer in the inbox ({action}).",
+      other:
+        "✅ {mailbox}: nothing to change. The {count} emails are already in that state or no longer in the inbox ({action}).",
+    },
   },
   "mail.markFailed": {
     zh: "{mailbox} 的已读没有改：{error}",

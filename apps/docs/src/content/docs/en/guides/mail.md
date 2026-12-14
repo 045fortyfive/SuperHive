@@ -66,7 +66,7 @@ When hundreds or thousands of unread emails have piled up, open the mailbox's ca
 - Only the inbox changes. Unread mail that's archived or in other folders stays unread. In Gmail only what's in the inbox is marked; unread mail that's archived or only under other labels stays unread. The same email shows as read in All Mail too, because Gmail keeps one read state per email.
 - Only the emails that were there when they were counted are marked. New email that arrives after you click stays unread.
 - The read flag changes on the mail server, so the mail apps on your phone and computer change too. New email notices already in rooms update right away, without a reload.
-- Afterwards the card says when and how many were marked, with an **Undo** button that marks that batch as unread again. It only undoes the most recent change; if it stopped partway and you clicked **Continue**, both parts count as one change and are undone together. Hive Server forgets it after a restart, so the button goes away too.
+- Afterwards the card says when and how many were marked, with an **Undo** button that marks that batch as unread again. It only undoes the most recent change; if it stopped partway and you clicked **Continue**, both parts count as one change and are undone together. If the undo itself stops partway, the card says so; click **Continue undo** to change back only the rest. Hive Server forgets it after a restart, so the button goes away too.
 - Large inboxes are changed in batches, so thousands of emails don't hang. If it stops partway (the network dropped or the mail server refused), the card says how many were marked; click **Continue** to mark only the rest. Emails already marked aren't changed again.
 
 If the unread count can't be read (the mail server isn't responding or the authorization code stopped working), the card says why; click **Count again** to retry.
@@ -90,9 +90,9 @@ Only the room owner can approve sending, not guests. The approval request lists 
 
 How `hive_mail_mark` changes the read flag:
 
-- Up to 50 specific emails: changed right away, and the agent gets the result immediately. Only emails that aren't already in the requested state are changed.
+- Up to 50 specific emails in total within one task: changed right away, and the agent gets the result immediately. Splitting them across several calls still counts toward the same 50; anything past that needs approval. Only emails that aren't already in the requested state are changed.
 - More than 50 emails, the whole inbox, or undoing more than 50: an Allow / Deny request naming the mailbox and the number of emails appears in the room first, and nothing changes until you approve. For the whole inbox, only the emails counted when the agent asked are marked; new email that arrives before you approve isn't. You can tap **Allow** right on the Feishu or WeChat card too.
-- When it's done, a receipt in the room says how many emails actually changed. If it stopped partway, it says where and how many were done; ask the agent to call it again to change the rest.
+- When it's done, a receipt in the room says how many emails actually changed. If it stopped partway, it says where and how many were done; ask the agent to call it again to change the rest. If an undo stops partway, undoing again changes back the rest. If the mail server rebuilds the inbox before you approve (every email id changes), nothing is changed and the receipt says why.
 - To undo, ask the agent to undo with `hive_mail_mark`, or click **Undo** on the mailbox's card in Connectors. The web's **Mark all as read** and the agent's changes share one "last change", and only one step can be undone.
 - Every change (mailbox, read or unread, how many, who asked, and whether it ran directly or was approved) is written to the Hive Server log.
 

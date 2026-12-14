@@ -14,6 +14,7 @@
 // &unread=marked   rd@qq.com 3 分钟前刚全部标过
 // &unread=partial  第一次「全部标为已读」标到 600 封时断了（写明停在哪、给「接着标」）
 // &unread=fail     rd@qq.com 数不出未读（邮箱服务器没响应）
+// &unread=undo-partial  rd@qq.com 刚全部标过，第一次「撤销这次」改回 600 封时断了（「没撤完」、给「接着撤销」）
 (() => {
   const params = new URLSearchParams(location.search);
   const mode = params.get("mail") ?? "none";
@@ -84,7 +85,7 @@
   const counts = new Map([
     [
       QQ,
-      unreadMode === "marked"
+      unreadMode === "marked" || unreadMode === "undo-partial"
         ? { unread: 0, upTo: 48_210, lastMark: { seen: true, done: 1286, at: at(3) } }
         : { unread: 1286, upTo: 48_210 },
     ],
@@ -98,6 +99,7 @@
     ],
   ]);
   let partialOnce = unreadMode === "partial";
+  let undoPartialOnce = unreadMode === "undo-partial";
   const later = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const json = (body, status = 200) =>
     Promise.resolve(
@@ -146,14 +148,38 @@
       await later(1200);
       if (body.undo) {
         const last = count.lastMark;
+        if (undoPartialOnce) {
+          undoPartialOnce = false;
+          count.unread += 600;
+          count.undone = 600;
+          count.lastMark = {
+            ...last,
+            done: last.done - 600,
+            at: new Date().toISOString(),
+            undoStopped: true,
+          };
+          return json({
+            mailbox: address,
+            validity: "7",
+            seen: false,
+            total: last.done,
+            done: 600,
+            stoppedAt: "47321",
+            error: { key: "error.mail.markRefused" },
+          });
+        }
+        // 接着上次没撤完的：封数连上前面的
+        const previous = count.undone ?? 0;
         count.unread += last.done;
         delete count.lastMark;
+        delete count.undone;
         return json({
           mailbox: address,
           validity: "7",
           seen: false,
-          total: last.done,
-          done: last.done,
+          total: previous + last.done,
+          done: previous + last.done,
+          ...(previous ? { previous } : {}),
         });
       }
       if (partialOnce) {
