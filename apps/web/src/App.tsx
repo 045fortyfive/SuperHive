@@ -131,7 +131,14 @@ import {
   storedChoice,
   storedMessageNotificationMode,
 } from "./app-storage";
-import { roomIdFromHash, initialRoomId } from "./rooms";
+import {
+  roomIdFromHash,
+  initialRoomId,
+  remoteRouteFromHash,
+  remoteRouteHash,
+  type RemoteRoute,
+} from "./rooms";
+import { RemoteRoomHost } from "./remote-room-host";
 import { BrowserNotificationPermission, browserNotificationPermission } from "./browser-notify";
 import { systemNoticeSource } from "./system-notify";
 import { AgentAccessMode, AgentSetupStep, agentCommandFor } from "./agent-setup";
@@ -180,7 +187,12 @@ import { RemoteRoomFrame, remoteFrameLabel } from "./remote-room-frame";
 import { CornerDock, type DockRect } from "./corner-dock";
 import { embedMode, useEmbedHost } from "./embed-mode";
 import { animateLayout } from "./ui-utils";
-import type { RemoteAgentRoom, RemoteGuestRoom } from "./remote-servers-model";
+import {
+  canOpenNatively,
+  remoteRoomUrl,
+  type RemoteAgentRoom,
+  type RemoteGuestRoom,
+} from "./remote-servers-model";
 import { stopActivationKeys } from "./ui-utils";
 import { Tooltip } from "./tooltip";
 import { useAppLoadingStatus, useAppReady } from "./boot-splash";
@@ -307,11 +319,28 @@ export function App({
   // 主窗口右边正放着别人的房间（桌面端）：本机的对话区、右侧栏藏起来（不卸掉，切回来照旧），
   // 本机的当前房间这时不算正看着——不标已读、侧栏不高亮、来消息照常提醒
   const remoteShown = remote.shown;
-  const showLocalRoom = remote.showLocal;
+  // 用本机界面打开的别人的房间（#@编号/房间，第一步只能看）：叠在本机对话区上面，本机的藏起来不卸掉。
+  // 打开过一次以后 RemoteRoomHost 一直挂着（打开过的房间留在页面里，切回来马上显示），不显示时断开实时连接
+  // 刷新时 meta 还没回来、不知道是不是房主：先照地址记下要看的房间，知道是房主了才真的显示
+  const [nativeWanted, setNativeRemote] = useState<RemoteRoute | undefined>(() =>
+    guest ? undefined : remoteRouteFromHash(),
+  );
+  const [nativeHostWanted, setNativeHostRoute] = useState<RemoteRoute | undefined>(nativeWanted);
+  const nativeAllowed = isOwner && !guest;
+  const metaLoaded = Boolean(meta);
+  const nativeRemote = nativeAllowed ? nativeWanted : undefined;
+  const nativeHostRoute = nativeAllowed ? nativeHostWanted : undefined;
+  /** 右边放着别人的房间（嵌页面或本机界面）：本机的当前房间这时不算正看着 */
+  const awayFromLocal = Boolean(remoteShown || nativeRemote);
+  const showRemoteLocal = remote.showLocal;
+  const showLocalRoom = useCallback(() => {
+    setNativeRemote(undefined);
+    showRemoteLocal();
+  }, [showRemoteLocal]);
   // 新版桌面端能把右下角那一列盖到对方页面上面（见 corner-dock.tsx；老版本没有，照旧放到左下角的侧栏上）
   const remoteDock = remote.remote?.frame ? remote.remote.dock : undefined;
   const reportDock = useCallback((rect: DockRect | null) => remoteDock?.(rect), [remoteDock]);
-  const viewingRoomId = remoteShown ? "" : currentRoomId;
+  const viewingRoomId = awayFromLocal ? "" : currentRoomId;
   const {
     rooms,
     setRooms,
@@ -1439,7 +1468,7 @@ export function App({
         return;
       }
       // 右边放着别人的房间时本机的当前房间没在看，不算读过
-      if (!remoteShown) markRoomRead(currentRoomId);
+      if (!awayFromLocal) markRoomRead(currentRoomId);
       enterRoom(roomId);
       setError(undefined);
       setCurrentRoomId(roomId);
@@ -1447,7 +1476,7 @@ export function App({
       // 右键菜单说的是原来那个房间里的成员 / 房间，切走就关
       setContextMenu(undefined);
     },
-    [closeMobilePanel, currentRoomId, enterRoom, markRoomRead, remoteShown],
+    [awayFromLocal, closeMobilePanel, currentRoomId, enterRoom, markRoomRead],
   );
   /** 人点了本机的房间（侧栏、搜索、提醒、通知）：右边放着别人的房间时先切回本机 */
   const switchRoom = useCallback(
@@ -1456,6 +1485,33 @@ export function App({
       switchRoomInPlace(roomId);
     },
     [showLocalRoom, switchRoomInPlace],
+  );
+  /**
+   * 开别人房间的对方页面（侧栏左键、右键菜单、提醒退回去的、「在对方页面打开」都走这里）：
+   * 桌面端放到右边时本机界面那一层先收起，不和对方页面叠在一起、也不留着它的实时连接；
+   * 浏览器是开新标签页，这边照旧
+   */
+  const desktopRemote = remote.remote;
+  const openRemotePage = remote.openRoom;
+  const openRemoteRoom = useCallback(
+    (entry: RemoteGuestRoom) => {
+      if (desktopRemote) setNativeRemote(undefined);
+      openRemotePage(entry);
+    },
+    [desktopRemote, openRemotePage],
+  );
+  /** 能用本机界面看别人的房间：本机页面上的房主（/remote 只认房主凭据） */
+  const canOpenNativeRemote = nativeAllowed;
+  /** 用本机界面打开别人的房间：桌面端右边嵌着的对方页面先收起来 */
+  const openNativeRemote = useCallback(
+    (route: RemoteRoute) => {
+      showRemoteLocal();
+      setNativeRemote(route);
+      setNativeHostRoute(route);
+      closeMobilePanel(false);
+      setContextMenu(undefined);
+    },
+    [closeMobilePanel, showRemoteLocal],
   );
 
   // 房主给访客「也让他进…」时能选的房间
@@ -1510,35 +1566,69 @@ export function App({
 
   useEffect(() => {
     localStorage.setItem(storedRoomKey, currentRoomId);
+    // 显示着别人的房间时地址是 #@编号/房间，刷新后还回到它；meta 没回来前先不动地址。
+    // 要跳的那一条（?message=）已经记在状态里，地址里去掉，刷新后不再跳一次
+    const shownRemote = metaLoaded ? nativeRemote : nativeWanted;
+    if (shownRemote) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("message");
+      url.hash = remoteRouteHash(shownRemote);
+      if (url.href !== window.location.href)
+        window.history.replaceState(
+          window.history.state,
+          "",
+          `${url.pathname}${url.search}${url.hash}`,
+        );
+      return;
+    }
     if (roomIdFromHash() === currentRoomId) return;
     window.history.replaceState(window.history.state, "", `#${currentRoomId}`);
-  }, [currentRoomId]);
+  }, [currentRoomId, metaLoaded, nativeRemote, nativeWanted]);
 
   useEffect(() => {
     const handleHashChange = () => {
+      // #@编号/房间：飞书卡片、提醒、「提及我」点进来的别人的房间，用本机界面打开
+      const route = remoteRouteFromHash();
+      if (route && canOpenNativeRemote) {
+        openNativeRemote(route);
+        return;
+      }
       const roomId = roomIdFromHash();
       if (roomId) switchRoom(roomId);
-      else window.history.replaceState(window.history.state, "", `#${currentRoomId}`);
+      else
+        window.history.replaceState(
+          window.history.state,
+          "",
+          nativeRemote ? remoteRouteHash(nativeRemote) : `#${currentRoomId}`,
+        );
     };
     window.addEventListener("hashchange", handleHashChange);
     return () => window.removeEventListener("hashchange", handleHashChange);
-  }, [currentRoomId, switchRoom]);
+  }, [canOpenNativeRemote, currentRoomId, nativeRemote, openNativeRemote, switchRoom]);
 
   useEffect(() => {
-    if (messages.length > 0 && !remoteShown) markRoomRead(currentRoomId);
-  }, [currentRoomId, markRoomRead, messages, remoteShown]);
+    if (messages.length > 0 && !awayFromLocal) markRoomRead(currentRoomId);
+  }, [awayFromLocal, currentRoomId, markRoomRead, messages]);
   // 页面在后台时来的消息不算读过（见 markRoomRead），回到前台正看着这个房间时补记
   useEffect(() => {
-    if (remoteShown) return;
+    if (awayFromLocal) return;
     const onVisible = () => {
       if (document.visibilityState === "visible") markRoomRead(currentRoomId);
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => document.removeEventListener("visibilitychange", onVisible);
-  }, [currentRoomId, markRoomRead, remoteShown]);
+  }, [awayFromLocal, currentRoomId, markRoomRead]);
   // 切到右边别人的房间：本机铺在对话区上的面板（代码、产物、任务目录、进度总览）和右侧栏抽屉收起来，
   // 不然它们一直盖在那一块上，桌面端只好一直藏着对方的页面
-  const remoteShownOrigin = remoteShown?.origin;
+  const remoteShownOrigin =
+    remoteShown?.origin ?? (nativeRemote ? `native:${nativeRemote.key}` : undefined);
+  // 桌面端从别处把对方页面放到了右边（它自己的菜单、通知、链接）：本机界面那一层也收起，右边只放一样
+  const remoteShownKey = remoteShown
+    ? `${remoteShown.origin}#${remoteShown.roomId ?? ""}`
+    : undefined;
+  useEffect(() => {
+    if (remoteShownKey) setNativeRemote(undefined);
+  }, [remoteShownKey]);
   useEffect(() => {
     if (!remoteShownOrigin) return;
     setWorkspaceOpen(false);
@@ -2389,9 +2479,18 @@ export function App({
           : [
               {
                 label: t("在新标签页打开"),
-                onSelect: () => remote.openRoom(entry),
+                onSelect: () => openRemoteRoom(entry),
               },
             ]),
+        // 第一步只能看：点这一行照旧开对方页面，这里多一种本机界面的开法
+        ...(canOpenNativeRemote && canOpenNatively(entry)
+          ? [
+              {
+                label: t("用本机界面打开（预览）"),
+                onSelect: () => openNativeRemote({ key: entry.remoteKey, roomId: entry.room.id }),
+              },
+            ]
+          : []),
         // 客户端替这台服务器的页面弹的系统通知（@ 我、等我回答、我的任务做完）：老版本桌面端没有这个开关
         ...(entry.notify !== undefined && remote.remote?.setNotify
           ? [
@@ -2417,12 +2516,26 @@ export function App({
   }
 
   /**
-   * 点了别人房间里 @ 你的提示、系统通知：打开那个房间。块 E 的 `#@编号/房间`（用本机界面打开、跳到 messageId 那条）
-   * 合进来以后接到这里；现在照侧栏点那一行的打开方式（主窗口右边、新标签页，本机 Hive 记着的先要交接码）
+   * 点了别人房间里 @ 你的提示、系统通知：能用本机界面打开的，到 `#@编号/房间` 并跳到那一条；
+   * 太旧、太新、身份结束、不是房主页面的，照侧栏点那一行的打开方式（主窗口右边、新标签页，本机 Hive 记着的先要交接码）
    */
-  function openRemoteMention(mention: { key: string; roomId: string; messageId: string }) {
+  function openRemoteMention(mention: {
+    key: string;
+    roomId: string;
+    messageId: string;
+    seq?: number;
+  }) {
     const entry = remoteMentionEntry(remote, mention.key, mention.roomId);
-    if (entry) remote.openRoom(entry);
+    if (canOpenNativeRemote && entry && canOpenNatively(entry)) {
+      openNativeRemote({
+        key: mention.key,
+        roomId: mention.roomId,
+        messageId: mention.messageId,
+        ...(mention.seq === undefined ? {} : { messageSeq: mention.seq }),
+      });
+      return;
+    }
+    if (entry) openRemoteRoom(entry);
   }
 
   /**
@@ -2972,6 +3085,25 @@ export function App({
    * 主窗口右边放着别人的房间（桌面端，本机页面）：对话区、右侧栏藏起来，那一块交给桌面端摆对方的页面。
    * 老版本桌面端没有 frame，照旧（它开的是单独的窗口）
    */
+  // 用本机界面开着的别人的房间在侧栏里的那一行：名字、房间名，「在对方页面打开」照它开
+  const nativeEntry = nativeHostRoute
+    ? remote.guest.find(
+        (entry) =>
+          entry.remoteKey === nativeHostRoute.key && entry.room.id === nativeHostRoute.roomId,
+      )
+    : undefined;
+  // 这里在提前 return 之后，不能用 hook：每次渲染给一个新的函数
+  const openNativeOnPeer = (target: { origin: string; roomId: string }) => {
+    const entry = remote.guest.find(
+      (item) => item.origin === target.origin && item.room.id === target.roomId,
+    );
+    if (!entry) {
+      window.open(remoteRoomUrl(target.origin, target.roomId), "_blank", "noopener,noreferrer");
+      return;
+    }
+    // 桌面端：对方页面嵌在右边（或切到它的窗口），本机界面这一层收起来；浏览器在新标签页打开，这边照旧
+    openRemoteRoom(entry);
+  };
   const remoteFrameApi = remote.remote?.frame ? remote.remote : undefined;
   const remoteFrameEntry = remoteShown
     ? remote.guest.find(
@@ -3007,7 +3139,7 @@ export function App({
       )}
 
       <section
-        className={`workspace ${membersCollapsed && !previewDocked ? "members-collapsed" : ""} ${roomsCollapsed || embedded ? "rooms-collapsed" : ""} ${previewDocked ? "preview-docked" : ""} ${remoteFrame ? "remote-shown" : ""}`}
+        className={`workspace ${membersCollapsed && !previewDocked ? "members-collapsed" : ""} ${roomsCollapsed || embedded ? "rooms-collapsed" : ""} ${previewDocked ? "preview-docked" : ""} ${remoteFrame ? "remote-shown" : ""} ${nativeRemote ? "remote-native-shown" : ""}`}
         style={
           {
             "--sidebar-width": `${panelWidths.rooms}px`,
@@ -3087,7 +3219,15 @@ export function App({
           roomReorder={roomReorder}
           roomStatusOf={roomStatusOf}
           roomsCloseRef={roomsCloseRef}
-          remote={remote}
+          remote={{
+            ...remote,
+            // 左键点别人的房间：桌面端放到右边时本机界面那一层先收起
+            openRoom: openRemoteRoom,
+            // 用本机界面开着的别人的房间：侧栏那一行照样亮起来（右边正放着对方页面时亮那一行）
+            ...(nativeRemote && nativeEntry && !remoteShown
+              ? { shown: { origin: nativeEntry.origin, roomId: nativeEntry.room.id } }
+              : {}),
+          }}
           openRemoteJoins={openRemoteJoinsSettings}
           openRemoteRoomMenu={openRemoteRoomMenu}
           openRemoteAgentMenu={openRemoteAgentMenu}
@@ -3193,9 +3333,78 @@ export function App({
             label={remoteFrame.label}
           />
         )}
+        {nativeHostRoute && (
+          <RemoteRoomHost
+            route={nativeHostRoute}
+            active={Boolean(nativeRemote)}
+            localBase={base}
+            token={local.remoteToken}
+            serverName={nativeEntry?.serverName}
+            roomName={nativeEntry?.room.name}
+            openOnPeer={openNativeOnPeer}
+            rejoin={() => openJoinDialog()}
+            options={{
+              local,
+              telemetryReady,
+              activeInvocations,
+              invocationMessages,
+              autoSaveDraft,
+              composerSendShortcut,
+              richComposer,
+              markMessageSent,
+              setGotoNotice,
+              closeMobilePanel,
+              setMobilePanel,
+              setMembersCollapsed,
+            }}
+            view={{
+              roomsCollapsed,
+              setRoomsCollapsed,
+              hostRooms: embedded
+                ? { collapsed: embedHost?.roomsCollapsed ?? false, toggle: announceSidebarToggle }
+                : undefined,
+              mobilePanel,
+              openMobilePanel,
+              closeMobilePanel,
+              membersCollapsed,
+              setMembersCollapsed,
+              panelWidths,
+              resizePanel,
+              membersCloseRef,
+              dismissNotificationPrompt,
+              ensureNotificationPermission,
+              setGotoNotice,
+              timeFormat,
+              composerSendShortcut,
+              fingerTyping,
+              richComposer,
+              openSendSettings,
+              setSettingsTab,
+              setSettingsOpen,
+              accessNow,
+              agentDialogOpen,
+              openAgentDialog,
+              setInviteDialogOpen,
+              openGuestAgentDialog,
+              local,
+              desktopTerminal,
+              localAgentNames,
+              localAgentFor,
+              agentSettingsButton,
+              isRemovedMember: () => false,
+              memberRecoveryActions: () => null,
+              openAgentTerminal,
+              openProxySettings,
+              setRetryModelFor,
+              openRoomDialog,
+              setContextMenu,
+              attention,
+            }}
+          />
+        )}
       </section>
-      {/* 右边放着别人的房间时，底栏说的是本机当前房间的事，先藏起来（对方页面有它自己的底栏） */}
-      {statusBarVisible && !remoteFrame && (
+      {/* 右边放着别人的房间时（嵌页面或本机界面），底栏说的是本机当前房间的事，先藏起来 */}
+      {statusBarVisible && !remoteFrame && !nativeRemote && (
         <StatusBar
           connectionState={connectionState}
           meta={meta}

@@ -80,6 +80,7 @@ export function SidePanel({
   setDockedPreview,
   openGuestAgentDialog,
   setInviteDialogOpen,
+  readOnly = false,
   setSidePanelTab,
   sidePanelTab,
   whiteboard,
@@ -145,6 +146,8 @@ export function SidePanel({
   /** 访客点了「带入我的 Agent」：在别人的桌面端里交给桌面端弹面板，不然弹这一页的对话框（见 App） */
   openGuestAgentDialog: () => void;
   setInviteDialogOpen: Dispatch<SetStateAction<boolean>>;
+  /** 只能看（别人的房间，本机界面画）：邀请成员、带入 Agent、接入 Agent 都不出现 */
+  readOnly?: boolean;
   setSidePanelTab: Dispatch<SetStateAction<SidePanelTab>>;
   sidePanelTab: SidePanelTab;
   whiteboard: ReadonlyMap<string, WhiteboardEntry>;
@@ -567,59 +570,61 @@ export function SidePanel({
                 )}
               </div>
               {/* 成员栏底部只留一行：邀请成员、接入 Agent 并排，说明放到悬停提示里 */}
-              <div className="member-invite" role="group" aria-label={t("添加成员")}>
-                {/* 访客也有「邀请成员」：房主邀请他时打开了「允许对方再邀请别人」（按这个房间算） */}
-                {(isOwner || guest?.allowInvite) && (
-                  <Tooltip
-                    content={
-                      isOwner
-                        ? t("生成限时链接，到期后自动失效")
-                        : t("邀请别人进这个房间，期限和权限不超过你自己的")
-                    }
-                  >
-                    <Pressable
-                      className="member-invite-action"
-                      aria-haspopup="dialog"
-                      onClick={() => setInviteDialogOpen(true)}
+              {!readOnly && (
+                <div className="member-invite" role="group" aria-label={t("添加成员")}>
+                  {/* 访客也有「邀请成员」：房主邀请他时打开了「允许对方再邀请别人」（按这个房间算） */}
+                  {(isOwner || guest?.allowInvite) && (
+                    <Tooltip
+                      content={
+                        isOwner
+                          ? t("生成限时链接，到期后自动失效")
+                          : t("邀请别人进这个房间，期限和权限不超过你自己的")
+                      }
                     >
-                      <Icon name="user-plus" size={16} />
-                      <span>
-                        <strong>{t("邀请成员")}</strong>
-                      </span>
-                    </Pressable>
-                  </Tooltip>
-                )}
-                {!isOwner && guest && (
-                  <Tooltip content={t("只能进本房间，和你同时到期")}>
-                    <Pressable
-                      className="member-invite-action"
-                      aria-haspopup="dialog"
-                      onClick={openGuestAgentDialog}
-                    >
-                      <Icon name="plug" size={16} />
-                      <span>
-                        <strong>{t("带入我的 Agent")}</strong>
-                      </span>
-                    </Pressable>
-                  </Tooltip>
-                )}
-                {isOwner && (
-                  <Tooltip content={t("选择运行时并复制接入命令")}>
-                    <Pressable
-                      className="member-invite-action sidebar-agent-entry"
-                      aria-label={t("接入 Agent")}
-                      aria-haspopup="dialog"
-                      aria-expanded={agentDialogOpen}
-                      onClick={(event) => openAgentDialog(event.currentTarget)}
-                    >
-                      <Icon name="plug" size={16} />
-                      <span>
-                        <strong>{t("接入 Agent")}</strong>
-                      </span>
-                    </Pressable>
-                  </Tooltip>
-                )}
-              </div>
+                      <Pressable
+                        className="member-invite-action"
+                        aria-haspopup="dialog"
+                        onClick={() => setInviteDialogOpen(true)}
+                      >
+                        <Icon name="user-plus" size={16} />
+                        <span>
+                          <strong>{t("邀请成员")}</strong>
+                        </span>
+                      </Pressable>
+                    </Tooltip>
+                  )}
+                  {!isOwner && guest && (
+                    <Tooltip content={t("只能进本房间，和你同时到期")}>
+                      <Pressable
+                        className="member-invite-action"
+                        aria-haspopup="dialog"
+                        onClick={openGuestAgentDialog}
+                      >
+                        <Icon name="plug" size={16} />
+                        <span>
+                          <strong>{t("带入我的 Agent")}</strong>
+                        </span>
+                      </Pressable>
+                    </Tooltip>
+                  )}
+                  {isOwner && (
+                    <Tooltip content={t("选择运行时并复制接入命令")}>
+                      <Pressable
+                        className="member-invite-action sidebar-agent-entry"
+                        aria-label={t("接入 Agent")}
+                        aria-haspopup="dialog"
+                        aria-expanded={agentDialogOpen}
+                        onClick={(event) => openAgentDialog(event.currentTarget)}
+                      >
+                        <Icon name="plug" size={16} />
+                        <span>
+                          <strong>{t("接入 Agent")}</strong>
+                        </span>
+                      </Pressable>
+                    </Tooltip>
+                  )}
+                </div>
+              )}
             </>
           )}
         </>

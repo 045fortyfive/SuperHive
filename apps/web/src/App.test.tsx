@@ -234,6 +234,56 @@ const guestApi: {
   requests: Array<{ url: string; method: string; body?: unknown }>;
 } = { rooms: [], requests: [] };
 
+/**
+ * 用本机界面看别人的房间：本机 Hive 记着的别人的服务器（GET /api/local/guest-rooms）和它转过去的接口
+ * （/remote/:key/…）。requests 记下转发接口收到的地址和凭据
+ */
+const remoteApi: {
+  servers: unknown[];
+  messages: ChatMessage[];
+  requests: Array<{ url: string; authorization: string | null }>;
+} = { servers: [], messages: [], requests: [] };
+const REMOTE_KEY = "abc123def456";
+
+function remoteReply(url: string, init?: RequestInit): Response {
+  remoteApi.requests.push({ url, authorization: new Headers(init?.headers).get("Authorization") });
+  const path = url.replace(/^.*\/remote\/[0-9a-f]{12}/, "").replace(/\?.*$/, "");
+  if (path === "/source")
+    return jsonResponse({
+      key: REMOTE_KEY,
+      origin: "http://10.0.0.9:8787",
+      hiveName: "小明",
+      username: "Alice",
+      tier: "basic",
+      features: [],
+    });
+  if (path === "/api/meta")
+    return jsonResponse({
+      name: "小明",
+      roomId: "general",
+      httpUrl: `http://localhost:8787/remote/${REMOTE_KEY}`,
+      wsUrl: `ws://localhost:8787/remote/${REMOTE_KEY}/ws`,
+      mcpUrl: `http://localhost:8787/remote/${REMOTE_KEY}/mcp`,
+    });
+  if (path === "/api/access")
+    return jsonResponse({
+      role: "guest",
+      kind: "human",
+      sessionId: "00000000-0000-4000-8000-0000000000aa",
+      roomId: "design",
+      username: "Alice",
+      expiresAt: null,
+      allowAgents: false,
+    });
+  if (/^\/api\/rooms\/[^/]+\/messages$/.test(path))
+    return jsonResponse({
+      messages: remoteApi.messages,
+      latestSeq: remoteApi.messages.at(-1)?.seq ?? 0,
+    });
+  if (path === "/api/read-state") return jsonResponse({ rooms: {} });
+  return jsonResponse({ error: "not found", code: "REMOTE_NOT_FOUND" }, 404);
+}
+
 function localAgent(overrides: Partial<LocalAgent> = {}): LocalAgent {
   return {
     id: "00000000-0000-4000-8000-0000000000e1",
@@ -284,6 +334,9 @@ describe("App mention autocomplete", () => {
     localApi.ownerPassword = { set: false };
     guestApi.rooms = [];
     guestApi.requests = [];
+    remoteApi.servers = [];
+    remoteApi.messages = [];
+    remoteApi.requests = [];
     localApi.newSessionRequests = [];
     localApi.newSessionQueued = false;
     localApi.newSessionError = undefined;
@@ -309,6 +362,7 @@ describe("App mention autocomplete", () => {
       "fetch",
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
+        if (/\/remote\/[0-9a-f]{12}\//.test(url)) return remoteReply(url, init);
         if (/\/api\/rooms\/[^/]+\/plugins$/.test(url))
           return jsonResponse({ plugins: pluginsApi.plugins });
         if (/\/api\/rooms\/[^/]+\/plugins\/.+\/frame$/.test(url)) {
@@ -376,6 +430,12 @@ describe("App mention autocomplete", () => {
             });
           }
           if (owner !== "owner-secret") return jsonResponse({ error: "unauthorized" }, 401);
+          if (url.endsWith("/api/local/guest-rooms"))
+            return jsonResponse({ servers: remoteApi.servers });
+          if (url.endsWith("/api/local/guest-rooms/open")) {
+            const body = JSON.parse(String(init!.body)) as { origin: string; roomId: string };
+            return jsonResponse({ url: `${body.origin}/?handoff=h#${body.roomId}`, handoff: true });
+          }
           if (url.endsWith("/api/local/owner-password")) {
             if (method === "PUT") {
               const body = JSON.parse(String(init?.body ?? "{}")) as { password?: string };
@@ -7759,6 +7819,322 @@ describe("App mention autocomplete", () => {
     const allRooms = await screen.findByRole("dialog", { name: "进展" });
     expect(within(allRooms).getByRole("combobox", { name: "房间：全部房间" })).toBeTruthy();
     expect(within(allRooms).getByRole("button", { name: /改配色/ })).toBeTruthy();
+  });
+
+  describe("用本机界面看别人的房间（预览）", () => {
+    const remoteServer = (patch: Record<string, unknown> = {}) => ({
+      origin: "http://10.0.0.9:8787",
+      key: REMOTE_KEY,
+      host: "10.0.0.9:8787",
+      name: "小明",
+      username: "Alice",
+      rooms: [{ id: "design", name: "设计评审", unread: false }],
+      status: "ok",
+      tier: "basic",
+      addedAt: "2026-12-15T00:00:00Z",
+      pushMentions: true,
+      ...patch,
+    });
+    const remoteMessage: ChatMessage = {
+      id: "00000000-0000-4000-8000-0000000000c1",
+      roomId: "design",
+      seq: 1,
+      senderId: "00000000-0000-4000-8000-0000000000c2",
+      senderName: "小明",
+      senderType: "human",
+      content: "对方房间里的话",
+      mentions: [],
+      traceId: "00000000-0000-4000-8000-0000000000c3",
+      hopCount: 0,
+      clientMessageId: "remote-1",
+      createdAt: "2026-12-15T08:00:00.000Z",
+    };
+
+    async function renderOwner() {
+      localStorage.setItem("superhive.username", "Alice");
+      localStorage.setItem("superhive.notify-prompt-dismissed", "true");
+      localApi.enabled = true;
+      render(<App />);
+      await waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(0));
+      const socket = FakeWebSocket.instances[0]!;
+      act(() => socket.open());
+      const self = participant("00000000-0000-4000-8000-000000000001", "Alice", "human");
+      act(() =>
+        socket.serverEvent({
+          type: "room.snapshot",
+          self,
+          participants: [self],
+          messages: [],
+          latestSeq: 0,
+        }),
+      );
+    }
+
+    /** 别人房间的消息区（消息画在 shadow DOM 里） */
+    const remoteThread = (room: HTMLElement) =>
+      within(room.querySelector(".message-list")!.shadowRoot as unknown as HTMLElement);
+
+    /** 本机 Hive 转过去的实时连接：连上、回对方房间的快照 */
+    async function remoteSocket() {
+      await waitFor(() =>
+        expect(FakeWebSocket.instances.some((item) => item.url.includes("/remote/"))).toBe(true),
+      );
+      const socket = FakeWebSocket.instances.find((item) => item.url.includes("/remote/"))!;
+      act(() => socket.open());
+      const self = participant("00000000-0000-4000-8000-0000000000c4", "Alice", "human");
+      act(() =>
+        socket.serverEvent({
+          type: "room.snapshot",
+          self: { ...self, roomId: "design" },
+          participants: [{ ...self, roomId: "design" }],
+          messages: [remoteMessage],
+          latestSeq: 1,
+        }),
+      );
+      return socket;
+    }
+
+    it("右键别人的房间多一项「用本机界面打开（预览）」：只能看，地址是 #@编号/房间，回本机房间照旧", async () => {
+      const user = userEvent.setup();
+      remoteApi.servers = [remoteServer()];
+      await renderOwner();
+      const row = (await screen.findByRole("button", { name: /^# 设计评审/ })).closest<HTMLElement>(
+        ".room-item",
+      )!;
+      fireEvent.contextMenu(row, { clientX: 40, clientY: 80 });
+      await user.click(await screen.findByRole("menuitem", { name: "用本机界面打开（预览）" }));
+
+      const socket = await remoteSocket();
+      // 连的是本机 Hive 转过去的地址，不是对方报的、也不是本机自己的 /ws
+      expect(socket.url).toBe(
+        FakeWebSocket.instances[0]!.url.replace(/\/ws$/, `/remote/${REMOTE_KEY}/ws`),
+      );
+      expect(window.location.hash).toBe(`#@${REMOTE_KEY}/design`);
+      const room = document.querySelector<HTMLElement>(".remote-native-room")!;
+      expect(await remoteThread(room).findByText("对方房间里的话")).toBeTruthy();
+      expect(within(room).getByText("小明 的 Hive · 访客")).toBeTruthy();
+      expect(within(room).getByText("这一版只能看。要说话，点『在对方页面打开』")).toBeTruthy();
+      expect(room.querySelector("textarea")).toBeNull();
+      expect(document.querySelector(".workspace")!.classList).toContain("remote-native-shown");
+      // 侧栏那一行亮着；转发接口都带房主凭据，不问插件、工作区这些对方不给的
+      expect(row.querySelector(".room-item-main")!.getAttribute("aria-current")).toBeTruthy();
+      expect(remoteApi.requests.length).toBeGreaterThan(0);
+      for (const request of remoteApi.requests) {
+        expect(request.authorization).toBe("Bearer owner-secret");
+        expect(request.url).not.toMatch(/plugins|workspace|attachments\?/);
+      }
+
+      // 点本机房间：回到本机，别人的房间断开实时连接
+      await user.click(screen.getByRole("button", { name: /^# general/ }));
+      await waitFor(() => expect(window.location.hash).toBe("#general"));
+      expect(document.querySelector(".workspace")!.classList).not.toContain("remote-native-shown");
+      expect(socket.readyState).toBe(3);
+    });
+
+    it("刷新时地址是 #@编号/房间：等知道是房主以后直接打开那个房间，地址不被改回本机房间", async () => {
+      remoteApi.servers = [remoteServer()];
+      window.history.replaceState(null, "", `#@${REMOTE_KEY}/design`);
+      await renderOwner();
+      await remoteSocket();
+      const room = document.querySelector<HTMLElement>(".remote-native-room")!;
+      expect(await remoteThread(room).findByText("对方房间里的话")).toBeTruthy();
+      expect(window.location.hash).toBe(`#@${REMOTE_KEY}/design`);
+    });
+
+    it("飞书卡片的「打开」（/?message=ID#@编号/房间）：打开那个房间、跳到那一条，地址里去掉 message", async () => {
+      remoteApi.servers = [remoteServer()];
+      window.history.replaceState(null, "", `/?message=${remoteMessage.id}#@${REMOTE_KEY}/design`);
+      await renderOwner();
+      await remoteSocket();
+      const room = document.querySelector<HTMLElement>(".remote-native-room")!;
+      const article = () =>
+        room
+          .querySelector(".message-list")!
+          .shadowRoot!.querySelector(`[data-message-id="${remoteMessage.id}"]`);
+      await waitFor(() => expect(article()?.classList.contains("highlighted")).toBe(true));
+      expect(window.location.search).toBe("");
+      expect(window.location.hash).toBe(`#@${REMOTE_KEY}/design`);
+    });
+
+    it("点右下角别人房间 @ 你的提示：用本机界面打开那个房间、跳到那一条", async () => {
+      remoteApi.servers = [remoteServer()];
+      await renderOwner();
+      await screen.findByRole("button", { name: /^# 设计评审/ });
+      act(() =>
+        FakeWebSocket.instances[0]!.serverEvent({
+          type: "remote.mention",
+          mention: {
+            key: REMOTE_KEY,
+            roomId: "design",
+            messageId: remoteMessage.id,
+            seq: remoteMessage.seq,
+            senderName: "小明",
+            preview: "对方房间里的话",
+            createdAt: remoteMessage.createdAt,
+          },
+          hiveName: "小明",
+          roomName: "设计评审",
+        }),
+      );
+      const toast = await waitFor(() => {
+        const element = document.querySelector<HTMLElement>(
+          ".attention-toast.mention .attention-toast-open",
+        );
+        expect(element).toBeTruthy();
+        return element!;
+      });
+      fireEvent.click(toast);
+      await remoteSocket();
+      expect(window.location.hash).toBe(`#@${REMOTE_KEY}/design`);
+      const room = document.querySelector<HTMLElement>(".remote-native-room")!;
+      await waitFor(() =>
+        expect(
+          room
+            .querySelector(".message-list")!
+            .shadowRoot!.querySelector(`[data-message-id="${remoteMessage.id}"]`)
+            ?.classList.contains("highlighted"),
+        ).toBe(true),
+      );
+    });
+
+    it("桌面端：本机界面开着 X 时左键点另一个别人的房间 Y，Y 放到右边、本机界面收起，侧栏亮 Y，地址不再是 #@X", async () => {
+      const OTHER = "http://10.0.0.10:8787";
+      remoteApi.servers = [
+        remoteServer(),
+        remoteServer({
+          origin: OTHER,
+          host: "10.0.0.10:8787",
+          key: "fedcba987654",
+          name: "小红",
+          rooms: [{ id: "ops", name: "运维", unread: false }],
+        }),
+      ];
+      // 新版桌面端：能把别人的房间放到主窗口右边；主进程先推新的列表再回话
+      const desktopServer = (shown?: string) => ({
+        origin: OTHER,
+        host: "10.0.0.10:8787",
+        url: `${OTHER}/#ops`,
+        lastOpenedAt: "",
+        open: Boolean(shown),
+        window: false,
+        name: "小红",
+        rooms: [],
+        ...(shown ? { shown: true, shownRoom: shown } : {}),
+      });
+      let changed: ((list: unknown) => void) | undefined;
+      const noop = () => () => undefined;
+      const desktop = {
+        list: vi.fn(async () => [desktopServer()]),
+        open: vi.fn(async (target: string) => {
+          changed?.([desktopServer(new URL(target).hash.slice(1))]);
+          return true;
+        }),
+        remove: vi.fn(async () => true),
+        onChange: (listener: (list: unknown) => void) => {
+          changed = listener;
+          return () => undefined;
+        },
+        onJoinRequest: noop,
+        show: vi.fn(async (target: { roomId?: string } | null) => {
+          changed?.([desktopServer(target?.roomId)]);
+          return target ? "embedded" : "local";
+        }),
+        frame: vi.fn(),
+        openWindow: vi.fn(async () => true),
+        onSidebarToggle: () => () => undefined,
+      };
+      window.superhiveDesktop = {
+        version: 1,
+        platform: "darwin",
+        terminal: {
+          create: async () => ({ id: "t", shell: "zsh", cwd: "/" }),
+          write: noop,
+          resize: noop,
+          kill: noop,
+          onData: noop,
+          onExit: noop,
+          onNewRequest: noop,
+        },
+        remote: desktop,
+      } as unknown as NonNullable<typeof window.superhiveDesktop>;
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          observe() {}
+          disconnect() {}
+        },
+      );
+      try {
+        const user = userEvent.setup();
+        await renderOwner();
+        const roomsPanel = screen.getByLabelText("房间列表");
+        const rowOf = async (name: RegExp) =>
+          (await within(roomsPanel).findByRole("button", { name })).closest<HTMLElement>(
+            ".room-item",
+          )!;
+        const design = await rowOf(/^# 设计评审/);
+        fireEvent.contextMenu(design, { clientX: 40, clientY: 80 });
+        await user.click(await screen.findByRole("menuitem", { name: "用本机界面打开（预览）" }));
+        const socket = await remoteSocket();
+        const workspace = document.querySelector(".workspace")!;
+        expect(workspace.classList).toContain("remote-native-shown");
+        expect(design.querySelector(".room-item-main")!.getAttribute("aria-current")).toBe("true");
+
+        const ops = await rowOf(/^# 运维/);
+        await act(async () => {
+          fireEvent.click(ops.querySelector(".room-item-main")!);
+        });
+        await waitFor(() => expect(desktop.open).toHaveBeenCalledWith(`${OTHER}/?handoff=h#ops`));
+        // 右边是 Y 的对方页面，本机界面那一层收起、断开；侧栏亮 Y；地址回到本机房间
+        await waitFor(() => expect(workspace.classList).toContain("remote-shown"));
+        expect(workspace.classList).not.toContain("remote-native-shown");
+        expect(document.querySelector(".remote-native-room")).toBeNull();
+        expect(socket.readyState).toBe(3);
+        expect(ops.querySelector(".room-item-main")!.getAttribute("aria-current")).toBe("true");
+        expect(design.querySelector(".room-item-main")!.getAttribute("aria-current")).toBe("false");
+        expect(window.location.hash).not.toContain(REMOTE_KEY);
+
+        // 之后桌面端自己切回本机（没经过这页的 showLocalRoom）：露出来的是本机房间，不是 X
+        await act(async () => {
+          await desktop.show(null);
+        });
+        await waitFor(() => expect(workspace.classList).not.toContain("remote-shown"));
+        expect(workspace.classList).not.toContain("remote-native-shown");
+
+        // 本机界面开着 X 时，桌面端从别处（系统通知、托盘菜单）把 Y 放到右边：本机界面也收起
+        fireEvent.contextMenu(design, { clientX: 40, clientY: 80 });
+        await user.click(await screen.findByRole("menuitem", { name: "用本机界面打开（预览）" }));
+        await waitFor(() => expect(workspace.classList).toContain("remote-native-shown"));
+        act(() => changed?.([desktopServer("ops")]));
+        await waitFor(() => expect(workspace.classList).not.toContain("remote-native-shown"));
+        expect(workspace.classList).toContain("remote-shown");
+      } finally {
+        delete window.superhiveDesktop;
+      }
+    });
+
+    it("对方太旧、太新，或本机 Hive 没报编号时，右键没有这一项", async () => {
+      remoteApi.servers = [
+        remoteServer({ tier: "legacy" }),
+        remoteServer({
+          origin: "http://10.0.0.10:8787",
+          host: "10.0.0.10:8787",
+          key: "",
+          rooms: [{ id: "ops", name: "运维", unread: false }],
+        }),
+      ];
+      await renderOwner();
+      for (const name of [/^# 设计评审/, /^# 运维/]) {
+        const row = (await screen.findByRole("button", { name })).closest<HTMLElement>(
+          ".room-item",
+        )!;
+        fireEvent.contextMenu(row, { clientX: 40, clientY: 80 });
+        expect(await screen.findByRole("menuitem", { name: /忘掉这个服务器/ })).toBeTruthy();
+        expect(screen.queryByRole("menuitem", { name: "用本机界面打开（预览）" })).toBeNull();
+        fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+        await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      }
+    });
   });
 
   describe("访客的工作区入口", () => {

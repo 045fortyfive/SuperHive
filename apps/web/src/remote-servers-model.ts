@@ -9,7 +9,7 @@
  *   名字右边一个小标签写对方 Hive 的名字；组里只留下它的数据（guest），不在这个组里显示。
  * - 只有你的 Agent 在的（用接入命令带进去的）留在最下面「别人的服务器」里，按服务器分组，组里一行一个房间。
  */
-import type { GuestServer, GuestServerStatus, RemoteJoin } from "@superhive/protocol";
+import type { GuestServer, GuestServerStatus, RemoteJoin, RemoteTier } from "@superhive/protocol";
 import type { DesktopRemoteRoom, DesktopRemoteServer } from "./desktop-bridge";
 import { getLocale, t } from "./i18n";
 
@@ -47,6 +47,12 @@ export type RemoteGuestRoom = {
   via?: "hive";
   /** 本机 Hive 上次问对方的结果（via 为 hive 时有）：连不上、身份没了、对方老版本时悬停说明跟着写 */
   hiveStatus?: GuestServerStatus;
+  /**
+   * 本机 Hive 记着这台时：它的编号（本机转接 /remote/编号/…）和档位。有编号、档位不是 legacy / too-new 的，
+   * 右键能「用本机界面打开（预览）」；本机 Hive 比网页旧、没报编号时没有
+   */
+  remoteKey?: string;
+  remoteTier?: RemoteTier;
 };
 
 /** 只有你的 Agent 在的房间（你本人没有访客身份）：留在最下面，点一下打开设置里对应那一行 */
@@ -120,6 +126,27 @@ function hiveStale(server: GuestServer, now: number): RemoteStaleKind | undefine
   return Number.isFinite(at) && now - at < HIVE_FRESH_MS ? undefined : "closed";
 }
 
+/** 本机 Hive 记的编号和档位，「用本机界面打开」看它们（编号是空串的是本机 Hive 太旧，不给） */
+export function hiveRemote(server: GuestServer): Pick<RemoteGuestRoom, "remoteKey" | "remoteTier"> {
+  return {
+    ...(server.key ? { remoteKey: server.key } : {}),
+    ...(server.tier ? { remoteTier: server.tier } : {}),
+  };
+}
+
+/** 能「用本机界面打开（预览）」：本机 Hive 报了编号，对方不是太旧、太新，身份没结束 */
+export function canOpenNatively(entry: RemoteGuestRoom): entry is RemoteGuestRoom & {
+  remoteKey: string;
+} {
+  return (
+    Boolean(entry.remoteKey) &&
+    entry.remoteTier !== "legacy" &&
+    entry.remoteTier !== "too-new" &&
+    entry.hiveStatus !== "ended" &&
+    entry.hiveStatus !== "legacy"
+  );
+}
+
 export function buildRemoteGroups(
   servers: readonly DesktopRemoteServer[],
   joins: readonly RemoteJoin[] | undefined,
@@ -179,6 +206,7 @@ export function buildRemoteGroups(
           room: hiveRoom(room),
           via: "hive",
           hiveStatus: server.status,
+          ...hiveRemote(server),
           ...(inRoom ? { agents: inRoom.agents } : {}),
         };
       });
@@ -201,6 +229,7 @@ export function buildRemoteGroups(
         stale: staleKind(server.open, server.reportedAt),
         room,
         ...(server.notify !== undefined ? { notify: server.notify } : {}),
+        ...(fromHive ? hiveRemote(fromHive) : {}),
         ...(inRoom ? { agents: inRoom.agents } : {}),
       };
     });

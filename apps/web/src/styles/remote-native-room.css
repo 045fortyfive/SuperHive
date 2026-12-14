@@ -1,0 +1,114 @@
+/*
+ * 用本机界面画的别人的房间（remote-room-host.tsx）：叠在本机对话区、右侧栏上面。本机那两块藏起来但不卸掉
+ * （滚动位置、草稿、终端都留着，切回来照旧），左侧栏还是本机的。和桌面端嵌页面（remote-room-frame.css）占同一块地方
+ */
+.workspace.remote-native-shown {
+  position: relative;
+}
+
+.workspace.remote-native-shown > :is(.chat-panel, .members-panel) {
+  visibility: hidden;
+}
+
+.remote-native-room {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: var(--sidebar-width);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--panel-width);
+  background: var(--bg-main);
+}
+
+.workspace.rooms-collapsed > .remote-native-room {
+  left: 0;
+}
+
+.workspace.members-collapsed > .remote-native-room {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* 标题旁的「小明的 Hive · 访客」：一眼看出是别人的房间 */
+.chat-title-remote {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  padding: 1px 8px;
+  border: 1px solid var(--border-light);
+  border-radius: 999px;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-title-remote-details {
+  display: grid;
+  gap: 2px;
+}
+
+/* 别人的房间：「…」里只有「在对方页面打开」，不收别的按钮，宽窗口里也一直放着 */
+.header-button.header-more.header-more-remote {
+  display: inline-flex;
+}
+
+/* 房间顶上的黄条：连不上、暂停实时更新、身份结束 */
+.remote-room-banner {
+  width: min(100% - 32px, var(--thread-width));
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 8px auto 0;
+  padding: 8px 12px 8px 14px;
+  border-radius: var(--radius-xl);
+  background: var(--warning-soft);
+  color: var(--text);
+  font-size: var(--text-sm);
+}
+
+.remote-room-banner > span {
+  flex: 1 1 16em;
+}
+
+/* 只能看：输入框的位置换成一行说明和「在对方页面打开」 */
+.composer-readonly .readonly-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-composer);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+/* 外链图片：点了才加载 */
+.external-image-placeholder {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px dashed var(--border-light);
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.external-image-alt {
+  color: var(--text-tertiary);
+}
+
+/* 窄窗口：左侧栏、右侧栏都是抽屉，这一块占满整个宽度 */
+@media (max-width: 720px) {
+  .remote-native-room {
+    left: 0;
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

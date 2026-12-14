@@ -20,6 +20,7 @@ export function QuestionWithdrawnNote({ withdrawal }: { withdrawal: QuestionWith
 export function QuestionOptions({
   spec,
   waiting,
+  readOnly = false,
   pending,
   answer,
   withdrawn,
@@ -31,6 +32,8 @@ export function QuestionOptions({
   spec: QuestionSpec;
   /** 提问对应的调用仍在等人回答 */
   waiting: boolean;
+  /** 只能看（别人的房间，本机界面）：选项照常显示，不能点选提交 */
+  readOnly?: boolean;
   /** 已提交、等服务端确认 */
   pending: boolean;
   /** 已经点选提交的答案（用来高亮）；手打回答的没有 */
@@ -42,7 +45,7 @@ export function QuestionOptions({
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
   const [otherOpen, setOtherOpen] = useState(false);
   const [other, setOther] = useState("");
-  const editable = waiting && !pending && !answer && !withdrawn;
+  const editable = !readOnly && waiting && !pending && !answer && !withdrawn;
   const chosen = new Set(answer?.selected ?? []);
   const otherText = other.trim();
 

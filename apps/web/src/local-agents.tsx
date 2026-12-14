@@ -174,6 +174,11 @@ export type LocalAgentsState = {
    * 本机 Agent 关着（--no-local-agents）时也可以——自动删照样在跑，改成永久的入口不能跟着没了
    */
   ownerAccess: boolean;
+  /**
+   * 去本机 Hive 的 /remote/编号/…（用本机界面看别人的房间）带的房主凭据：本机页面是这次的房主令牌，
+   * 房主设备是 hod_ 设备令牌。不是房主、还没确认身份时为空
+   */
+  remoteToken: string | undefined;
   revokeAllOwnerDevices(): Promise<number>;
   /** 房主密码设了没有 */
   ownerPasswordStatus(): Promise<OwnerPasswordStatus>;
@@ -1761,6 +1766,15 @@ export function useLocalAgents(
   const canManage = Boolean(session?.enabled);
   const ownerAccess = Boolean(session?.enabled || (session && !session.enabled && session.owner));
   const guestRooms = useMemo(() => createGuestRoomsApi(request), [request]);
+  const remoteToken = ownerAccess
+    ? credentialMode === "device"
+      ? deviceToken
+      : session?.enabled
+        ? session.mode !== "device"
+          ? session.ownerToken
+          : undefined
+        : session?.owner?.ownerToken
+    : undefined;
 
   return {
     worktrees,
@@ -1778,6 +1792,7 @@ export function useLocalAgents(
     deviceId: session?.enabled && session.mode === "device" ? session.deviceId : undefined,
     canManage,
     ownerAccess,
+    remoteToken,
     revokeAllOwnerDevices,
     ownerPasswordStatus,
     setOwnerPassword,

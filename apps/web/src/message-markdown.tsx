@@ -7,6 +7,7 @@ import { copyTextToClipboard } from "./clipboard";
 import { t } from "./i18n";
 import { maskQuotePairs } from "./mention-mask";
 import { RefLink, remarkWorkspaceRefs } from "./workspace-refs";
+import { ExternalImage, useRemoteContent } from "./remote-content";
 import { Checkbox } from "./checkbox";
 import { Pressable } from "./pressable";
 import { Tooltip } from "./tooltip";
@@ -292,6 +293,8 @@ export const MessageMarkdown = memo(function MessageMarkdown({
   inert?: boolean;
   onLocateMessage?: (target: { messageId: string; messageSeq: number }) => void;
 }) {
+  // 别人的房间：外链图片点了才加载（见 remote-content.tsx）
+  const remote = useRemoteContent();
   return (
     <ReactMarkdown
       // 只认 ~~ 为删除线：「~100~200 元」这种写法很常见，和输入框保持一致
@@ -310,6 +313,17 @@ export const MessageMarkdown = memo(function MessageMarkdown({
           ? inertComponents
           : {
               ...markdownComponents,
+              ...(remote
+                ? {
+                    img(props) {
+                      const { node, src, alt } = props;
+                      void node;
+                      return (
+                        <ExternalImage src={typeof src === "string" ? src : undefined} alt={alt} />
+                      );
+                    },
+                  }
+                : {}),
               a(props) {
                 const target =
                   /^#message\/([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\/([1-9]\d*)$/i.exec(
