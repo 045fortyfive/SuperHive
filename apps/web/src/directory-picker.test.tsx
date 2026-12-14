@@ -28,6 +28,9 @@ describe("工作目录选择器", () => {
           ],
         });
       }
+      if (target === "D:\\Projects") {
+        return listing({ path: "D:\\Projects", parent: "D:\\", entries: [] });
+      }
       if (target === "D:\\") {
         return listing({
           path: "D:\\",
@@ -57,9 +60,62 @@ describe("工作目录选择器", () => {
     await user.click(screen.getByText("D:"));
     await screen.findByText("Projects");
     expect(load).toHaveBeenLastCalledWith("D:\\", undefined);
+    // 盘根当不了工作目录：先点进一个文件夹
+    expect(choose.disabled).toBe(true);
+    expect(screen.getByText("根目录不能当工作目录，点进一个文件夹再选。")).toBeTruthy();
+    await user.click(screen.getByText("Projects"));
     await waitFor(() => expect(choose.disabled).toBe(false));
+    expect(screen.queryByText("根目录不能当工作目录，点进一个文件夹再选。")).toBeNull();
     await user.click(choose);
-    expect(onPick).toHaveBeenCalledWith("D:\\");
+    expect(onPick).toHaveBeenCalledWith("D:\\Projects");
+  });
+
+  it("「此电脑」查得慢，等不及又点了「家目录」：晚回来的此电脑不会把家目录盖掉", async () => {
+    const user = userEvent.setup();
+    let drives: (value: LocalDirectoryListing) => void = () => undefined;
+    const load = vi.fn((target?: string, options?: { drives?: boolean }) => {
+      if (options?.drives)
+        return new Promise<LocalDirectoryListing>((resolve) => {
+          drives = resolve;
+        });
+      if (target === defaults.home)
+        return Promise.resolve(
+          listing({
+            path: defaults.home,
+            parent: "C:\\Users",
+            entries: [{ name: "Coding", path: "C:\\Users\\rd\\Coding" }],
+          }),
+        );
+      return Promise.resolve(
+        listing({ drivesAbove: true, entries: [{ name: "Users", path: "C:\\Users" }] }),
+      );
+    });
+    render(
+      <DirectoryPicker
+        load={load}
+        value="C:\"
+        onPick={() => undefined}
+        onClose={() => undefined}
+      />,
+    );
+    await screen.findByText("Users");
+    await user.click(screen.getByRole("button", { name: "上一级目录" }));
+    await user.click(screen.getByRole("button", { name: "家目录" }));
+    await screen.findByText("Coding");
+    drives(listing({ path: "", drives: true, entries: [{ name: "D:", path: "D:\\" }] }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.getByText("Coding")).toBeTruthy();
+    expect(screen.queryByText("此电脑")).toBeNull();
+  });
+
+  it("「此电脑」一个盘都没查到：告诉人可以直接填路径", async () => {
+    const load = vi.fn(async () => listing({ path: "", drives: true, entries: [] }));
+    render(
+      <DirectoryPicker load={load} value="" onPick={() => undefined} onClose={() => undefined} />,
+    );
+    expect(
+      await screen.findByText("没找到能打开的盘，可以在输入框里直接填完整路径。"),
+    ).toBeTruthy();
   });
 
   it("macOS 和 Linux 的根目录没有「此电脑」：上一级是灰的", async () => {

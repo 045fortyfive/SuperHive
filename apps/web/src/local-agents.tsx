@@ -1913,15 +1913,26 @@ export function DirectoryPicker({
 }) {
   const [listing, setListing] = useState<LocalDirectoryListing>();
   const [error, setError] = useState<string>();
+  // 只认最后一次点的：「此电脑」要等各个盘查完（最多 1.5 秒），等不及又点了别处时，晚回来的不能把它盖掉
+  const latest = useRef(0);
   const browse = useCallback(
     (target?: string, options?: { drives?: boolean }) => {
+      const ticket = ++latest.current;
       setError(undefined);
-      load(target, options).then(setListing, (cause: unknown) =>
-        setError(cause instanceof Error ? cause.message : String(cause)),
+      load(target, options).then(
+        (next) => {
+          if (ticket === latest.current) setListing(next);
+        },
+        (cause: unknown) => {
+          if (ticket === latest.current)
+            setError(cause instanceof Error ? cause.message : String(cause));
+        },
       );
     },
     [load],
   );
+  // 文件系统根目录（C:\、D:\、/）当不了工作目录，保存时会被拒：先点进一个文件夹
+  const atRoot = !!listing && !listing.drives && listing.parent === null;
   useEffect(() => browse(value || undefined), [browse, value]);
 
   return (
@@ -1970,9 +1981,16 @@ export function DirectoryPicker({
           </li>
         ))}
         {listing && listing.entries.length === 0 && (
-          <li className="directory-picker-empty">{t("（没有子目录）")}</li>
+          <li className="directory-picker-empty">
+            {listing.drives
+              ? t("没找到能打开的盘，可以在输入框里直接填完整路径。")
+              : t("（没有子目录）")}
+          </li>
         )}
       </ul>
+      {atRoot && (
+        <p className="directory-picker-empty">{t("根目录不能当工作目录，点进一个文件夹再选。")}</p>
+      )}
       {listing?.truncated && (
         <p className="directory-picker-empty">{t("子目录过多，只列出了前 500 个。")}</p>
       )}
@@ -1983,10 +2001,10 @@ export function DirectoryPicker({
         <Button
           size="sm"
           variant="primary"
-          // 「此电脑」不是目录，先点进一个盘
-          disabled={!listing || listing.drives}
+          // 「此电脑」不是目录，根目录当不了工作目录
+          disabled={!listing || listing.drives || atRoot}
           onClick={() => {
-            if (listing && !listing.drives) onPick(listing.path);
+            if (listing && !listing.drives && !atRoot) onPick(listing.path);
           }}
         >
           {t("选择当前目录")}

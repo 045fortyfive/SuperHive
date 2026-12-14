@@ -50,7 +50,7 @@ describe("local directory browsing", () => {
     expect(listDirectories().path).toBe(launchDirectory());
     expect(listDirectories("/").parent).toBeNull();
     // 只有 Windows 的根目录往上还有一级「此电脑」
-    expect(listDirectories("/").drivesAbove).toBeUndefined();
+    expect(listDirectories("/", "darwin").drivesAbove).toBeUndefined();
   });
 
   it("Windows: a drive root can go up to This PC; other folders go up as usual", () => {
@@ -79,6 +79,29 @@ describe("local directory browsing", () => {
       { name: "D:", path: "D:\\" },
     ]);
     expect(listing.defaults).toEqual({ launch: launchDirectory(), home: realpathSync(homedir()) });
+  });
+
+  it("a hung drive is probed once at a time: opening This PC again reuses the pending probe", async () => {
+    let calls = 0;
+    let finish: (value: boolean) => void = () => undefined;
+    const exists = (root: string) => {
+      if (root !== "Z:\\") return Promise.resolve(root === "C:\\");
+      calls += 1;
+      return new Promise<boolean>((resolve) => {
+        finish = resolve;
+      });
+    };
+    const first = await listDrives({ platform: "win32", timeoutMs: 20, exists });
+    const second = await listDrives({ platform: "win32", timeoutMs: 20, exists });
+    expect(calls).toBe(1);
+    expect(first.entries.map((entry) => entry.name)).toEqual(["C:"]);
+    expect(second.entries.map((entry) => entry.name)).toEqual(["C:"]);
+    // 那次终于回来了：下次进「此电脑」重新查，查得到就列
+    finish(true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const third = await listDrives({ platform: "win32", timeoutMs: 20, exists });
+    expect(calls).toBe(2);
+    expect(third.entries.map((entry) => entry.name)).toEqual(["C:"]);
   });
 
   it("This PC on macOS and Linux is just the filesystem root", async () => {

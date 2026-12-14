@@ -121,6 +121,34 @@ export function listDirectories(
 /** 查一个盘最多等多久：断开的网络映射盘可能卡很久，等不到的不列（点进去也会卡住 Server） */
 const DRIVE_PROBE_MS = 1500;
 
+/** 默认怎么查一个盘在不在：能访问就算在（没插盘的光驱、锁着的盘报错，不算） */
+const probeDrive = (root: string): Promise<boolean> =>
+  access(root).then(
+    () => true,
+    () => false,
+  );
+
+/**
+ * 还没回来的查询，按查法和盘分开记：断开的网络盘一查就要卡几十秒，占着 libuv 线程池里的一个线程（默认只有 4 个）。
+ * 同一个盘还在查时再进「此电脑」就复用那一次，不再排一个新的，免得连点几次就把线程池占满。
+ */
+const pendingProbes = new WeakMap<
+  (root: string) => Promise<boolean>,
+  Map<string, Promise<boolean>>
+>();
+
+function probeOnce(exists: (root: string) => Promise<boolean>, root: string): Promise<boolean> {
+  const pending = pendingProbes.get(exists) ?? new Map<string, Promise<boolean>>();
+  pendingProbes.set(exists, pending);
+  const running = pending.get(root);
+  if (running) return running;
+  const probe = exists(root)
+    .catch(() => false)
+    .finally(() => pending.delete(root));
+  pending.set(root, probe);
+  return probe;
+}
+
 /**
  * Windows 的「此电脑」：列出这台电脑上能打开的盘（C:\、D:\…），从盘符根目录往上一级到这里。
  * 只列查得到的：没插光盘的光驱、断开又等不到的网络盘不列；需要时仍可在输入框里手输完整路径。
@@ -135,13 +163,7 @@ export async function listDrives(
 ): Promise<LocalDirectoryListing> {
   const platform = options.platform ?? process.platform;
   if (platform !== "win32") return listDirectories(path.parse(launchDirectory()).root, platform);
-  const exists =
-    options.exists ??
-    ((root: string) =>
-      access(root).then(
-        () => true,
-        () => false,
-      ));
+  const exists = options.exists ?? probeDrive;
   const timeoutMs = options.timeoutMs ?? DRIVE_PROBE_MS;
   const letters = Array.from({ length: 26 }, (_, index) => String.fromCharCode(65 + index));
   const found = await Promise.all(
@@ -152,7 +174,7 @@ export async function listDrives(
         timer = setTimeout(() => resolve(false), timeoutMs);
       });
       try {
-        return (await Promise.race([exists(root).catch(() => false), late])) ? root : undefined;
+        return (await Promise.race([probeOnce(exists, root), late])) ? root : undefined;
       } finally {
         clearTimeout(timer);
       }
