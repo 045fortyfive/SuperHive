@@ -99,6 +99,7 @@ import {
   type Invite,
   type SearchMembersResponse,
   type SearchResponse,
+  type GuestServer,
   type ServerEvent,
   type ServerText,
   type ServerTextParam,
@@ -246,6 +247,8 @@ import {
 } from "./telemetry-core.js";
 import { IncidentDesk, type IncidentGit } from "./incident-desk.js";
 import { ImHub } from "./im/im-hub.js";
+import { RemoteLinks, type LinkTimings } from "./remote/links.js";
+import { remoteKeyOf } from "./remote/remote-key.js";
 import { claudeLocator, claudeRoomGuesser, type RoomGuesser } from "./im/im-room-guess.js";
 import { ImStore } from "./im/im-store.js";
 import { SecretBox } from "./im/secret-box.js";
@@ -449,8 +452,8 @@ export type BuildAppOptions = {
   /** 发到别的 Hive 上的房间最多等多久（测试里缩短；省略 20 秒） */
   guestRoomsPostTimeoutMs?: number;
   /**
-   * 别人的房间经本机转接（/remote/…）时连对方用的设置：测试里给请求多带 x-forwarded-for（见 remote/test-pair.ts）、
-   * 缩短超时；省略用默认的
+   * 连别人服务器的那一层（remote/peers.ts）：测试里给请求多带 x-forwarded-for（让对方按别的电脑来的访客对待，
+   * 见 remote/test-pair.ts）、缩短超时；省略用默认的
    */
   remotePeers?: Pick<
     RemotePeersOptions,
@@ -458,6 +461,8 @@ export type BuildAppOptions = {
   >;
   /** 别人房间附件的缓存目录；省略放在 guest-rooms.json 旁边的 remote-cache */
   remoteCacheDir?: string;
+  /** 每台别人服务器一条的后台连接（remote/links.ts）：false 不开；timings 测试里缩短 */
+  remoteLinks?: false | { timings?: Partial<LinkTimings> };
   /** 本机系统：连不上别的 Hive 时只在 Mac 上提本地网络权限（测试注入；省略用 process.platform） */
   platform?: NodeJS.Platform;
   /**
@@ -1329,6 +1334,20 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     }
   }
 
+  /** 房主的网页（房主身份的人，不含后台连接）：别人的服务器那边的变化只推给它们，后台连接看它们开没开 */
+  function isOwnerPage(connection: Connection): boolean {
+    return (
+      connection.participant?.type === "human" &&
+      connection.principal?.kind === "admin" &&
+      !connection.background
+    );
+  }
+
+  function emitToOwnerPages(event: ServerEvent): void {
+    const deliver = sender(event);
+    for (const connection of connections) if (isOwnerPage(connection)) deliver(connection.socket);
+  }
+
   /**
    * 别的房间里 @ 了你：给被 @ 的人「能进这个房间、但这条连接开着的不是这个房间」的网页推一条 mention，
    * 好让它弹通知（这个房间里的连接照常收 message.created，不重复推）。后台连接不算开着它加入的房间，那里的也推。
@@ -1393,6 +1412,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
 
   function disconnect(connection: Connection): void {
     connections.delete(connection);
+    if (isOwnerPage(connection)) remoteLinks?.ownerPagesChanged();
     remoteModels.dropFor(connection);
     newSessionRequests.dropFor(connection);
     const participant = connection.participant;
@@ -2126,7 +2146,11 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       })
     : undefined;
 
-  /** 别人的房间用本机界面来画：连对方、经本机取附件（/remote/…，见 remote/relay-routes.ts） */
+  /**
+   * 别人的服务器（docs/research/remote-rooms-native-ui.md）：连对方的那一层、经本机取附件（块 B，/remote/…，
+   * 见 remote/relay-routes.ts），和每台一条的后台连接（块 C）：收未读、@ 你的，推给本机房主页面
+   * （remote.mention、guest-rooms.changed），开着推送的交给 ImHub 推飞书私聊
+   */
   const remotePeers =
     guestRooms && guestRoomsFile
       ? new RemotePeers({
@@ -2135,6 +2159,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
             const address = app.server.address();
             return address && typeof address === "object" ? [address.port] : [];
           },
+          now: clock,
           ...options.remotePeers,
         })
       : undefined;
@@ -2145,6 +2170,20 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           peers: remotePeers,
         })
       : undefined;
+  const remoteLinks =
+    guestRooms && remotePeers && options.remoteLinks !== false && !sandbox
+      ? new RemoteLinks({
+          peers: remotePeers,
+          guestRooms,
+          ownerPagesOpen: () => [...connections].some(isOwnerPage),
+          emit: emitToOwnerPages,
+          onMention: (mention, context) => imHub.notifyOwnerRemoteMention(mention, context),
+          now: clock,
+          log: (message, detail) => app.log.info(detail ?? {}, message),
+          ...(options.remoteLinks?.timings ? { timings: options.remoteLinks.timings } : {}),
+        })
+      : undefined;
+  if (remoteLinks) guestRooms?.setOverlay((server) => remoteLinks.decorate(server));
 
   /** 这个请求看来哪些地址就是本机 Hive：粘贴自己的邀请链接时直接打开，不当别人的房间加入 */
   function localOrigins(request: FastifyRequest): string[] {
@@ -2518,12 +2557,37 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     ...(networkProxy ? { networkProxy } : {}),
     ...(options.publicUrlSetting ? { publicUrl: options.publicUrlSetting } : {}),
     ...(options.remoteJoins && !sandbox ? { remoteJoins: options.remoteJoins } : {}),
-    ...(guestRooms ? { guestRooms: { service: guestRooms, localOrigins } } : {}),
+    ...(guestRooms
+      ? {
+          guestRooms: {
+            service: guestRooms,
+            localOrigins,
+            hooks: {
+              changed: (server: GuestServer) =>
+                emitToOwnerPages({ type: "guest-rooms.changed", server }),
+              ...(remoteLinks
+                ? {
+                    mentions: (key?: string) => remoteLinks.mentions(key),
+                    opened: (origin: string, roomId: string) =>
+                      remoteLinks.viewed(remoteKeyOf(origin), roomId),
+                  }
+                : {}),
+              // 忘掉的那台：RemotePeers 已经从 guest-rooms.json 的改动里自己 purge 了（断开连接、清附件缓存），
+              // 这里只让后台连接对一遍
+              serversChanged: () => remoteLinks?.reconcile(),
+            },
+          },
+        }
+      : {}),
     ...(remotePeers
       ? {
           remote: {
             peers: remotePeers,
             ...(remoteAttachments ? { attachments: remoteAttachments } : {}),
+            // 网页用本机界面看别人的哪个房间（加入、room.switch）：后台连接下次连时进它
+            ...(remoteLinks
+              ? { onViewed: (key: string, roomId: string) => remoteLinks.viewed(key, roomId) }
+              : {}),
           },
         }
       : {}),
@@ -11532,6 +11596,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
             });
           }
           sendRoomSnapshot();
+          // 房主的页面开了：只在有页面时连的后台连接（对方没升级的）跟着连上
+          if (isOwnerPage(connection)) remoteLinks?.ownerPagesChanged();
           if (participant.type === "agent") {
             for (const invocation of database.listCancellingInvocations(participant.id)) {
               send(socket, { type: "agent.cancel", messageId: invocation.messageId });
@@ -12123,6 +12189,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       agentTunnels?.start();
       if (!sandbox) imHub.start();
       mailHub.start();
+      remoteLinks?.start();
       supersedeStale();
       for (const invocation of database.listPendingContinuations())
         deliverContinuation(invocation.id);
@@ -12151,6 +12218,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     } else {
       await localAgents?.shutdown();
     }
+    await remoteLinks?.stop();
     await imHub.close();
     await mailHub.close();
     await agentTunnels?.close();

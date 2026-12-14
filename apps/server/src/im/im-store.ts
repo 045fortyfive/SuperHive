@@ -231,6 +231,16 @@ export function publicConnection(
   };
 }
 
+/**
+ * 只为发一次留在库里的推送：别人房间里 @ 你的（ImHub.notifyOwnerRemoteMention）。正文是别人 Hive 上的聊天内容，
+ * 本机不留：一离开待发（发出、跳过、放弃、丢弃）就清掉 text 和 rich_json，只留 event_key 去重；
+ * 待发超过 TRANSIENT_PENDING_MAX_MS 的（飞书一直断着）不再补发，整行删掉（expireTransient）
+ */
+export const TRANSIENT_EVENT_PREFIX = "remote-mention:";
+export const TRANSIENT_PENDING_MAX_MS = 60 * 60_000;
+const TRANSIENT_ROW = `event_key GLOB '${TRANSIENT_EVENT_PREFIX}*'`;
+const SCRUB_TRANSIENT = `text = CASE WHEN ${TRANSIENT_ROW} THEN '' ELSE text END, rich_json = CASE WHEN ${TRANSIENT_ROW} THEN NULL ELSE rich_json END`;
+
 /** 每个连接 sent_seq 最大的那条推送（nextSentSeq 从它往上数，清理老记录时留着） */
 const LATEST_SENT_SQL = `SELECT id FROM im_deliveries latest
   WHERE latest.sent_seq IS NOT NULL AND latest.sent_seq = (
@@ -795,7 +805,7 @@ export class ImStore {
   markSent(id: string, externalId?: string, sentSeq?: number): void {
     this.db
       .prepare(
-        "UPDATE im_deliveries SET status = 'sent', error = NULL, external_id = COALESCE(?, external_id), sent_seq = COALESCE(?, sent_seq), updated_at = ? WHERE id = ?",
+        `UPDATE im_deliveries SET status = 'sent', error = NULL, external_id = COALESCE(?, external_id), sent_seq = COALESCE(?, sent_seq), updated_at = ?, ${SCRUB_TRANSIENT} WHERE id = ?`,
       )
       .run(externalId ?? null, sentSeq ?? null, new Date().toISOString(), id);
   }
@@ -968,14 +978,16 @@ export class ImStore {
   /** 发送前复核发现已经过时：不发，也不算失败 */
   markSkipped(id: string): void {
     this.db
-      .prepare("UPDATE im_deliveries SET status = 'skipped', updated_at = ? WHERE id = ?")
+      .prepare(
+        `UPDATE im_deliveries SET status = 'skipped', updated_at = ?, ${SCRUB_TRANSIENT} WHERE id = ?`,
+      )
       .run(new Date().toISOString(), id);
   }
 
   markRetry(id: string, attempts: number, nextAt: number, error: string, giveUp: boolean): void {
     this.db
       .prepare(
-        "UPDATE im_deliveries SET status = ?, attempts = ?, next_at = ?, error = ?, updated_at = ? WHERE id = ?",
+        `UPDATE im_deliveries SET status = ?, attempts = ?, next_at = ?, error = ?, updated_at = ?${giveUp ? `, ${SCRUB_TRANSIENT}` : ""} WHERE id = ?`,
       )
       .run(
         giveUp ? "failed" : "pending",
@@ -991,9 +1003,18 @@ export class ImStore {
   dropPending(connectionId: string): void {
     this.db
       .prepare(
-        "UPDATE im_deliveries SET status = 'dropped', updated_at = ? WHERE connection_id = ? AND status = 'pending'",
+        `UPDATE im_deliveries SET status = 'dropped', updated_at = ?, ${SCRUB_TRANSIENT} WHERE connection_id = ? AND status = 'pending'`,
       )
       .run(new Date().toISOString(), connectionId);
+  }
+
+  /** 只为发一次的推送（见 TRANSIENT_EVENT_PREFIX）待发太久的：不再补发，整行删掉。返回删了几条 */
+  expireTransient(now: number): number {
+    return this.db
+      .prepare(
+        `DELETE FROM im_deliveries WHERE status = 'pending' AND ${TRANSIENT_ROW} AND created_at < ?`,
+      )
+      .run(new Date(now - TRANSIENT_PENDING_MAX_MS).toISOString()).changes;
   }
 
   deliveryStats(connectionId: string): ImConnection["delivery"] {

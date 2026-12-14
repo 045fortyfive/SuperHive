@@ -90,7 +90,7 @@ import { registerAgentCliRoutes } from "./agent-cli-routes.js";
 import { registerNpmUpdateRoutes } from "./npm-update-routes.js";
 import type { NpmUpdates } from "./npm-updates.js";
 import { registerRemoteJoinRoutes, type RunJoinCli } from "./remote-join-routes.js";
-import { registerGuestRoomsRoutes } from "./guest-rooms-routes.js";
+import { registerGuestRoomsRoutes, type GuestRoomsRouteHooks } from "./guest-rooms-routes.js";
 import type { GuestRooms } from "./guest-rooms.js";
 import { registerRemoteRoutes, type RemoteRoutesOptions } from "./remote/relay-routes.js";
 import { registerTelemetryRoutes } from "./telemetry-routes.js";
@@ -316,6 +316,8 @@ export type LocalRoomActions = {
     service: GuestRooms;
     /** 这个请求看来，哪些地址就是本机 Hive */
     localOrigins: (request: FastifyRequest) => readonly string[];
+    /** 后台连接、推送开关接的几个钩子（见 registerGuestRoomsRoutes） */
+    hooks?: GuestRoomsRouteHooks;
   };
   /** 别人的房间经本机转接（/remote/…，见 remote/relay-routes.ts）；只认房主凭据，由这里核对 */
   remote?: Omit<RemoteRoutesOptions, "isOwner">;
@@ -1032,6 +1034,7 @@ export function registerLocalAgentRoutes(
       // 不要求本机能管 Agent：云服务器上没开本机 Agent 也能列出、加入别人的房间
       authorize: (request, reply) => Boolean(authorize(request, reply, "owner", true)),
       localOrigins: rooms.guestRooms.localOrigins,
+      ...rooms.guestRooms.hooks,
     });
   }
 

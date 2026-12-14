@@ -279,7 +279,11 @@ export type LocalHive = {
 
 export const LOCAL_JOIN_TOKEN = "local-join-token";
 
-/** 起本机这台：内存数据库、随机端口，guest-rooms.json 在临时目录里，事先记好 records */
+/**
+ * 起本机这台：内存数据库、随机端口，guest-rooms.json 在临时目录里，事先记好 records。
+ * 后台连接（remote/links.ts）默认不开，免得它连对方、按对方的 meta 改记着的名字，搅了只测转接的用例；
+ * 要测后台连接、remote.mention 的传 `remoteLinks: { timings }`
+ */
 export async function startLocalHive(
   records: GuestRecord[],
   options: Partial<BuildAppOptions> = {},
@@ -294,6 +298,7 @@ export async function startLocalHive(
     staticDir: "/definitely-not-present",
     guestRoomsFile: file,
     remotePeers: { headers: { ...ANOTHER_COMPUTER } },
+    remoteLinks: false,
     // 本机 Agent 用不到，但 /api/local/session 要有它才给本机房主令牌
     localAgents: {
       cli: { command: "/usr/bin/node", args: ["/opt/superhive/dist/cli.js"] },

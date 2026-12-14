@@ -1579,6 +1579,16 @@ export const imTexts = {
   "im.mail.more": { zh: "还有 {count} 封", en: "{count} more" },
   "im.mail.open": { zh: "在网页查看", en: "View in browser" },
   "im.mail.openFull": { zh: "在网页看全文", en: "Read in browser" },
+  // 别人的 Hive 上有人 @ 你：推到房主飞书私聊（见 remote-mention-card.ts）。名字、房间名都是对方给的
+  "im.remoteMention.title": {
+    zh: "{sender} 在 {hive} 里 @ 了你",
+    en: "{sender} mentioned you on {hive}",
+  },
+  "im.remoteMention.note": {
+    zh: "这是 {hive} 上的房间，在这里回复不会发过去；点「打开」去看。",
+    en: "This room is on {hive}. Replying here won't post there; tap Open to see it.",
+  },
+  "im.remoteMention.open": { zh: "打开", en: "Open" },
 } as const satisfies Record<string, ServerTextEntry>;
 
 export type ImTextKey = keyof typeof imTexts;
