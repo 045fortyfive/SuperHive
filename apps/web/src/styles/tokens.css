@@ -49,6 +49,9 @@
   --warning-soft: rgb(230 150 20 / 0.14);
   --danger: #d93a35;
   --danger-soft: rgb(217 58 53 / 0.1);
+  /* 压在图标上的角标（侧栏最后一行：要人处理的个数）：实心琥珀底配深色字，字的对比度 8:1 以上，底色和侧栏也拉得开 */
+  --badge-warning-bg: #f0a020;
+  --badge-warning-text: #1a1a1a;
 
   --button-primary-bg: #0d0d0d;
   --button-primary-text: #ffffff;
@@ -134,6 +137,8 @@
   --warning-soft: rgb(240 180 91 / 0.14);
   --danger: #ff7a73;
   --danger-soft: rgb(255 122 115 / 0.13);
+  --badge-warning-bg: #f0b45b;
+  --badge-warning-text: #181818;
 
   --button-primary-bg: #ececec;
   --button-primary-text: #0d0d0d;

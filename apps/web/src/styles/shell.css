@@ -172,34 +172,42 @@
   white-space: nowrap;
 }
 
-/* 图标右上角的计数（故障的待处理、定时任务的待执行和没正常完成、连接器的授权码失效）：两个时并排 */
+/* 图标右上角的角标：只标要人处理的个数（故障待处理、定时任务没正常完成、进展里的阻塞、连接器授权失效），一个图标最多一个
+   （rd #782：原来定时任务的待执行、没正常完成两个数并成一条，从图标中间伸到下一个图标跟前，读着像「51」）。
+   左边缘钉在同一个点：一位数是个圆，圆心落在图标右上角稍外一点（往右、往上各 1.5px，少压图标）；两位数、99+ 从这里往右长，落进和下一个图标之间的空里，
+   最右边的连接器长到 99+ 也还在侧栏的内边距里，不被裁。实心琥珀底配深色字，深浅两套主题下都清楚
+   （原来是淡琥珀底配琥珀字：浅色下字的对比度只有 3.3:1，深色下底色和侧栏几乎一样、发糊）；外面一圈侧栏底色，把压住的图标线条隔开 */
 .sidebar-icon-wrap {
   position: relative;
   display: inline-flex;
   flex: none;
 }
 
-.sidebar-icon-badges {
+.sidebar-icon-badge {
   position: absolute;
-  top: -8px;
-  left: 11px;
-  display: flex;
-  gap: 2px;
+  top: -9px;
+  left: 10px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: var(--radius-pill);
+  background: var(--badge-warning-bg);
+  box-shadow: 0 0 0 1.5px var(--bg-sidebar);
+  color: var(--badge-warning-text);
+  font-size: 10px;
+  font-weight: var(--weight-semibold);
+  line-height: 15px;
+  text-align: center;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
   pointer-events: none;
 }
 
-/* 压在图标上：底色换成和侧栏混好的实色（原来的半透明会透出图标的线条），外面一圈侧栏底色隔开 */
-.sidebar-icon-badges > .sidebar-badge {
-  min-width: 15px;
-  padding: 0 4px;
-  background: color-mix(in srgb, var(--text) 9%, var(--bg-sidebar));
-  box-shadow: 0 0 0 1.5px var(--bg-sidebar);
-  font-size: 10px;
-  line-height: 15px;
-}
-
-.sidebar-icon-badges > .sidebar-badge.warning {
-  background: color-mix(in srgb, var(--warning) 16%, var(--bg-sidebar));
+/* 最右边那个（连接器）从角标的左边缘往右只剩 22.5px：按钮里 16px 加侧栏内边距 8px，再扣掉外圈 1.5px。
+   一位数、两位数照旧；长到 99+ 时整体往左让出多的那一点（translate 的百分比按角标自己的宽算），不被侧栏边裁掉。
+   触屏上格子宽，用不着让，见下面 hover: none 那段 */
+.sidebar-tools > .sidebar-tool:last-of-type .sidebar-icon-badge {
+  translate: min(0px, calc(22px - 100%));
 }
 
 /* 房主最后一行只留图标的入口：和搜索一样的方形按钮，铺满一行——第一个和上面各行的图标对齐，
@@ -224,6 +232,10 @@
    「加入别人的房间」挪到新建房间下面单独一行以后（rd #313）这一行最多五个，原来给六格缩英文字号的那条不要了。
    平板上停着的侧栏只要这里的竖排和高度，排成两行，见下一段 */
 @media (hover: none) {
+  .sidebar-tools > .sidebar-tool:last-of-type .sidebar-icon-badge {
+    translate: none;
+  }
+
   .sidebar-tools > .sidebar-tool {
     flex: 1 1 0;
     height: auto;
