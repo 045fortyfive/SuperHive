@@ -62,6 +62,9 @@ import { WorktreePanel } from "./worktree-panel";
 import { SidePanel } from "./side-panel";
 import type { useAttention } from "./attention-alerts";
 
+/** 本机房间的来源编号 */
+export const LOCAL_SOURCE_ID = "local";
+
 /**
  * 右边那一块（对话流、输入框、右侧成员和白板、任务卡片，以及盖在上面的代码、产物、任务目录面板）
  * 画的是哪台 Hive 的房间、用谁的身份去问。本机房间传本机的；别人的房间（见
@@ -75,7 +78,10 @@ export type RoomSource = {
   base: string;
   /** 本机照旧是 joinToken 或访客令牌；还没拿到 meta 时为空 */
   authToken: string | undefined;
-  /** 这台 Hive 的 /api/meta：实时连接地址、版本等；还没取到时为空 */
+  /**
+   * 这台 Hive 的 /api/meta：实时连接地址、版本等；还没取到时为空。身份没变时保持同一个对象，换了对象实时连接会重连。
+   * 实时连接走 `${base}/ws`，除非 wsUrl 和 base 同一个主机（那时直接用 wsUrl）：别人的房间别把 wsUrl 填成本机的
+   */
   meta: MetaResponse | undefined;
   /** 你在这个房间里的身份：isOwner 为 false 时照 guest 的权限画（和 App 的 currentGuest 一样） */
   self: { username: string; isOwner: boolean; guest?: GuestAccess | undefined };
@@ -653,15 +659,20 @@ export function useRoomWorkspace({
 
   /**
    * 换房间时这一块要做的：记下当前房间的滚动位置、换上新房间的缓存，清掉高亮、待跳转、新消息数、@ 的上下文。
-   * App 换当前房间时调（先记已读，再调它，再换 currentRoomId）
+   * App 换当前房间时调（先记已读，再调它，再换 currentRoomId）。
+   * nextSourceId：要去的房间在另一个来源时给（之后再把 source 换成那个来源），缓存按「来源 + 房间」存取
    */
   const enterRoom = useCallback(
-    (roomId: string) => {
-      const cachedScroll = room.activateRoom(roomId, {
-        scrollTop: scroll.messageListRef.current?.scrollTop ?? 0,
-        nearBottom: nearBottomRef.current,
-        visibleLimit,
-      });
+    (roomId: string, nextSourceId?: string) => {
+      const cachedScroll = room.activateRoom(
+        roomId,
+        {
+          scrollTop: scroll.messageListRef.current?.scrollTop ?? 0,
+          nearBottom: nearBottomRef.current,
+          visibleLimit,
+        },
+        nextSourceId,
+      );
       scroll.restoreRoomScroll(cachedScroll);
       setHighlightedMessageId(undefined);
       setPendingJumpId(undefined);

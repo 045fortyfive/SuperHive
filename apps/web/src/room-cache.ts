@@ -23,4 +23,9 @@ export class RoomCache<Value> {
     this.entries.set(roomId, value);
     while (this.entries.size > this.limit) this.entries.delete(this.entries.keys().next().value!);
   }
+
+  /** 拿掉键满足条件的那些（某个来源换了身份时，只丢它名下的房间） */
+  deleteWhere(test: (key: string) => boolean): void {
+    for (const key of [...this.entries.keys()]) if (test(key)) this.entries.delete(key);
+  }
 }

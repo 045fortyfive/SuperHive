@@ -184,7 +184,12 @@ import { StatusBar } from "./status-bar";
 import { UpdateCorner } from "./update-corner";
 import { TelemetryNotice, configureTelemetryReporter, reportTelemetryLocale } from "./telemetry";
 import { Pressable } from "./pressable";
-import { RoomWorkspace, useRoomWorkspace, type RoomSource } from "./room-workspace";
+import {
+  LOCAL_SOURCE_ID,
+  RoomWorkspace,
+  useRoomWorkspace,
+  type RoomSource,
+} from "./room-workspace";
 
 /** 房主页面核对「可清理任务目录」提醒数量的间隔，见下面的 useEffect */
 const WORKTREE_NOTICE_POLL_MS = 60_000;
@@ -284,7 +289,7 @@ export function App({
     enabled: isOwner && !guest,
   });
   const [error, setError] = useState<string>();
-  const room = useRoomData({ base, authToken, currentRoomId });
+  const room = useRoomData({ base, authToken, currentRoomId, sourceId: LOCAL_SOURCE_ID });
   const readState = useReadState({ base, authToken, meta });
   const { participants, messages, setMessages, setInvocations, latestSeqRef } = room;
   // 接入向导开没开：本机 Agent 管家要在它关掉时收尾；放在房间列表前面，因为下面两样都要用到本机 Agent 管家
@@ -914,7 +919,7 @@ export function App({
   // 本机房间的来源：右边那一块按它去问接口、认身份（别人的房间另传一份，见 room-workspace.tsx）
   const localSource = useMemo<RoomSource>(
     () => ({
-      id: "local",
+      id: LOCAL_SOURCE_ID,
       base,
       authToken,
       meta,
