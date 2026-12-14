@@ -92,6 +92,7 @@ import {
 } from "./remote-embed.js";
 import { keychainSwitches } from "./keychain.js";
 import { createPickFilesHandler, createWorkspaceLookup, readPickedFiles } from "./file-picker.js";
+import { createPickFolderHandler } from "./folder-picker.js";
 import { createLocalHiveGet } from "./local-hive.js";
 import { busyAgentNames, RestartGate } from "./restart-gate.js";
 import {
@@ -491,6 +492,31 @@ function runApp(): void {
           stat,
           readFile: async (file) => new Uint8Array(await readFile(file)),
         }),
+    }),
+  );
+
+  // ---------- 工作区、工作目录「选择文件夹…」：系统选文件夹窗口 ----------
+  // 网页给的路径（输入框里现在填的）只用来决定从哪打开；交回去的只有人在对话框里选的那个文件夹
+  ipcMain.handle(
+    IPC.pickFolder,
+    createPickFolderHandler<IpcMainInvokeEvent>({
+      trusted,
+      home: homedir,
+      isDirectory: async (target) => (await stat(target)).isDirectory(),
+      title: () => t("pickFolder"),
+      showDialog: (event, { title, defaultPath }) => {
+        const options: Electron.OpenDialogOptions = {
+          title,
+          defaultPath,
+          properties: ["openDirectory", "createDirectory"],
+          // macOS 的选文件窗口不显示标题，说明写在 message 里；确认按钮默认写「打开」，改成「选择」
+          ...(process.platform === "darwin"
+            ? { message: title, buttonLabel: t("pickFolderButton") }
+            : {}),
+        };
+        const owner = BrowserWindow.fromWebContents(event.sender);
+        return owner ? dialog.showOpenDialog(owner, options) : dialog.showOpenDialog(options);
+      },
     }),
   );
 
