@@ -1300,7 +1300,7 @@ export const serverTexts = {
     en: "The owner paused this agent. It reconnects automatically once resumed.",
   },
   "error.guest.inviterEnded": {
-    zh: "这位访客是凭 {inviter} 发的链接进来的，{inviter} 已经不能进这个房间了，续期也进不来。先给 {inviter} 续期，或者你自己重新邀请。",
+    zh: "这位访客是凭 {inviter} 发的链接进来的，对方已经不能进这个房间了，续期也进不来。先给 {inviter} 续期，或者你自己重新邀请。",
     en: "This guest joined with a link from {inviter}, who can no longer access this room, so renewing won't let them back in. Renew {inviter} first, or invite them yourself.",
   },
   "error.guest.removed": {
