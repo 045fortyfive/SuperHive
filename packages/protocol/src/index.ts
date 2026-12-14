@@ -1671,6 +1671,25 @@ export const roomsChangedEventSchema = z.object({
   room: roomSummarySchema,
 });
 
+/** mention 事件里正文最多带多少个字（按字数截，不切开 emoji） */
+export const MENTION_PREVIEW_MAX = 180;
+
+/**
+ * 别的房间里有人 @ 了你：只推给被 @ 的人「能进这个房间、但这条连接开着的不是这个房间」的网页，
+ * 好让它弹通知（这个房间里的连接照常收 message.created）。只带弹通知要用的几样：房间、消息、发送人、
+ * 正文前 MENTION_PREVIEW_MAX 个字和附件数；访客只收他能进的房间的。老网页不认这个事件，忽略
+ */
+export const mentionEventSchema = z.object({
+  type: z.literal("mention"),
+  roomId: z.string(),
+  messageId: z.string(),
+  seq: z.number().int().nonnegative(),
+  senderName: z.string(),
+  preview: z.string(),
+  attachmentCount: z.number().int().nonnegative().optional(),
+});
+export type MentionEvent = z.infer<typeof mentionEventSchema>;
+
 export const roomActivityEventSchema = z.object({
   type: z.literal("room.activity"),
   roomId: z.string(),
@@ -1809,6 +1828,7 @@ export const serverEventSchema = z.discriminatedUnion("type", [
   roomDeletedEventSchema,
   roomAccessEndedEventSchema,
   roomActivityEventSchema,
+  mentionEventSchema,
   readStateChangedEventSchema,
   slowOperationSnapshotEventSchema,
   slowOperationRecordedEventSchema,

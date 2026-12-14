@@ -3856,5 +3856,13 @@
   "没设置：每个 Agent 用自己的文件夹": "Not set: each agent uses its own folder",
   "改了以后，Agent 做完手上的任务再换过去，并开始新会话。用命令行接入的 Agent 只在它启动的文件夹及其上一级里跟着换。": "After a change, agents switch once their current task is done and start a new session. Agents connected from the command line only follow it inside the folder they started in and its parent.",
   "原来的文件夹「{0}」打不开了，先从默认位置开始选。": "The folder “{0}” can't be opened anymore. Starting from the default location instead.",
-  "系统的选文件夹窗口打不开，在下面填完整路径。": "The system folder dialog couldn't open. Enter the full path below."
+  "系统的选文件夹窗口打不开，在下面填完整路径。": "The system folder dialog couldn't open. Enter the full path below.",
+  "{0} 在 # {1} 提到了你": "{0} mentioned you in # {1}",
+  "这个地址不是 https，浏览器不让弹系统通知，用 SuperHive 客户端打开能收到；页面内照样会提醒。": "This address isn't https, so the browser won't show system notifications. Open it in the SuperHive app to get them; in-page reminders still work.",
+  "系统通知由 SuperHive 客户端替这个页面弹出，标题前写着这台服务器的名字；你正看着那个房间时不弹。": "The SuperHive app shows system notifications for this page, with this server's name at the start of the title. Nothing pops up while you're looking at that room.",
+  "这个地址（{0}）不是 https，浏览器不让弹系统通知。用 SuperHive 客户端打开这个地址就能收到；页面里的提示和提示音照常。": "This address ({0}) isn't https, so the browser won't show system notifications. Open it in the SuperHive app to get them; in-page reminders and sounds still work.",
+  "不再弹 {0} 的系统通知": "Stop system notifications from {0}",
+  "弹 {0} 的系统通知": "Show system notifications from {0}",
+  "现在：开": "Now: on",
+  "现在：关": "Now: off"
 }

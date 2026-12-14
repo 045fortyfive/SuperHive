@@ -11,6 +11,7 @@ import {
   parseDeepLink,
   remoteWindowTitle,
   saveRemoteServers,
+  setRemoteNotify,
   upsertRemoteServer,
 } from "./remote-servers.js";
 
@@ -102,6 +103,31 @@ describe("服务器列表", () => {
       addedAt: "2026-11-26T00:00:00.000Z",
       lastOpenedAt: "2026-11-26T02:00:00.000Z",
     });
+  });
+
+  it("关掉一台服务器的系统通知：存进文件、重新打开和汇报房间都不丢；打开时不再写这一项", () => {
+    dir = mkdtempSync(path.join(tmpdir(), "remote-servers-"));
+    const file = path.join(dir, "remote-servers.json");
+    const a = { origin: "http://a:8787", url: "http://a:8787/" };
+    const b = { origin: "http://b:8787", url: "http://b:8787/" };
+    let list = upsertRemoteServer([], a, new Date("2026-11-26T00:00:00Z"));
+    list = upsertRemoteServer(list, b, new Date("2026-11-26T00:00:00Z"));
+    // 默认开着：不写这一项
+    expect(list.every((item) => !("notify" in item))).toBe(true);
+    const off = setRemoteNotify(list, a.origin, false);
+    expect(off.find((item) => item.origin === a.origin)?.notify).toBe(false);
+    expect(off.find((item) => item.origin === b.origin)).not.toHaveProperty("notify");
+    // 本来就是这样、不认识的服务器：原样返回
+    expect(setRemoteNotify(off, a.origin, false)).toBe(off);
+    expect(setRemoteNotify(off, "http://c:8787", false)).toBe(off);
+    // 重新打开、对方汇报房间都不丢
+    let next = upsertRemoteServer(off, { ...a, url: "http://a:8787/#r1" }, new Date());
+    next = applyRoomsReport(next, a.origin, { rooms: [] }, new Date());
+    expect(next.find((item) => item.origin === a.origin)?.notify).toBe(false);
+    saveRemoteServers(file, next);
+    expect(loadRemoteServers(file).find((item) => item.origin === a.origin)?.notify).toBe(false);
+    const on = setRemoteNotify(next, a.origin, true);
+    expect(on.find((item) => item.origin === a.origin)).not.toHaveProperty("notify");
   });
 
   it("读写文件，丢掉格式不对的条目", () => {

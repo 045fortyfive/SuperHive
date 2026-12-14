@@ -404,8 +404,10 @@ describe("停下来等人的提醒一直留着", () => {
     );
   }
 
+  /** visible 当作人正看着（页面可见、窗口有焦点）；hidden 是切到后台 */
   function setVisibility(state: DocumentVisibilityState) {
     vi.spyOn(document, "visibilityState", "get").mockReturnValue(state);
+    vi.spyOn(document, "hasFocus").mockReturnValue(state === "visible");
     act(() => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
@@ -556,6 +558,93 @@ describe("停下来等人的提醒一直留着", () => {
     expect(created[0]!.close).toHaveBeenCalled();
     expect(created[1]!.close).not.toHaveBeenCalled();
     expect(hook.result.current.toasts).toHaveLength(0);
+  });
+
+  it("页面可见但窗口没焦点（被别的窗口盖着、露出一角）：不算在看，照样弹系统通知", () => {
+    const created: Array<{ title: string }> = [];
+    class NotificationMock {
+      static permission = "granted";
+      onclick?: () => void;
+      close = vi.fn();
+      constructor(public title: string) {
+        created.push(this);
+      }
+    }
+    vi.stubGlobal("Notification", NotificationMock);
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    const hook = mount({ username: "rd", currentRoomId: "zai", delivery: "system" });
+    const doneRunning = relayed("running", { id: ids.done });
+    act(() => {
+      hook.result.current.seed([running, doneRunning]);
+      hook.result.current.observe(
+        relayed("completed", { id: ids.done, finishedAt: new Date().toISOString() }),
+      );
+    });
+    // 做完的就在开着的这个房间里，但人没在看：弹系统通知
+    expect(created).toHaveLength(1);
+    // 窗口有焦点了才算在看：同一个房间再做完一次不弹
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    act(() => {
+      hook.result.current.observe({ ...doneRunning, attempts: 2 });
+      hook.result.current.observe(
+        relayed("completed", {
+          id: ids.done,
+          attempts: 2,
+          finishedAt: new Date().toISOString(),
+        }),
+      );
+    });
+    expect(created).toHaveLength(1);
+  });
+
+  it("开在客户端「别人的服务器」里：页面没有通知权限也交给客户端弹，答完让客户端收掉", () => {
+    class NotificationMock {
+      static permission = "denied";
+      constructor() {
+        throw new Error("不该由页面自己弹");
+      }
+    }
+    vi.stubGlobal("Notification", NotificationMock);
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+      "Mozilla/5.0 Chrome/140 Electron/45.4.1 SuperHiveRemote/1",
+    );
+    const debug = vi.spyOn(console, "debug").mockImplementation(() => undefined);
+    const lines = () =>
+      debug.mock.calls
+        .map(([line]) => String(line))
+        .filter((line) => line.startsWith("[superhive-rooms] "))
+        .map(
+          (line) => JSON.parse(line.slice("[superhive-rooms] ".length)) as Record<string, unknown>,
+        );
+    setVisibility("hidden");
+    const hook = mount({ username: "rd", currentRoomId: "build", delivery: "system" });
+    const doneRunning = relayed("running", { id: ids.done });
+    act(() => {
+      hook.result.current.seed([running, doneRunning]);
+      hook.result.current.observe(waiting);
+      hook.result.current.observe(
+        relayed("completed", { id: ids.done, finishedAt: new Date().toISOString() }),
+      );
+    });
+    expect(lines()).toEqual([
+      {
+        kind: "toast",
+        roomId: waiting.roomId,
+        title: `${waiting.agentName} 在等你回答`,
+        body: expect.stringContaining(`# ${waiting.roomId}`),
+        tag: `attention-${ids.question}`,
+        waiting: true,
+      },
+      expect.objectContaining({ kind: "toast", tag: `attention-${ids.done}`, waiting: false }),
+    ]);
+    // 和页面自己弹时一样：等你回答的页面里也留一条，完成的交给系统通知
+    expect(hook.result.current.toasts.map((toast) => toast.kind)).toEqual(["question"]);
+    debug.mockClear();
+    act(() => hook.result.current.observe(answered));
+    expect(lines()).toEqual([
+      { kind: "toast-close", roomId: waiting.roomId, tag: `attention-${ids.question}` },
+    ]);
   });
 
   it("堆多了：等你回答的排最前，不会被后来的完成提醒顶掉", () => {

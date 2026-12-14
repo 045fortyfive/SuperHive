@@ -224,6 +224,8 @@ export type DesktopRemoteServer = {
   rooms?: DesktopRemoteRoom[];
   /** 上次汇报的时间 */
   reportedAt?: string;
+  /** 客户端替这台服务器的页面弹系统通知（侧栏菜单里能关）；老版本桌面端没有这一项，菜单里就不给开关 */
+  notify?: boolean;
 };
 
 /** 菜单「加入别人的房间」或 superhive:// 链接让页面弹出的对话框 */
@@ -324,6 +326,8 @@ export type DesktopRemoteApi = {
   list(): Promise<DesktopRemoteServer[]>;
   open(url: string): Promise<boolean>;
   remove(origin: string): Promise<boolean>;
+  /** 打开、关掉这台服务器的系统通知（客户端替它的页面弹的；老版本桌面端没有） */
+  setNotify?(origin: string, on: boolean): Promise<boolean>;
   onChange(listener: (servers: DesktopRemoteServer[]) => void): () => void;
   onJoinRequest(listener: (request: DesktopJoinRequest) => void): () => void;
   show?(
@@ -748,6 +752,7 @@ export function sanitizeRemoteServers(value: unknown): DesktopRemoteServer[] {
         ...(typeof server.reportedAt === "string" && !Number.isNaN(Date.parse(server.reportedAt))
           ? { reportedAt: server.reportedAt }
           : {}),
+        ...(typeof server.notify === "boolean" ? { notify: server.notify } : {}),
       },
     ];
   });

@@ -185,6 +185,7 @@ import {
   parseDeepLink,
   remoteWindowTitle,
   saveRemoteServers,
+  setRemoteNotify,
   upsertRemoteServer,
   type RemoteServer,
 } from "./remote-servers.js";
@@ -213,6 +214,7 @@ import {
   type BringAgentAsk,
   type RemoteRoomsReport,
 } from "./remote-rooms.js";
+import { REMOTE_UA_TOKEN, RemoteToaster, viewingRemoteRoom } from "./remote-toast.js";
 import { bundledRuntime, bundledRuntimeEnv } from "./bundled-node.js";
 
 const CLI_FLAG = "--superhive-cli";
@@ -1120,6 +1122,8 @@ function runApp(): void {
       if (!origin || !parsed) return;
       if (parsed.kind === "rooms") receiveRoomsReport(origin, parsed.report);
       else if (parsed.kind === "notify") noteRemoteNotification(origin, parsed.roomId);
+      else if (parsed.kind === "toast") toaster.receive(origin, parsed);
+      else if (parsed.kind === "toast-close") toaster.close(origin, parsed);
       else if (parsed.kind === "sidebar") requestHostSidebar(origin, contents);
       else if (parsed.kind === "agent") requestBringAgent(origin, contents, parsed);
       else if (openGate.takeOpen(origin, Date.now()))
@@ -1221,6 +1225,7 @@ function runApp(): void {
       ...(server.reportedAt && !silentRemote.has(server.origin)
         ? { reportedAt: server.reportedAt }
         : {}),
+      notify: server.notify !== false,
     }));
 
   /** 把服务器列表（含房间）推给本机页面 */
@@ -1299,6 +1304,65 @@ function runApp(): void {
     appHadFocus = true;
   });
   app.on("activate", () => openGate.noteUserActivation(Date.now()));
+  // ---------- 替别人服务器的页面弹系统通知（见 remote-toast.ts） ----------
+  /** 人正看着这台服务器的这个房间（见 viewingRemoteRoom） */
+  const remoteViewing = (origin: string, roomId: string): boolean => {
+    const window = remoteWindows.get(origin);
+    const main = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+    return viewingRemoteRoom(
+      {
+        ...(window && !window.isDestroyed()
+          ? {
+              window: {
+                focused: window.isFocused(),
+                roomId: roomOfUrl(origin, window.webContents.getURL()),
+              },
+            }
+          : {}),
+        ...(main
+          ? {
+              main: {
+                focused: main.isFocused(),
+                shownOrigin,
+                embedRoomId: embeds.get(origin)?.roomId,
+              },
+            }
+          : {}),
+      },
+      origin,
+      roomId,
+    );
+  };
+  const toaster = new RemoteToaster({
+    server: (origin) => {
+      const server = remoteServers.find((item) => item.origin === origin);
+      if (!server) return undefined;
+      return {
+        ...(server.name ? { name: server.name } : {}),
+        host: new URL(origin).host,
+        roomIds: (server.rooms ?? []).map((room) => room.id),
+        notify: server.notify !== false,
+      };
+    },
+    viewing: remoteViewing,
+    show: ({ title, body, waiting }, onClick) => {
+      if (!Notification.isSupported()) return undefined;
+      // Windows 上系统通知要和开始菜单快捷方式的 AppUserModelID 对上才弹得出来（见下面 noteBackground），要在真 Windows 上验
+      const notification = new Notification({
+        title,
+        body,
+        // 等你回答、要放行的：Windows / Linux 上一直留在屏幕上，直到人点掉（Mac 看系统设置里的通知样式）
+        ...(waiting && process.platform !== "darwin" ? { timeoutType: "never" as const } : {}),
+      });
+      notification.on("click", onClick);
+      notification.show();
+      return { close: () => notification.close() };
+    },
+    // 人在系统通知上点的（不是对方页面说的）：直接打开那个房间、把窗口提到前面，不用过 RemoteOpenGate
+    open: (origin, roomId) => openRemoteRoom(origin, roomId, true),
+    now: () => Date.now(),
+  });
+
   /** 页面报备「弹了这个房间的通知」：只认它汇报过的房间 */
   function noteRemoteNotification(origin: string, roomId: string): void {
     if (
@@ -1722,6 +1786,7 @@ function runApp(): void {
     if (pending?.timer) clearTimeout(pending.timer);
     roomsReports.delete(origin);
     openGate.forget(origin);
+    toaster.forget(origin);
     silentRemote.delete(origin);
     saveRemoteServers(remoteFile(), remoteServers);
     await session
@@ -1997,6 +2062,20 @@ function runApp(): void {
     remoteServers = upsertRemoteServer(remoteServers, target, new Date());
     saveRemoteServers(remoteFile(), remoteServers);
     openRemoteWindow(target);
+    return true;
+  });
+  // 侧栏菜单里打开、关掉这台服务器的系统通知；关掉时它弹着的一起收掉
+  ipcMain.handle(IPC.remoteNotify, (event, origin: unknown, on: unknown) => {
+    if (!trusted(event)) throw new Error("Forbidden");
+    if (typeof origin !== "string" || typeof on !== "boolean") return false;
+    if (!remoteServers.some((server) => server.origin === origin)) return false;
+    const next = setRemoteNotify(remoteServers, origin, on);
+    if (next !== remoteServers) {
+      remoteServers = next;
+      saveRemoteServers(remoteFile(), remoteServers);
+      if (!on) toaster.forget(origin);
+      pushRemoteViews();
+    }
     return true;
   });
   ipcMain.handle(IPC.remoteRemove, async (event, origin: unknown) => {
@@ -3418,6 +3497,8 @@ function runApp(): void {
     );
     remoteServers = loadRemoteServers(remoteFile());
     const remoteSession = session.fromPartition(REMOTE_PARTITION);
+    // 告诉别人服务器的页面「这个客户端替你弹系统通知」：页面第一行脚本就读得到，不用等注入（见 remote-toast.ts）
+    remoteSession.setUserAgent(`${remoteSession.getUserAgent()} ${REMOTE_UA_TOKEN}`);
     remoteSession.setPermissionRequestHandler((contents, permission, callback, details) => {
       callback(remotePermissionOk(permission, details.requestingUrl ?? contents.getURL()));
     });

@@ -32,6 +32,8 @@ export type RemoteServer = {
   rooms?: RemoteRoomView[];
   /** 上次汇报的时间 */
   reportedAt?: string;
+  /** 侧栏菜单里关掉了这台服务器的系统通知（客户端不再替它的页面弹，见 remote-toast.ts）；开着就不写 */
+  notify?: false;
 };
 
 export type AgentJoinRequest = {
@@ -143,6 +145,7 @@ export function loadRemoteServers(file: string): RemoteServer[] {
           ...(typeof entry.reportedAt === "string" && !Number.isNaN(Date.parse(entry.reportedAt))
             ? { reportedAt: entry.reportedAt }
             : {}),
+          ...(entry.notify === false ? { notify: false as const } : {}),
         },
       ];
     });
@@ -182,6 +185,7 @@ export function upsertRemoteServer(
     ...(existing?.name ? { name: existing.name } : {}),
     ...(existing?.rooms ? { rooms: existing.rooms } : {}),
     ...(existing?.reportedAt ? { reportedAt: existing.reportedAt } : {}),
+    ...(existing?.notify === false ? { notify: false as const } : {}),
   };
   if (!existing) return [next, ...servers].slice(0, MAX_SERVERS);
   return servers.map((server) => (server.origin === target.origin ? next : server));
@@ -192,4 +196,21 @@ export function remoteWindowTitle(origin: string, pageTitle?: string): string {
   const host = new URL(origin).host;
   const page = pageTitle?.trim();
   return page && page !== "SuperHive" ? `${page} — ${host}` : `SuperHive — ${host}`;
+}
+
+/** 打开、关掉这台服务器的系统通知（侧栏菜单里点的）；没这个服务器、或本来就是这样时原样返回 */
+export function setRemoteNotify(
+  servers: readonly RemoteServer[],
+  origin: string,
+  on: boolean,
+): RemoteServer[] {
+  const target = servers.find((server) => server.origin === origin);
+  if (!target || (target.notify !== false) === on) return servers as RemoteServer[];
+  return servers.map((server) => {
+    if (server.origin !== origin) return server;
+    const next: RemoteServer = { ...server };
+    if (on) delete next.notify;
+    else next.notify = false;
+    return next;
+  });
 }

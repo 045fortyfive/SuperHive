@@ -96,8 +96,21 @@ export function storedChoice<T extends string>(key: string, choices: readonly T[
   return choices.includes(value as T) ? (value as T) : fallback;
 }
 
+/** 人在设置里亲手选过「消息通知」（见 storedMessageNotificationMode） */
+export const storedMessageNotificationsChosenKey = "superhive.notify-messages-chosen";
+
 export function storedMessageNotificationMode(): MessageNotificationMode {
-  return storedChoice(storedMessageNotificationsKey, messageNotificationModes, "mentions");
+  const mode = storedChoice(storedMessageNotificationsKey, messageNotificationModes, "mentions");
+  // 老版本在局域网 http 这类不安全的地址上，因为浏览器一直拒绝通知，自动把这一项改成「关闭」存下来，不是人选的。
+  // 这种地址上没有人亲手选过的记录时按默认算：开在客户端里时由客户端替页面弹（见 system-notify.ts）
+  if (
+    mode === "off" &&
+    typeof window !== "undefined" &&
+    window.isSecureContext === false &&
+    localStorage.getItem(storedMessageNotificationsChosenKey) !== "true"
+  )
+    return "mentions";
+  return mode;
 }
 
 export function draftStorageKey(username: string, roomId: string): string {

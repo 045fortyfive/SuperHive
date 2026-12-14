@@ -29,7 +29,8 @@ import { resolveWebSocketUrl } from "./server-url";
 import { t } from "./i18n";
 import type { MessageNotificationMode } from "./app-storage";
 import { showBrowserNotification, playNotificationTone } from "./browser-notify";
-import { announceNotification, announceOpenRoom } from "./desktop-rooms-report";
+import { announceOpenRoom } from "./desktop-rooms-report";
+import { pageLooking, showMessageNotice } from "./system-notify";
 import { agentProviderLabel } from "./agent-setup";
 import { mergeMessages } from "./timeline";
 import { countsAsNewMessage } from "./read-state";
@@ -65,6 +66,7 @@ export function useRoomConnection({
   refreshRooms,
   switchRoom,
   showRoom = switchRoom,
+  roomName,
   upsertRoom,
   setRooms,
   onAccessLost,
@@ -95,6 +97,8 @@ export function useRoomConnection({
   switchRoom: (roomId: string) => void;
   /** 人点了通知要去的房间：桌面端主窗口右边放着别人的房间时先切回本机；不给就是 switchRoom */
   showRoom?: (roomId: string) => void;
+  /** 房间名：别的房间里 @ 你的通知上写明是哪个房间；不给、查不到就写房间 ID */
+  roomName?: (roomId: string) => string | undefined;
   upsertRoom: (room: RoomSummary) => void;
   setRooms: Dispatch<SetStateAction<RoomSummary[]>>;
   onAccessLost: ((reason: "expired" | "revoked") => void) | undefined;
@@ -149,8 +153,15 @@ export function useRoomConnection({
   const recalledInvocationsRef = useRef(new Set<string>());
   const connectionRef = useRef<WebSocket | undefined>(undefined);
   const switchSocketRef = useRef<(() => void) | undefined>(undefined);
-  const callbacksRef = useRef({ refreshRooms, switchRoom, showRoom, upsertRoom, onAccessLost });
-  callbacksRef.current = { refreshRooms, switchRoom, showRoom, upsertRoom, onAccessLost };
+  const callbacksRef = useRef({
+    refreshRooms,
+    switchRoom,
+    showRoom,
+    upsertRoom,
+    onAccessLost,
+    roomName,
+  });
+  callbacksRef.current = { refreshRooms, switchRoom, showRoom, upsertRoom, onAccessLost, roomName };
   const messagesLoadedRef = useRef(room.messagesLoaded);
   messagesLoadedRef.current = room.messagesLoaded;
   const messagesRef = useRef(room.messages);
@@ -455,26 +466,46 @@ export function useRoomConnection({
             const shouldNotify =
               preferences.messageNotifications === "all" ||
               (preferences.messageNotifications === "mentions" && mentioned);
-            if (shouldNotify && document.visibilityState !== "visible") {
-              const shown = showBrowserNotification(
-                mentioned
-                  ? t("{0} 在 SuperHive 提到了你", { 0: event.message.senderName })
-                  : `${event.message.senderName} · # ${event.message.roomId}`,
-                event.message.content.slice(0, 180) ||
-                  (event.message.attachments?.length
-                    ? t("[{0} 个附件]", { 0: event.message.attachments.length })
-                    : ""),
-                () => {
+            // 页面可见、窗口也有焦点才算人在看；窗口被别的盖着、露出一角也要弹
+            if (shouldNotify && !pageLooking()) {
+              const roomId = event.message.roomId;
+              showMessageNotice({
+                roomId,
+                senderName: event.message.senderName,
+                mentioned,
+                content: event.message.content,
+                attachmentCount: event.message.attachments?.length ?? 0,
+                onClick: () => {
                   // 点了通知：回到页面、切到那个房间；开在桌面端「别人的服务器」窗口里时再让主进程打开这个房间、把窗口提到前面
                   window.focus();
-                  announceOpenRoom(event.message.roomId);
-                  callbacksRef.current.showRoom(event.message.roomId);
+                  announceOpenRoom(roomId);
+                  callbacksRef.current.showRoom(roomId);
                 },
-              );
-              // 开在桌面端「别人的服务器」窗口里时告诉主进程一声：之后点这条通知打开这个房间才肯把窗口提到前面
-              if (shown) announceNotification(event.message.roomId);
+              });
             }
           }
+        } else if (event.type === "mention") {
+          // 别的房间里有人 @ 了你（Server 只推给能进那个房间、这条连接又开在别的房间的人）：按「消息通知」设置提醒
+          if (event.roomId === currentRoomId) return;
+          if (event.senderName.toLocaleLowerCase() === username.toLocaleLowerCase()) return;
+          const preferences = notificationPreferencesRef.current;
+          if (preferences.messageNotifications === "off") return;
+          if (preferences.notificationSound) playNotificationTone();
+          if (pageLooking()) return;
+          const roomId = event.roomId;
+          showMessageNotice({
+            roomId,
+            roomName: callbacksRef.current.roomName?.(roomId) ?? roomId,
+            senderName: event.senderName,
+            mentioned: true,
+            content: event.preview,
+            attachmentCount: event.attachmentCount ?? 0,
+            onClick: () => {
+              window.focus();
+              announceOpenRoom(roomId);
+              callbacksRef.current.showRoom(roomId);
+            },
+          });
         } else if (event.type === "slow-op.snapshot") {
           slowOpsRef.current?.receiveSnapshot(event);
         } else if (event.type === "slow-op.recorded") {

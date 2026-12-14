@@ -19,7 +19,14 @@ import "./styles/attention.css";
 import { Tooltip } from "./tooltip";
 import { Button, IconButton } from "./button";
 import { Icon } from "./app-icons";
-import { announceNotification, announceOpenRoom } from "./desktop-rooms-report";
+import {
+  announceNotification,
+  announceOpenRoom,
+  announceToast,
+  announceToastClose,
+  desktopToastAvailable,
+} from "./desktop-rooms-report";
+import { pageLooking } from "./system-notify";
 import { Pressable } from "./pressable";
 
 /**
@@ -256,7 +263,7 @@ export function useAttention({
   const dismissedRef = useRef(new Set<string>());
   /** 这个页面弹出去的系统通知：提醒的状态过去了、人关了页面内那条，跟着收掉 */
   const notificationsRef = useRef(
-    new Map<string, { kind: AttentionKind; notification: Notification }>(),
+    new Map<string, { kind: AttentionKind; notification: { close: () => void } }>(),
   );
   const latest = useRef({
     username,
@@ -489,16 +496,29 @@ export function useAttention({
         );
         return;
       }
-      const pageVisible = document.visibilityState === "visible";
+      // 页面可见、窗口也有焦点才算人在看（Mac 上窗口露出一角也算可见，那时人多半在看别的）
+      const looking = pageLooking();
       // 正看着这个房间：完成、失败在状态行上就能看到，不再另外打扰；
       // 停下来等人的照样提醒（提问卡片可能在上面，人没看到），但不响，提示音照旧只在别的房间时响
-      const here = pageVisible && invocation.roomId === currentRoomId;
+      const here = looking && invocation.roomId === currentRoomId;
       if (here && !waiting) return;
       if (preferences.sound && !here) playAttentionTone(kind);
       const title = attentionTitle(kind, invocation);
       const body = attentionBody(invocation, roomName(invocation.roomId));
-      if (
-        !pageVisible &&
+      // 开在客户端「别人的服务器」里：页面自己弹不了（局域网 http），请客户端替它弹，标题前客户端加服务器名；
+      // 人正看着那个房间时客户端不弹。点了通知客户端自己打开这个房间
+      if (!looking && preferences.delivery === "system" && desktopToastAvailable()) {
+        const tag = `attention-${invocation.id}`;
+        if (announceToast({ roomId: invocation.roomId, title, body, tag, waiting })) {
+          notificationsRef.current.set(invocation.id, {
+            kind,
+            notification: { close: () => announceToastClose(invocation.roomId, tag) },
+          });
+          // 完成类有系统通知就够了；停下来等人的页面里也留一条，人回到页面时还在
+          if (!waiting) return;
+        }
+      } else if (
+        !looking &&
         preferences.delivery === "system" &&
         "Notification" in window &&
         Notification.permission === "granted"
@@ -617,7 +637,7 @@ export function useAttention({
       // 别的设备上已经看过这一条（推送先到了）：不再提醒
       if (!waitsForHuman(kind) && latest.current.seen?.has(alertKey(kind, invocation))) return;
       if (kind === "unseen") {
-        if (document.visibilityState === "visible" && invocation.roomId === currentRoomId) return;
+        if (pageLooking() && invocation.roomId === currentRoomId) return;
         setUnseen((current) => {
           const next = new Map(current);
           next.set(invocation.id, invocation);
