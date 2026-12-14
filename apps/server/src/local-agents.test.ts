@@ -1655,6 +1655,16 @@ describe("local agent routes", () => {
       headers: owner,
     });
     expect(missing.statusCode).toBe(404);
+    // drives=1 是 Windows 的「此电脑」；别的系统就是文件系统根目录
+    const drives = await app.inject({
+      method: "GET",
+      url: "/api/local/directories?drives=1",
+      headers: owner,
+    });
+    expect(drives.statusCode).toBe(200);
+    expect(drives.json()).toMatchObject(
+      process.platform === "win32" ? { path: "", drives: true } : { path: "/", parent: null },
+    );
     expect(
       (
         await app.inject({

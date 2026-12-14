@@ -2661,6 +2661,10 @@ export const localDirectoryListingSchema = z.object({
     launch: z.string(),
     home: z.string(),
   }),
+  /** Windows 的「此电脑」：entries 是这台电脑上的盘（C:\、D:\…），path 为空，不能选它当目录 */
+  drives: z.boolean().optional(),
+  /** Windows 上已在某个盘的根目录（parent 为 null）：再往上一级是「此电脑」，可以换到别的盘 */
+  drivesAbove: z.boolean().optional(),
 });
 
 export const removedLocalAgentSchema = z.object({
