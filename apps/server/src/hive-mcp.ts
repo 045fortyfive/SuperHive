@@ -68,6 +68,20 @@ export type InboxDigest = {
   omittedChatter?: number;
 };
 
+/** hive_room_post 发出去了：本机的房间，或别的 Hive 上的房间（用房主在那边的访客身份发的） */
+export type PostToRoomResult =
+  | { kind: "local"; message: ChatMessage; room: RoomSummary }
+  | {
+      kind: "remote";
+      hive: string;
+      origin: string;
+      room: { id: string; name: string };
+      url: string;
+      seq: number;
+      messageId: string;
+      approval: boolean;
+    };
+
 export type HiveMcpContext = {
   roomId: string;
   username: string;
@@ -176,13 +190,14 @@ export type HiveMcpContext = {
   };
   /**
    * 替房主到另一个房间给那里的 Agent 派活（只能在房主本人发起的任务里用）。转过去的任务在那边也算房主本人发起，
-   * 但只放一跳：那边不能再转。room 可填房间 ID 或显示名称：先按 ID 精确匹配，再按名称找；同名或找不到时报错并列出候选
+   * 但只放一跳：那边不能再转。room 可填房间 ID 或显示名称：先按 ID 精确匹配，再按名称找；同名或找不到时报错并列出候选。
+   * 「Hive 名或地址#房间」是房主以访客身份加入的别的 Hive 上的房间：用他在那边的访客身份发（remote）
    */
   postToRoom: (input: {
     room: string;
     content: string;
     clientMessageId: string;
-  }) => Promise<{ message: ChatMessage; room: RoomSummary }>;
+  }) => Promise<PostToRoomResult>;
   cancelSchedule: (id: string) => Schedule;
   /**
    * 设或清掉自己或别的 Agent 在这个房间的身份（擅长什么、负责什么）。agent 省略或是自己时改自己，随时可以；
@@ -945,15 +960,15 @@ attachmentIds：带上这个房间里已经发出的附件（图片、文件）�
     {
       title: "Hand work to an agent in another room",
       description:
-        "替房主到另一个房间（填房间 ID 或显示名称都行）给那里的 Agent 派活：以你自己的名义在那个房间发一条消息，content 里要 @ 接活的 Agent，并写成单看它就能开工的完整说明（那边看不到这个房间的上下文）。只能在房主本人发起的任务里使用。转过去的任务在那个房间也算房主本人发起（能发群、用邮箱、登记定时任务，往下 hive_invoke 委派也算），但只转一跳：那边不能再用 hive_room_post 或 hive_room_create 往别的房间转；你收到的任务本身就是从别的房间转来的，也不能再转。刚新建的房间会等那边的 Agent 进来再发（最多 20 秒）。那边的结果留在那个房间，不会回执给你；发出后在回复里告诉人去哪个房间看。",
+        "替房主到另一个房间（填房间 ID 或显示名称都行）给那里的 Agent 派活：以你自己的名义在那个房间发一条消息，content 里要 @ 接活的 Agent，并写成单看它就能开工的完整说明（那边看不到这个房间的上下文）。只能在房主本人发起的任务里使用。转过去的任务在那个房间也算房主本人发起（能发群、用邮箱、登记定时任务，往下 hive_invoke 委派也算），但只转一跳：那边不能再用 hive_room_post 或 hive_room_create 往别的房间转；你收到的任务本身就是从别的房间转来的，也不能再转。刚新建的房间会等那边的 Agent 进来再发（最多 20 秒）。房主以访客身份加入的别的 Hive 上的房间写成「Hive 名或地址#房间」，例如「小明的 Hive#设计评审」或「10.0.0.2:8787#design」：用房主在那边的访客身份发，那边的规矩照旧（访客 @ Agent 可能要那边房主批准），那边的 Agent 不能再转。那边的结果留在那个房间，不会回执给你；发出后在回复里告诉人去哪个房间看。",
       inputSchema: {
         room: z
           .string()
           .trim()
           .min(1)
-          .max(100)
+          .max(200)
           .describe(
-            "目标房间：可填房间 ID 或显示名称，例如 z-code 或「Z 代码」。先按 ID 精确匹配，再按显示名称找（忽略大小写和开头的 #）；同名或找不到时报错并列出候选房间的 ID 和名称，改用 ID 重试",
+            "目标房间：可填房间 ID 或显示名称，例如 z-code 或「Z 代码」。先按 ID 精确匹配，再按显示名称找（忽略大小写和开头的 #）；同名或找不到时报错并列出候选房间的 ID 和名称，改用 ID 重试。别的 Hive 上的房间写成「Hive 名或地址#房间 ID 或名称」",
           ),
         content: z
           .string()
@@ -971,11 +986,31 @@ attachmentIds：带上这个房间里已经发出的附件（图片、文件）�
     },
     async ({ room, content, clientMessageId }) => {
       try {
-        const { message, room: target } = await context.postToRoom({
+        const posted = await context.postToRoom({
           room,
           content,
           clientMessageId: clientMessageId ?? randomUUID(),
         });
+        if (posted.kind === "remote") {
+          return toolResult(
+            {
+              sent: true,
+              hive: posted.hive,
+              origin: posted.origin,
+              room: posted.room.id,
+              roomName: posted.room.name,
+              seq: posted.seq,
+              messageId: posted.messageId,
+              url: posted.url,
+              note: posted.approval
+                ? `已用房主在 ${posted.hive} 上的访客身份发出（#${posted.seq}）。那边要房主批准后 Agent 才会执行，结果留在那边，不会回执给你；在回复里告诉人去 ${posted.url} 看。`
+                : `已用房主在 ${posted.hive} 上的访客身份发出（#${posted.seq}）。结果留在那边，不会回执给你；在回复里告诉人去 ${posted.url} 看。`,
+              ...(posted.approval ? { approvalRequired: true } : {}),
+            },
+            context.takeInbox(),
+          );
+        }
+        const { message, room: target } = posted;
         return toolResult(
           {
             sent: true,

@@ -35,6 +35,12 @@ import {
   type RemoteFetch,
   type RemoteJoinDeps,
 } from "./remote-join-core.js";
+import {
+  GuestPostError,
+  postAsGuest,
+  type GuestPostResult,
+  type GuestSocketFactory,
+} from "./guest-room-post.js";
 
 /** 最多记多少台服务器（和桌面端一样）；再多按最近加的留 */
 const MAX_SERVERS = 30;
@@ -375,13 +381,49 @@ function guestAccess(
 export type GuestRoomsOptions = {
   store: GuestRoomsStore;
   fetch?: RemoteFetch;
+  /** hive_room_post 发到对方房间时连对方 /ws 用的（测试里换掉） */
+  socket?: GuestSocketFactory;
   now?: () => number;
 };
+
+/** 别的 Hive 上的一个房间：hive_room_post 填「Hive 名或地址#房间」找到的 */
+export type GuestRoomTarget = {
+  origin: string;
+  /** 写给 Agent 看的那台 Hive：起过名字（且不和别的重名）写名字，否则写地址 */
+  label: string;
+  room: { id: string; name: string };
+};
+
+/** 按「Hive 名或地址#房间」找：none 是 # 前面不是你加入过的 Hive（交给本机房间去找） */
+export type GuestRoomLookup =
+  | { kind: "none" }
+  | { kind: "found"; target: GuestRoomTarget }
+  | { kind: "server-ambiguous"; hive: string; servers: { label: string; host: string }[] }
+  | {
+      kind: "room-missing" | "room-ambiguous";
+      label: string;
+      room: string;
+      rooms: { id: string; name: string }[];
+    };
+
+/** 比较用：去掉首尾空格和开头的 #，忽略大小写（和本机房间的找法一样） */
+const normalizeQuery = (value: string) =>
+  value.trim().replace(/^#+/, "").trim().toLocaleLowerCase();
+
+const DEFAULT_HIVE_NAME = "SuperHive";
+
+/** 你在那台 Hive 上没有能用的访客身份（老版本对方只记下了房间、没换到令牌） */
+export class GuestRoomsPostIdentityError extends Error {
+  constructor() {
+    super("NO_IDENTITY");
+  }
+}
 
 /** 列表、刷新、交接码、加入：/api/local/guest-rooms* 背后的事 */
 export class GuestRooms {
   readonly store: GuestRoomsStore;
   private readonly fetcher: RemoteFetch;
+  private readonly socket: GuestSocketFactory | undefined;
   private readonly now: () => number;
   /** 每台服务器上次开始刷新的时间（只在内存里：重启后第一次拉列表就刷新） */
   private readonly lastAttempt = new Map<string, number>();
@@ -390,6 +432,7 @@ export class GuestRooms {
   constructor(options: GuestRoomsOptions) {
     this.store = options.store;
     this.fetcher = options.fetch ?? guestFetch;
+    this.socket = options.socket;
     this.now = options.now ?? Date.now;
   }
 
@@ -468,6 +511,146 @@ export class GuestRooms {
           };
         }),
     });
+  }
+
+  /** 每台记着的服务器写给 Agent 看的名字：起过名字、不和别的重名时用名字，否则用地址 */
+  private labels(): Map<string, string> {
+    const entries = this.store.list();
+    const counts = new Map<string, number>();
+    for (const entry of entries) {
+      const name = entry.name && entry.name !== DEFAULT_HIVE_NAME ? entry.name : undefined;
+      if (name)
+        counts.set(name.toLocaleLowerCase(), (counts.get(name.toLocaleLowerCase()) ?? 0) + 1);
+    }
+    return new Map(
+      entries.map((entry) => {
+        const name = entry.name && entry.name !== DEFAULT_HIVE_NAME ? entry.name : undefined;
+        const unique = name && counts.get(name.toLocaleLowerCase()) === 1;
+        return [entry.origin, unique ? name : hostOf(entry.origin)];
+      }),
+    );
+  }
+
+  /** 找不到房间时列给 Agent 的候选：「Hive#房间 ID」和房间名 */
+  candidates(): { id: string; name: string }[] {
+    const labels = this.labels();
+    return this.store.list().flatMap((entry) =>
+      entry.rooms.map((room) => ({
+        id: `${labels.get(entry.origin)}#${room.id}`,
+        name: room.name,
+      })),
+    );
+  }
+
+  /** # 前面这一段是哪台（地址、主机名加端口、Hive 名都认）；几台同名时都给出来 */
+  private serversMatching(query: string): GuestRecord[] {
+    const key = query.trim().toLocaleLowerCase();
+    if (!key) return [];
+    const asOrigin = guestOrigin(/^https?:\/\//i.test(key) ? key : `http://${key}`);
+    const labels = this.labels();
+    return this.store
+      .list()
+      .filter(
+        (entry) =>
+          entry.origin === asOrigin ||
+          hostOf(entry.origin).toLocaleLowerCase() === key ||
+          labels.get(entry.origin)?.toLocaleLowerCase() === key ||
+          (entry.name !== undefined && entry.name.toLocaleLowerCase() === key),
+      );
+  }
+
+  private roomsMatching(entry: GuestRecord, query: string): GuestRoomEntry[] {
+    const raw = query.trim().replace(/^#+/, "").trim();
+    const exact = entry.rooms.find((room) => room.id === raw);
+    if (exact) return [exact];
+    const key = normalizeQuery(raw);
+    return entry.rooms.filter(
+      (room) => normalizeQuery(room.name) === key || room.id.toLocaleLowerCase() === key,
+    );
+  }
+
+  /**
+   * hive_room_post 的「Hive 名或地址#房间」：# 前面认得出是你加入过的 Hive 才算别的 Hive 上的房间。
+   * 记着的房间里没有时先向对方问一遍（房间可能是后来才进的），还没有再报错、列出那台上能进的房间
+   */
+  async findRoom(query: string): Promise<GuestRoomLookup> {
+    const trimmed = query.trim();
+    for (let index = trimmed.indexOf("#"); index > 0; index = trimmed.indexOf("#", index + 1)) {
+      const hive = trimmed.slice(0, index);
+      const roomQuery = trimmed.slice(index + 1);
+      const servers = this.serversMatching(hive);
+      if (servers.length === 0 || !roomQuery.trim()) continue;
+      const labels = this.labels();
+      if (servers.length > 1) {
+        return {
+          kind: "server-ambiguous",
+          hive: hive.trim(),
+          servers: servers.map((entry) => ({
+            label: labels.get(entry.origin) ?? hostOf(entry.origin),
+            host: hostOf(entry.origin),
+          })),
+        };
+      }
+      const origin = servers[0]!.origin;
+      let entry = servers[0]!;
+      let rooms = this.roomsMatching(entry, roomQuery);
+      if (rooms.length === 0 && entry.token) {
+        await this.refresh(origin);
+        entry = this.store.get(origin) ?? entry;
+        rooms = this.roomsMatching(entry, roomQuery);
+      }
+      const label = this.labels().get(origin) ?? hostOf(origin);
+      if (rooms.length === 1) {
+        const room = rooms[0]!;
+        return { kind: "found", target: { origin, label, room: { id: room.id, name: room.name } } };
+      }
+      return {
+        kind: rooms.length > 1 ? "room-ambiguous" : "room-missing",
+        label,
+        room: roomQuery.trim().replace(/^#+/, "").trim(),
+        rooms: (rooms.length > 1 ? rooms : entry.rooms).map((room) => ({
+          id: room.id,
+          name: room.name,
+        })),
+      };
+    }
+    return { kind: "none" };
+  }
+
+  /**
+   * 用房主在那边的访客身份发一条消息（见 guest-room-post.ts）。没有身份（老版本对方只记下了房间）时报 NO_IDENTITY；
+   * 对方说身份没了标 ended，连不上标 unreachable，侧栏跟着显示；发出去了顺手刷新一下未读
+   */
+  async post(
+    target: GuestRoomTarget,
+    input: { content: string; clientMessageId: string; mentions: readonly string[] },
+  ): Promise<GuestPostResult> {
+    const entry = this.store.get(target.origin);
+    if (!entry?.token || !entry.username) throw new GuestRoomsPostIdentityError();
+    const token = entry.token;
+    try {
+      const result = await postAsGuest({
+        origin: target.origin,
+        token,
+        username: entry.username,
+        roomId: target.room.id,
+        content: input.content,
+        clientMessageId: input.clientMessageId,
+        mentions: input.mentions,
+        ...(this.socket ? { socket: this.socket } : {}),
+      });
+      this.lastAttempt.delete(target.origin);
+      void this.refresh(target.origin);
+      return result;
+    } catch (error) {
+      if (error instanceof GuestPostError && this.store.get(target.origin)?.token === token) {
+        if (error.failure.code === "ENDED")
+          this.store.update(target.origin, (current) => ({ ...current, status: "ended" }));
+        if (error.failure.code === "UNREACHABLE")
+          this.store.update(target.origin, (current) => ({ ...current, status: "unreachable" }));
+      }
+      throw error;
+    }
   }
 
   /**

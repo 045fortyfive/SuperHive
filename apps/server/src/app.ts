@@ -26,7 +26,7 @@ import {
 } from "@superhive/protocol";
 import { errorText, hiveErrorBody, wsText } from "./texts.js";
 import { safeLogDetail, withSafeErrorLogging } from "./log-safety.js";
-import { resolveRoom, roomsNamedLike } from "./room-lookup.js";
+import { resolveRoom, roomCandidatesText, roomsNamedLike } from "./room-lookup.js";
 import { observeRuntime } from "./runtime-observation.js";
 import { feedbackInfo, hostDiagnostics } from "./feedback-info.js";
 import type { NpmUpdates } from "./npm-updates.js";
@@ -138,6 +138,7 @@ import {
   type AttachmentReadResult,
   type InboxDigest,
   type IncidentToolReport,
+  type PostToRoomResult,
 } from "./hive-mcp.js";
 import { pickInbox } from "./inbox.js";
 import { mailNoticeNote, readMessageContent } from "./message-content.js";
@@ -193,7 +194,13 @@ import { checkLocalRequest, isLauncherRequest } from "./local-access.js";
 import { mergeShareUrls } from "./share-urls.js";
 import { NearbyService, type NearbyServiceOptions } from "./nearby.js";
 import { registerNearbyRoutes } from "./nearby-routes.js";
-import { GuestRooms, GuestRoomsStore } from "./guest-rooms.js";
+import {
+  GuestRooms,
+  GuestRoomsPostIdentityError,
+  GuestRoomsStore,
+  type GuestRoomTarget,
+} from "./guest-rooms.js";
+import { GuestPostError, type GuestSocketFactory } from "./guest-room-post.js";
 import type { RemoteFetch } from "./remote-join-core.js";
 import {
   AccessStore,
@@ -426,6 +433,8 @@ export type BuildAppOptions = {
   guestRoomsFile?: string | false;
   /** 替网页版向别人的 Hive 发请求用的 fetch（测试换成假的） */
   guestRoomsFetch?: RemoteFetch;
+  /** hive_room_post 发到别的 Hive 上的房间时连对方 /ws 用的（测试换成带「另一台电脑」请求头的） */
+  guestRoomsSocket?: GuestSocketFactory;
   /**
    * 接入的远端 Agent（agent-tunnels.ts，Hive 主动连出去的长连接）。默认开着（沙箱里关），false 关掉；
    * 测试可以传重连、超时的参数
@@ -2081,6 +2090,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     ? new GuestRooms({
         store: new GuestRoomsStore(guestRoomsFile, clock),
         ...(options.guestRoomsFetch ? { fetch: options.guestRoomsFetch } : {}),
+        ...(options.guestRoomsSocket ? { socket: options.guestRoomsSocket } : {}),
         now: clock,
       })
     : undefined;
@@ -5714,12 +5724,71 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   async function postToRoomForAgent(
     agent: Participant,
     input: { room: string; content: string; clientMessageId: string },
-  ): Promise<{ message: ChatMessage; room: RoomSummary }> {
+  ): Promise<PostToRoomResult> {
     const { parent, invocation, requester } = ownerTask(agent, serverText("action.postToRoom"), {
       relay: "forbid",
     });
-    // 人常说房间的显示名称：ID 找不到再按名称找，同名或找不到时把候选列给 Agent（房主任务，所有房间都看得到）
-    const room = resolveRoom(input.room, database.listRooms(false), { exclude: agent.roomId });
+    // 「Hive 名或地址#房间」：房主以访客身份加入的别的 Hive 上的房间，用房主在那边的访客身份发
+    const remote = guestRooms ? await guestRooms.findRoom(input.room) : { kind: "none" as const };
+    if (remote.kind === "found") {
+      return postToGuestRoom(agent, remote.target, input, { seq: parent.seq, requester });
+    }
+    if (remote.kind === "server-ambiguous") {
+      throw new HiveError(
+        "ROOM_AMBIGUOUS",
+        serverText("error.roomPost.remoteServerAmbiguous", {
+          hive: remote.hive,
+          candidates: remote.servers.map((item) => item.host).join("、"),
+        }),
+      );
+    }
+    if (remote.kind === "room-missing" || remote.kind === "room-ambiguous") {
+      throw new HiveError(
+        remote.kind === "room-missing" ? "ROOM_NOT_FOUND" : "ROOM_AMBIGUOUS",
+        remote.rooms.length === 0
+          ? serverText("error.roomPost.remoteRoomNone", { hive: remote.label })
+          : serverText(
+              remote.kind === "room-missing"
+                ? "error.roomPost.remoteRoomNotFound"
+                : "error.roomPost.remoteRoomAmbiguous",
+              {
+                hive: remote.label,
+                room: remote.room,
+                candidates: roomCandidatesText(remote.rooms),
+              },
+            ),
+      );
+    }
+    // 人常说房间的显示名称：ID 找不到再按名称找，同名或找不到时把候选列给 Agent（房主任务，所有房间都看得到）。
+    // 找不到时连房主在别的 Hive 上加入的房间一起列
+    let room: RoomSummary;
+    try {
+      room = resolveRoom(input.room, database.listRooms(false), { exclude: agent.roomId });
+    } catch (error) {
+      const elsewhere = guestRooms?.candidates() ?? [];
+      if (
+        !(error instanceof HiveError) ||
+        error.code !== "ROOM_NOT_FOUND" ||
+        elsewhere.length === 0
+      )
+        throw error;
+      const local = database
+        .listRooms(false)
+        .filter((item) => !item.archivedAt && item.id !== agent.roomId);
+      throw new HiveError(
+        "ROOM_NOT_FOUND",
+        serverText(
+          local.length > 0
+            ? "error.roomPost.targetNotFoundAnywhere"
+            : "error.roomPost.targetOnlyRemote",
+          {
+            room: input.room.trim(),
+            ...(local.length > 0 ? { local: roomCandidatesText(local) } : {}),
+            remote: roomCandidatesText(elsewhere),
+          },
+        ),
+      );
+    }
     if (room.id === agent.roomId) {
       throw new HiveError("SAME_ROOM", serverText("error.room.samePost"));
     }
@@ -5785,7 +5854,101 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       },
       { relay: true },
     );
-    return { message, room };
+    return { kind: "local", message, room };
+  }
+
+  /** 本机 Hive 写给别人看的名字：「附近的 SuperHive」里起的名字，没开就用电脑名 */
+  function localHiveName(): string {
+    return nearby?.hiveName ?? hostname().replace(/\.local$/, "");
+  }
+
+  /**
+   * hive_room_post 发到别的 Hive 上的房间（guest-room-post.ts）：用房主在那边的访客身份发，对方看到的发送者就是他；
+   * 正文前写明是哪个 Agent 从本机哪个房间替谁转来的。对方的规矩照旧，拒绝时把对方的原话带回来；
+   * 那边收到的是访客发的消息，不算那边房主本人发起，不能再转（只转一跳）。没有回执，结果留在那边
+   */
+  async function postToGuestRoom(
+    agent: Participant,
+    target: GuestRoomTarget,
+    input: { content: string; clientMessageId: string },
+    source: { seq: number; requester: Participant },
+  ): Promise<PostToRoomResult> {
+    const mentions = parseMentions(input.content);
+    if (mentions.length === 0) {
+      throw new HiveError("NO_MENTION", serverText("error.room.postNeedsMention"));
+    }
+    const forwarded = serverText("roomPost.forwardedRemote", {
+      content: input.content.trim(),
+      agent: agent.username,
+      hive: localHiveName(),
+      room: agent.roomId,
+      requester: source.requester.username,
+    });
+    const where = { hive: target.label, origin: target.origin, room: target.room.id };
+    try {
+      const result = await guestRooms!.post(target, {
+        content: zhText(forwarded),
+        clientMessageId: input.clientMessageId,
+        mentions,
+      });
+      return {
+        kind: "remote",
+        hive: target.label,
+        origin: target.origin,
+        room: target.room,
+        url: `${target.origin}/#${target.room.id}`,
+        ...result,
+      };
+    } catch (error) {
+      if (error instanceof GuestRoomsPostIdentityError) {
+        throw new HiveError(
+          "REMOTE_NO_IDENTITY",
+          serverText("error.roomPost.remoteNoIdentity", where),
+        );
+      }
+      if (!(error instanceof GuestPostError)) throw error;
+      const failure = error.failure;
+      switch (failure.code) {
+        case "UNREACHABLE":
+          throw new HiveError(
+            "REMOTE_UNREACHABLE",
+            serverText("error.roomPost.remoteUnreachable", { ...where, detail: failure.detail }),
+          );
+        case "NOT_A_HIVE":
+          throw new HiveError(
+            "REMOTE_NOT_HIVE",
+            serverText("error.roomPost.remoteNotHive", { ...where, status: failure.status }),
+          );
+        case "ENDED":
+          throw new HiveError(
+            "REMOTE_IDENTITY_ENDED",
+            failure.remote
+              ? serverText("error.roomPost.remoteEnded", { ...where, remote: failure.remote })
+              : serverText("error.roomPost.remoteRoomEnded", where),
+          );
+        case "REFUSED":
+          throw new HiveError(
+            "REMOTE_REFUSED",
+            serverText("error.roomPost.remoteRefused", { ...where, remote: failure.remote || "?" }),
+          );
+        case "AGENTS_ABSENT":
+          throw new HiveError(
+            "AGENT_NOT_FOUND",
+            failure.online.length > 0
+              ? serverText("error.roomPost.remoteAgentsAbsent", {
+                  ...where,
+                  agents: failure.absent.join("、"),
+                  online: failure.online.join("、"),
+                })
+              : serverText("error.roomPost.remoteNoAgents", {
+                  ...where,
+                  agents: failure.absent.join("、"),
+                }),
+          );
+        case "TIMEOUT":
+          throw new HiveError("REMOTE_TIMEOUT", serverText("error.roomPost.remoteTimeout", where));
+      }
+    }
   }
 
   /**

@@ -2415,6 +2415,70 @@ export const serverTexts = {
     zh: "有多个房间的显示名称都是「{room}」：{candidates}。改用其中一个的 ID 重试。",
     en: 'More than one room is named "{room}": {candidates}. Retry with one of these IDs.',
   },
+  "roomPost.forwardedRemote": {
+    zh: "由 {agent} 从 {hive}#{room} 代 {requester} 转来：\n\n{content}",
+    en: "Forwarded by {agent} from {hive}#{room} on behalf of {requester}:\n\n{content}",
+  },
+  "error.roomPost.targetNotFoundAnywhere": {
+    zh: "没有 ID 或显示名称是「{room}」的房间（或已归档）。本机的房间：{local}；别的 Hive 上房主加入的房间：{remote}。改用其中一个重试，别的 Hive 上的照原样写成「Hive#房间」。",
+    en: 'There\'s no room with the ID or display name "{room}" (or it\'s archived). Rooms here: {local}. Rooms the owner joined on other Hives: {remote}. Retry with one of these; write rooms on other Hives as "Hive#room".',
+  },
+  "error.roomPost.targetOnlyRemote": {
+    zh: "没有 ID 或显示名称是「{room}」的房间（或已归档），本机也没有别的可用房间。别的 Hive 上房主加入的房间：{remote}。要发到那边的话照原样写成「Hive#房间」重试。",
+    en: 'There\'s no room with the ID or display name "{room}" (or it\'s archived), and no other rooms here. Rooms the owner joined on other Hives: {remote}. To post there, retry with "Hive#room" as listed.',
+  },
+  "error.roomPost.remoteServerAmbiguous": {
+    zh: "房主加入过的好几个 Hive 都叫「{hive}」：{candidates}。改用其中一个地址重试，写成「地址#房间」。",
+    en: 'More than one Hive the owner joined is called "{hive}": {candidates}. Retry with one of these addresses, written as "address#room".',
+  },
+  "error.roomPost.remoteRoomNotFound": {
+    zh: "房主在 {hive} 上能进的房间里没有 ID 或名称是「{room}」的。那边能进的房间：{candidates}。改用其中一个的 ID 重试。",
+    en: 'None of the rooms the owner can enter on {hive} has the ID or name "{room}". Rooms there: {candidates}. Retry with one of these IDs.',
+  },
+  "error.roomPost.remoteRoomAmbiguous": {
+    zh: "{hive} 上有好几个房间都叫「{room}」：{candidates}。改用其中一个的 ID 重试。",
+    en: '{hive} has more than one room named "{room}": {candidates}. Retry with one of these IDs.',
+  },
+  "error.roomPost.remoteRoomNone": {
+    zh: "房主在 {hive} 上现在没有能进的房间（可能访客身份到期了，或者被移出了）。这条没有发出去。",
+    en: "The owner can't enter any room on {hive} right now (their guest access may have expired or been removed). Nothing was sent.",
+  },
+  "error.roomPost.remoteNoIdentity": {
+    zh: "房主在 {hive}（{origin}）上没有能用的访客身份：那边是旧版本时只记下了房间。请房主在网页侧栏点开那个房间、在对方页面上加入，或者重新用邀请链接「加入别人的房间」，再转。这条没有发出去。",
+    en: "The owner has no usable guest identity on {hive} ({origin}). With older versions only the room is remembered. Ask the owner to open that room from the sidebar and join on their page, or join again with an invite link via Join Someone's Room, then forward again. Nothing was sent.",
+  },
+  "error.roomPost.remoteUnreachable": {
+    zh: "连不上 {hive}（{origin}）：{detail}。可能对方的 Hive 没开、不在同一个网络，或者这台 Mac 没允许 SuperHive 访问本地网络（系统设置 → 隐私与安全性 → 本地网络）。这条没有发出去。",
+    en: "Can't reach {hive} ({origin}): {detail}. Their Hive may be off or on another network, or this Mac hasn't allowed SuperHive to access the local network (System Settings → Privacy & Security → Local Network). Nothing was sent.",
+  },
+  "error.roomPost.remoteNotHive": {
+    zh: "{hive}（{origin}）回的不像 SuperHive（HTTP {status}）：地址可能变了，或者对方版本太旧。这条没有发出去。",
+    en: "{hive} ({origin}) didn't answer like SuperHive (HTTP {status}). The address may have changed, or their version is too old. Nothing was sent.",
+  },
+  "error.roomPost.remoteEnded": {
+    zh: "房主在 {hive} 上的访客身份已经不能用了，这条没有发出去。请对方重新发邀请链接，房主在侧栏「加入别人的房间」加入后再转。对方的原话：「{remote}」",
+    en: "The owner's guest identity on {hive} no longer works, so nothing was sent. Ask them for a new invite link, join via Join Someone's Room in the sidebar, then forward again. Their words: \"{remote}\"",
+  },
+  "error.roomPost.remoteRoomEnded": {
+    zh: "房主已经不能进 {hive} 上的 #{room} 了（到期或被移出）。这条没有发出去。",
+    en: "The owner can no longer enter #{room} on {hive} (expired or removed). Nothing was sent.",
+  },
+  "error.roomPost.remoteRefused": {
+    zh: "{hive} 拒绝了这条消息，没有发出去。对方的原话：「{remote}」",
+    en: '{hive} refused this message, so nothing was sent. Their words: "{remote}"',
+  },
+  "error.roomPost.remoteAgentsAbsent": {
+    zh: "{hive}#{room} 里没有在线的 {agents}，这条没有发出去。那边在线的 Agent：{online}。",
+    en: "{agents} isn't online in {hive}#{room}, so nothing was sent. Agents online there: {online}.",
+  },
+  "error.roomPost.remoteNoAgents": {
+    zh: "{hive}#{room} 里没有在线的 {agents}，那边现在也没有在线的 Agent。这条没有发出去。",
+    en: "{agents} isn't online in {hive}#{room}, and no agents are online there right now. Nothing was sent.",
+  },
+  "error.roomPost.remoteTimeout": {
+    zh: "{hive}（{origin}）20 秒内没确认收到，不知道发没发出去。用同一个 clientMessageId 重试不会重复发。",
+    en: "{hive} ({origin}) didn't confirm within 20 seconds, so it's unclear whether the message went through. Retrying with the same clientMessageId won't send it twice.",
+  },
   "roomPost.candidate": { zh: "{id}（{name}）", en: "{id} ({name})" },
   "roomPost.candidateJoin": { zh: "{head}、{tail}", en: "{head}, {tail}" },
   "roomPost.candidatesMore": { zh: "{list}，还有 {more} 个", en: "{list}, and {more} more" },
