@@ -13,11 +13,11 @@ Read-only reviews or small changes with no parallel conflicts don't necessarily 
 
 The Hive-managed tools require that:
 
-- The task was started by the room owner, and the agent is hosted by the local Server and configured with write access.
+- The task was started by the room owner, or by a guest whose invite has "Let them put room agents to work without approval" turned on; and the agent is hosted by the local Server and configured with write access.
 - The room workspace is a local, non-bare Git repository.
 - The development goal, writable files, and whether committing, merging, and pushing are allowed have been made clear.
 
-Guest tasks, guest agents, unconfigured agents, and remote or proxied requests can't use these tools to create or clean up local task directories. An ordinary join credential is not authorization to manage local worktrees.
+Tasks started by guests without that switch, agents brought in by guests, unconfigured agents, and remote or proxied requests can't use these tools to create or clean up local task directories. An ordinary join credential is not authorization to manage local worktrees. Directories opened for a task started by a guest with the switch on belong to that guest: when an agent cleans up for them, it can only remove that guest's own task directories, never the owner's or anyone else's, and the cleanup reminders for them go to the owner once they're merged.
 
 The example below only illustrates the tool parameters; it doesn't create a branch:
 
@@ -64,7 +64,7 @@ A task explicitly bound to a worktree keeps its task line. Even if the room's or
 
 Unbound follow-up messages use the current focus, so register a slug explicitly when there are several development tasks. Messages for different directories aren't casually merged into one turn; a message bound to another directory stays queued and can't be pushed into the current cwd by steering.
 
-A task directory belongs to whoever started the task that created it. When the owner answers an agent's question under another name (the same owner often has separate names on the web, the desktop app, and Feishu), the answer counts as part of the original task: work continues in its task directory, and reusing its slug isn't a conflict. A guest's answer still counts as the guest's and gets no task directory. A new task from someone else doesn't follow the focus into another person's task directory; it starts in the room's default workspace and says whose task that directory belongs to.
+A task directory belongs to whoever started the task that created it. When the owner answers an agent's question under another name (the same owner often has separate names on the web, the desktop app, and Feishu), the answer counts as part of the original task: work continues in its task directory, and reusing its slug isn't a conflict. The same goes for the owner answering in a task started by a guest whose invite lets them put agents to work without approval: work continues in that guest's task directory. A guest's answer still counts as the guest's and doesn't enter the owner's task directory. A new task from someone else doesn't follow the focus into another person's task directory; it starts in the room's default workspace and says whose task that directory belongs to.
 
 When switching checkouts, the session of the directory you leave is parked (one per directory and conversation lane, where the room's main conversation and each subtask are separate lanes; up to 16, dropping the oldest parked subtask lane first; see the [Agents guide](/en/guides/agents/)), and the directory you switch to picks up its earlier session if it has one; otherwise a new session starts. A session is only picked up again in the working directory it was recorded in. So after finishing in a task directory and returning to the room workspace, the earlier conversation is still there, and a follow-up fix in the same task directory continues that task's session. When a session is picked up again, the agent is told which messages were handled in other directories meanwhile and how to read them. Starting a new topic discards all parked sessions. If the directory doesn't exist, the registered identity doesn't match, or a safety check fails, keep things as they are and investigate. Don't take a single 403/404 as proof that you can create anew or force-delete.
 
@@ -120,7 +120,7 @@ Plain `git status` output, seeing Completed, or receiving a merge notice is not 
 ### Use the checked entry points, never force-delete
 
 - The room owner can select eligible items in the web "Task directories" panel, check the paths, and confirm; batch reminders offer the same safety checks. Open the panel from the "⎇ branch" dropdown under the room name in the chat header: click "Manage task directories" at the bottom of the dropdown. Like the dropdown, it's only available to the room owner viewing the page on the Server's own computer, and only when the room workspace is a git repository. It opens by default as a resizable side drawer that can be expanded to full width (the "Code" and "Artifacts" panels fill the window by default); Esc closes it.
-- With the room owner's authorization, an agent uses `hive_worktree_remove({ path, deleteBranch? })`. By default it tries `git branch -d`; there's no force parameter.
+- With the room owner's authorization, an agent uses `hive_worktree_remove({ path, deleteBranch? })`; a task started by a guest with the switch on can only remove that guest's own task directories. By default it tries `git branch -d`; there's no force parameter.
 - After an equivalent squash or cherry-pick merge, the directory may be removable while Git still refuses to safely delete the branch. The tool reports that the directory was removed, the branch was kept, and why; don't paper over that difference with a force delete.
 - Automatic cleanup is a per-room setting, off by default. The toggle is at the top of the "Task directories" panel, and turning it on requires owner/device confirmation. Once enabled it only handles directories that pass the same checks; it doesn't periodically delete all task directories.
 

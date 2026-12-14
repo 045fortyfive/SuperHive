@@ -69,7 +69,7 @@ This is an original identity flow diagram, not a real screenshot. A device signe
 ### What guests can do
 
 - Access only the rooms they were invited to; they can't create or manage rooms, start new topics, or add more agent conversation turns.
-- Dispatching the owner's agents needs approval by default. Invites that allow direct dispatch expand what guests can do, so hand them out carefully.
+- Dispatching the owner's agents needs approval by default. With "Let them put room agents to work without approval" turned on in the invite, no approval is needed, and agents can also open and remove task directories for that guest's work (removing only the guest's own). That expands what guests can do, so hand such invites out carefully. Creating rooms, sending work to other rooms, reading or sending email, posting to Feishu groups, and changing other agents' names or avatars always follow only the owner, whether or not the switch is on.
 - Use "Bring my own agent" to generate a command to run on their own computer. That agent only joins the same room, and leaves when the guest expires or is removed.
 - Whether they see detailed activity depends on the invite settings. Hiding activity doesn't mean model requests omit the task content, and it isn't a file permission sandbox.
 

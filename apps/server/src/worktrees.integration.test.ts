@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import type { FastifyInstance } from "fastify";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
@@ -176,6 +177,7 @@ async function start(now?: () => number) {
       return app;
     },
     repo,
+    filename,
     git,
     join,
     mcp,
@@ -183,6 +185,27 @@ async function start(now?: () => number) {
     finish,
     restart,
   };
+}
+
+/** 发一份邀请（可选允许直接让 Agent 干活），用它进来一个访客，返回访客的令牌 */
+async function inviteGuest(app: FastifyInstance, username: string, allowAgents: boolean) {
+  const invite = (
+    await app.inject({
+      method: "POST",
+      url: "/api/rooms/general/invites",
+      headers: { authorization: "Bearer test-token" },
+      payload: { expiresInMinutes: 60, allowAgents },
+    })
+  ).json() as { token: string };
+  return (
+    (
+      await app.inject({
+        method: "POST",
+        url: "/api/invites/redeem",
+        payload: { token: invite.token, username },
+      })
+    ).json() as { token: string }
+  ).token;
 }
 
 describe("worktree MCP permissions and bindings", () => {
@@ -1710,5 +1733,161 @@ describe("worktree MCP permissions and bindings", () => {
     const guestCall = await mcp("guest-bot", { Authorization: `Bearer ${guestAgent.token}` });
     expect((await guestCall("hive_worktree_list")).isError).toBe(true);
     expect((await guestCall("hive_worktree_create", { slug: "feature" })).isError).toBe(true);
+  }, 15_000);
+
+  it("lets a guest whose invite allows agents open and remove only their own task workspaces", async () => {
+    const { app, repo, git, join, mcp, run, finish } = await start();
+    const owner = await join("Alice", "human");
+    const helper = await join("helper", "agent");
+    const call = await mcp("helper");
+    // 房主那件活先开一个目录
+    const ownerWork = await run(owner, helper, "helper", "owner work");
+    const ownerLine = (await call("hive_worktree_create", { slug: "owner-line" }))
+      .structuredContent!.worktree as ManagedWorktree;
+    await finish(owner, helper, ownerWork);
+    const invite = (
+      await app.inject({
+        method: "POST",
+        url: "/api/rooms/general/invites",
+        headers: { authorization: "Bearer test-token" },
+        payload: { expiresInMinutes: 60, allowAgents: true },
+      })
+    ).json() as { token: string };
+    const redeemed = (
+      await app.inject({
+        method: "POST",
+        url: "/api/invites/redeem",
+        payload: { token: invite.token, username: "Guest" },
+      })
+    ).json() as { token: string };
+    const guest = await join("Guest", "human", redeemed.token);
+    // 开关打开：访客 @ 房主的 Agent 不用批准，这件活里能开任务目录，归这位访客
+    const work = await run(guest, helper, "helper", "guest work", owner);
+    const created = await call("hive_worktree_create", { slug: "guest-line" });
+    expect(created.isError).toBeFalsy();
+    const worktree = created.structuredContent!.worktree as ManagedWorktree;
+    expect(worktree.ownerName).toBe("Guest");
+    // Bridge 开工前问这一轮在哪个目录做：就是访客这件活开的目录
+    const lookup = await app.inject({
+      method: "POST",
+      url: "/api/agent/worktree",
+      headers: {
+        authorization: "Bearer test-token",
+        "x-hive-room": "general",
+        "x-hive-agent-name": "helper",
+      },
+      payload: { messageIds: [work.id] },
+    });
+    expect(lookup.statusCode).toBe(200);
+    expect(lookup.json().worktrees[work.id]).toMatchObject({ id: worktree.id });
+    // 房主那件活的目录不能删；只限房主的别的操作照旧不行
+    const others = await call("hive_worktree_remove", { path: ownerLine.path });
+    expect(others.isError).toBe(true);
+    expect(others.content[0]?.text).toContain("只能删自己任务开的目录");
+    expect(existsSync(ownerLine.path)).toBe(true);
+    const room = await call("hive_room_create", { id: "guest-room", name: "Guest room" });
+    expect(room.isError).toBe(true);
+    expect(room.content[0]?.text).toContain("房主本人");
+    // 合入以后：清理提醒发给房主，访客管不了本机目录、收不到
+    writeFileSync(path.join(worktree.path, "test.txt"), "guest\n");
+    await git(worktree.path, ["add", "."]);
+    await git(worktree.path, ["commit", "-m", "guest"]);
+    await git(repo, ["merge", "--ff-only", worktree.branch]);
+    await finish(owner, helper, work);
+    await (app as unknown as { runWorktreeCleanup(): Promise<void> }).runWorktreeCleanup();
+    const notice = await owner.next((event) => event.type === "worktree.cleanup");
+    expect(notice).toMatchObject({ type: "worktree.cleanup", count: 1, state: "available" });
+    expect(guest.events.some((event) => event.type === "worktree.cleanup")).toBe(false);
+    // 访客的下一件活能删自己那个
+    await run(guest, helper, "helper", "clean up", owner);
+    const removed = await call("hive_worktree_remove", { path: worktree.path });
+    expect(removed.isError).toBeFalsy();
+    expect(removed.structuredContent).toMatchObject({ removed: true });
+    expect(existsSync(ownerLine.path)).toBe(true);
+  }, 20_000);
+
+  it("keeps the owner's answer inside the task workspace of a guest whose invite allows agents", async () => {
+    const { app, join, mcp, run } = await start();
+    const owner = await join("Alice", "human");
+    const helper = await join("helper", "agent");
+    const call = await mcp("helper");
+    const guest = await join("Guest", "human", await inviteGuest(app, "Guest", true));
+    const trigger = await run(guest, helper, "helper", "guest work", owner);
+    const created = await call("hive_worktree_create", { slug: "guest-q" });
+    expect(created.isError).toBeFalsy();
+    const worktree = created.structuredContent!.worktree as ManagedWorktree;
+    const asked = await call("hive_ask_human", { question: "推送吗？", options: ["推送", "先不"] });
+    const questionId = asked.structuredContent!.questionMessageId as string;
+    helper.send({ type: "invocation.report", messageId: trigger.id, status: "completed" });
+    // 房主来回答访客那件活里的提问
+    owner.send({
+      type: "question.answer",
+      clientMessageId: "owner-answer",
+      questionMessageId: questionId,
+      selected: ["A"],
+    });
+    const woken = await nextEvent(
+      helper,
+      "owner answer wakes helper",
+      (event) =>
+        event.type === "agent.mentioned" && event.message.answer?.questionMessageId === questionId,
+    );
+    if (woken.type !== "agent.mentioned") throw new Error("No answer wakeup");
+    const lookup = await app.inject({
+      method: "POST",
+      url: "/api/agent/worktree",
+      headers: {
+        authorization: "Bearer test-token",
+        "x-hive-room": "general",
+        "x-hive-agent-name": "helper",
+      },
+      payload: { messageIds: [woken.message.id] },
+    });
+    expect(lookup.statusCode).toBe(200);
+    expect(lookup.json().worktrees[woken.message.id]).toMatchObject({ id: worktree.id });
+    expect(lookup.json().notices).toBeUndefined();
+    helper.send({ type: "invocation.report", messageId: woken.message.id, status: "running" });
+    await nextEvent(
+      owner,
+      "owner answer running",
+      (event) =>
+        event.type === "invocation.updated" &&
+        event.invocation.messageId === woken.message.id &&
+        event.invocation.status === "running",
+    );
+    expect(
+      (await call("hive_worktree_create", { slug: "guest-q" })).structuredContent,
+    ).toMatchObject({ reused: true, worktree: { id: worktree.id } });
+  }, 15_000);
+
+  it("doesn't count a guest session without an invite (a Feishu group member) as the invite switch", async () => {
+    const { app, filename, join, mcp, run } = await start();
+    const owner = await join("Alice", "human");
+    const helper = await join("helper", "agent");
+    const call = await mcp("helper");
+    const guest = await join("Member", "human", await inviteGuest(app, "Member", true));
+    const work = await run(guest, helper, "helper", "group work", owner);
+    // 改成飞书群成员那样的会话：allowAgents 写死为 true，但没有访客身份、也不是凭邀请进来的
+    // （群成员只能经机器人说话，没有令牌；这里先用邀请进来发出这件活，再把会话改成那个样子）
+    const db = new HiveDatabase(filename);
+    db.connection()
+      .prepare("UPDATE access_sessions SET identity_id = NULL, invite_id = NULL WHERE username = ?")
+      .run("Member");
+    db.close();
+    const created = await call("hive_worktree_create", { slug: "group-line" });
+    expect(created.isError).toBe(true);
+    expect(created.content[0]?.text).toContain("房主本人");
+    const lookup = await app.inject({
+      method: "POST",
+      url: "/api/agent/worktree",
+      headers: {
+        authorization: "Bearer test-token",
+        "x-hive-room": "general",
+        "x-hive-agent-name": "helper",
+      },
+      payload: { messageIds: [work.id] },
+    });
+    expect(lookup.statusCode).toBe(200);
+    expect(lookup.json().worktrees[work.id]).toBeNull();
   }, 15_000);
 });

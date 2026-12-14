@@ -137,6 +137,10 @@ export const serverTexts = {
     zh: "分支 {branch} 已由 {agent} 占用（{key}）。",
     en: "Branch {branch} is claimed by {agent} ({key}).",
   },
+  "error.worktree.guestOthers": {
+    zh: "{path} 不是这位访客发起的任务开的任务目录：访客发起的任务只能删自己任务开的目录，房主和别人的目录不能动。",
+    en: "{path} wasn't created for a task this guest started. Tasks started by a guest can only remove the guest's own task workspaces, not the owner's or anyone else's.",
+  },
   "error.worktree.unregistered": {
     zh: "只能清理 Hive 登记的工作区：{path}",
     en: "Only Hive-registered worktrees can be removed: {path}",
@@ -2354,6 +2358,10 @@ export const serverTexts = {
   "error.room.ownerTaskOnly": {
     zh: "只有房主本人发起的任务里才能{action}（访客发起的、Agent 之间的对话都不行）。",
     en: "You can only {action} in tasks the owner started (not in tasks started by guests or between agents).",
+  },
+  "error.room.ownerOrTrustedGuestOnly": {
+    zh: "只有房主本人、或邀请时打开了「允许对方直接让房间里的 Agent 干活」的访客发起的任务里才能{action}（没打开这个开关的访客、Agent 之间的对话都不行）。",
+    en: 'You can only {action} in tasks started by the owner, or by a guest whose invite has "Let them put room agents to work without approval" turned on (not by other guests, and not in conversations between agents).',
   },
   "error.room.relayOnce": {
     zh: "这是从 #{room} 替房主转过来的任务：在这个房间里也算房主本人发起，但只能转一跳，不能再{action}，免得在房间之间转个没完。确实需要的话，请房主在这个房间里直接说。",

@@ -4981,8 +4981,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   /**
    * 任务目录按哪位发起人算：这一轮是人在回答这个 Agent 的提问时，按提问那件活的发起人算，和那位发起人亲自回答一样。
    * 房主常有几个名字（网页、桌面、飞书各一个）：rd 发起的活里提的问，rongding 来回答，不能因为换了名字就算成另一件活、
-   * 进不了原来的任务目录（be86c9d8）。回答的人不是访客、提问那件活也是本房间的房主发起的才这样算，
-   * 否则照旧按这一轮自己的发起人（访客回答的仍进不了任务目录）。只用于任务目录，别的房主权限照旧按 chainOwner
+   * 进不了原来的任务目录（be86c9d8）。回答的人不是访客、提问那件活是本房间的房主或开关打开的访客（trustedGuest）
+   * 发起的才这样算，否则照旧按这一轮自己的发起人（访客回答的不进房主那件活的任务目录）。
+   * 只用于任务目录，别的房主权限照旧按 chainOwner
    */
   function worktreeOwner(invocation: Invocation, agent: Participant, requester: Participant) {
     const message = database.getMessage(invocation.messageId);
@@ -5001,10 +5002,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     const asking = database.getInvocationFor(question.parentMessageId, agent.id);
     if (!asking || asking.id === invocation.id) return requester;
     const { requester: owner } = chainOwner([asking, ...database.invocationAncestors(asking.id)]);
+    // 提问那件活是开关打开的访客发起的：房主来回答，也接着在那位访客的任务目录里做
+    const guest = owner ? guestSessionOf(owner) : undefined;
     return owner &&
       owner.type === "human" &&
       owner.roomId === agent.roomId &&
-      !guestSessionOf(owner)
+      (!guest || trustedGuest(guest))
       ? owner
       : requester;
   }
@@ -5025,9 +5028,16 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
    * 房主本人发起、Agent 正在执行的任务：返回执行中的触发消息和发起的房主。
    * 访客带入的 Agent、访客发起的任务、源头不是人的 Agent 对话一律拒绝——跨房间的操作只替房主做。
    * 别的房间替房主转来的任务也算房主本人发起（requester 是这个房间里的房主），但只放一跳：
-   * relay: "forbid" 的操作（再转到别的房间、新建房间）在这种任务里照样拒绝，免得在房间之间来回转个没完
+   * relay: "forbid" 的操作（再转到别的房间、新建房间）在这种任务里照样拒绝，免得在房间之间来回转个没完。
+   * guests: "allowAgents"（只有任务目录用）：房主邀请时打开了「允许对方直接让房间里的 Agent 干活」、
+   * 邀请还有效的访客发起的任务也放行——开关打开时访客本来就能直接让房主的 Agent 改代码，
+   * 不让开任务目录只会逼 Agent 在默认目录里改。返回的 guest 标出这一轮是访客发起的
    */
-  function ownerTask(agent: Participant, action: ServerText, options: { relay?: "forbid" } = {}) {
+  function ownerTask(
+    agent: Participant,
+    action: ServerText,
+    options: { relay?: "forbid"; guests?: "allowAgents" } = {},
+  ) {
     if (guestSessionOf(agent)) {
       throw new HiveError("FORBIDDEN", serverText("error.room.guestAgentForbidden", { action }));
     }
@@ -5046,15 +5056,37 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         serverText("error.room.relayOnce", { action, room: relay.sourceRoomId }),
       );
     }
+    const guest = requester ? guestSessionOf(requester) : undefined;
     if (
       !requester ||
       requester.type !== "human" ||
       requester.roomId !== agent.roomId ||
-      guestSessionOf(requester)
+      (guest && !(options.guests === "allowAgents" && trustedGuest(guest)))
     ) {
-      throw new HiveError("OWNER_ONLY", serverText("error.room.ownerTaskOnly", { action }));
+      throw new HiveError(
+        "OWNER_ONLY",
+        serverText(
+          options.guests === "allowAgents"
+            ? "error.room.ownerOrTrustedGuestOnly"
+            : "error.room.ownerTaskOnly",
+          { action },
+        ),
+      );
     }
-    return { parent, invocation, requester };
+    return { parent, invocation, requester, guest };
+  }
+
+  /**
+   * 邀请时打开了「允许对方直接让房间里的 Agent 干活」、邀请也还有效（没撤销、没过期、没暂停）的访客。
+   * 只认凭邀请链接、附近的人批准、「也让他进」进来的人（有访客身份或邀请）；飞书群成员的会话
+   * allowAgents 写死为 true（群里由机器人那边批准），不算房主打开的开关，不放行
+   */
+  function trustedGuest(guest: ResolvedSession) {
+    return (
+      guest.allowAgents &&
+      guest.state === "active" &&
+      Boolean(guest.session.identityId || guest.session.inviteId)
+    );
   }
 
   /**
@@ -5157,11 +5189,15 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     audit: (message, details) => app.log.warn({ worktreeAudit: details }, message),
     dependencies: options.worktreeDependencies ?? false,
     onCleanup: (batch) => {
+      // 访客发起的任务开的目录（邀请时允许了直接让 Agent 干活）：访客管不了本机目录，提醒发给房主。
+      // 房主在别的房间也要收到（网页按事件里的 roomId 记提醒），所以不限连接所在的房间
+      const starter = database.findParticipant(batch.roomId, batch.ownerName);
+      const guestOwned = Boolean(starter?.type === "human" && guestSessionOf(starter));
       for (const connection of connections) {
         const person = connection.participant;
         if (
           person?.type === "human" &&
-          person.username === batch.ownerName &&
+          (guestOwned || person.username === batch.ownerName) &&
           !guestSessionOf(person)
         )
           send(connection.socket, {
@@ -8752,7 +8788,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         const { requester: owner } = chainOwner([invocation, ...ancestors]);
         // 只有同一件活的上游才沿用它的任务目录；委派链再往上是这个 Agent 之前的别的活，单独交给选目录时说明
         const work = new Set(database.workAncestors(invocation.id).map((item) => item.id));
-        if (owner && !guestSessionOf(owner))
+        // 访客发起的：邀请时允许了直接让 Agent 干活的照样有任务目录（hive_worktree_create 放行的同一批人）
+        const guest = owner ? guestSessionOf(owner) : undefined;
+        if (owner && (!guest || trustedGuest(guest)))
           tasks.push({
             messageId,
             invocationId: invocation.id,
@@ -8953,7 +8991,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       },
       createWorktree: async (input) => {
         const workspace = localWorktreeAgent(participant, isLocal(request.raw).local, true);
-        const { invocation, requester } = ownerTask(participant, serverText("action.worktree"));
+        const { invocation, requester } = ownerTask(participant, serverText("action.worktree"), {
+          guests: "allowAgents",
+        });
         const handoff = worktreeRuntimeAgents.has(participant.id);
         if (
           !handoff &&
@@ -8985,7 +9025,21 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         worktrees.list(localWorktreeAgent(participant, isLocal(request.raw).local, false)),
       removeWorktree: (input) => {
         const workspace = localWorktreeAgent(participant, isLocal(request.raw).local, true);
-        ownerTask(participant, serverText("action.worktree"));
+        const { requester, guest } = ownerTask(participant, serverText("action.worktree"), {
+          guests: "allowAgents",
+        });
+        // 访客发起的任务只能删这位访客自己的任务开出来的目录，房主和别人的不碰
+        if (guest) {
+          const record = worktrees.allRecords().find((item) => item.path === input.path);
+          if (
+            record &&
+            (record.ownerName !== requester.username || record.roomId !== participant.roomId)
+          )
+            throw new HiveError(
+              "OWNER_ONLY",
+              serverText("error.worktree.guestOthers", { path: record.path }),
+            );
+        }
         return worktrees.remove(workspace, input);
       },
       takeInbox: () => takeInbox(participant),
