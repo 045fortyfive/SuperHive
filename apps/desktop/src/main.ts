@@ -196,6 +196,7 @@ import type {
   RemoteServerView,
 } from "./ipc-contract.js";
 import {
+  clientDeviceName,
   inspectJoin,
   parseStoredValues,
   readStorageScript,
@@ -1883,6 +1884,7 @@ function runApp(): void {
     isLocal: (origin) => Boolean(allowedOrigin && origin === allowedOrigin),
     serverName: (origin) => remoteServers.find((server) => server.origin === origin)?.name,
     onIdentityChanged: (origin) => freshIdentity.add(origin),
+    deviceName: clientDeviceName(process.platform),
   };
 
   ipcMain.handle(IPC.joinInspect, async (event, input: unknown) => {

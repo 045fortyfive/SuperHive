@@ -66,6 +66,22 @@ export function normalizeRemoteUrl(input: string): { origin: string; url: string
   };
 }
 
+/** 只能用一次的票（房主登录 ?login=、设置房主密码 ?setup=）：不记进打开过的服务器列表 */
+const ONE_TIME_PARAMS = ["login", "setup"];
+
+/** 记进列表的地址：去掉只能用一次的票，其余照旧 */
+export function rememberedUrl(url: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return url;
+  }
+  if (!ONE_TIME_PARAMS.some((name) => parsed.searchParams.has(name))) return url;
+  for (const name of ONE_TIME_PARAMS) parsed.searchParams.delete(name);
+  return `${parsed.origin}${parsed.pathname}${parsed.search}${parsed.hash}`;
+}
+
 const ROOM_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const NAME = /^[\p{L}\p{N}_.-]{1,64}$/u;
 const TOKEN = /^[A-Za-z0-9_-]{8,256}$/;
@@ -137,7 +153,7 @@ export function loadRemoteServers(file: string): RemoteServer[] {
       return [
         {
           origin: normalized.origin,
-          url: normalized.url,
+          url: rememberedUrl(normalized.url),
           addedAt,
           lastOpenedAt: typeof entry.lastOpenedAt === "string" ? entry.lastOpenedAt : addedAt,
           ...(report?.name ? { name: report.name } : {}),
@@ -178,7 +194,7 @@ export function upsertRemoteServer(
   const existing = servers.find((server) => server.origin === target.origin);
   const next: RemoteServer = {
     origin: target.origin,
-    url: target.url,
+    url: rememberedUrl(target.url),
     addedAt: existing?.addedAt ?? stamp,
     lastOpenedAt: stamp,
     // 上次汇报的房间留着：对方页面重新载入、还没再汇报时侧栏不至于先空一下

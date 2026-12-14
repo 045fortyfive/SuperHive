@@ -1,13 +1,22 @@
 /**
  * 「加入别人的房间」：解析别人发来的东西。可以是
  * - 邀请链接 `http://对方地址:8787/#房间?invite=hvi_…`（人加入），或者对方 Hive 的地址；
+ * - 房主登录链接 `http://对方地址:8787/?login=hop_…`（「在其他设备登录」里生成，以房主身份打开自己的 Hive）；
  * - `superhive://join?url=<邀请链接>`；
  * - 带 Agent 加入的接入命令 `… join --server … --room … --name … --token …`，
  *   或者 `superhive://agent-join?server=…&room=…&name=…&token=…`。
  */
 
 export type JoinTarget =
-  | { kind: "room"; url: string; origin: string; roomId?: string; hasInvite: boolean }
+  | {
+      kind: "room";
+      url: string;
+      origin: string;
+      roomId?: string;
+      hasInvite: boolean;
+      /** 带着房主登录票（?login=） */
+      hasLogin: boolean;
+    }
   | { kind: "agent"; server: string; roomId?: string; name: string; token: string };
 
 const ROOM_ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -36,6 +45,7 @@ function roomTarget(input: string): JoinTarget | undefined {
     origin: url.origin,
     ...(roomId ? { roomId } : {}),
     hasInvite: Boolean(new URLSearchParams(query).get("invite")),
+    hasLogin: Boolean(url.searchParams.get("login")),
   };
 }
 

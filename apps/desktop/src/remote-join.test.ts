@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  clientDeviceName,
   GUEST_TOKEN_KEY,
   inspectJoin,
   OWNER_TOKEN_KEY,
@@ -17,6 +18,8 @@ import {
 const ORIGIN = "http://10.0.0.2:8787";
 const INVITE = "hvi_abcdefghijklmnop";
 const LINK = `${ORIGIN}/#kx001?invite=${INVITE}`;
+const TICKET = "hop_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_abcd";
+const DEVICE_TOKEN = "hod_DeviceTokenAbCdEfGhIjKlMnOpQrStUvWxYz012345";
 
 type Reply = { status: number; body?: unknown } | "down";
 
@@ -54,9 +57,14 @@ function fakeStorage(initial: Record<string, string> | undefined = {}) {
         ? Object.fromEntries(keys.flatMap((key) => (key in data! ? [[key, data![key]!]] : [])))
         : undefined,
     ),
-    write: vi.fn(async (_origin: string, entries: Record<string, string>) => {
+    write: vi.fn(async (_origin: string, entries: Record<string, string | null>) => {
       if (!data) return false;
-      data = { ...data, ...entries };
+      const next: Record<string, string> = { ...data };
+      for (const [key, value] of Object.entries(entries)) {
+        if (value === null) delete next[key];
+        else next[key] = value;
+      }
+      data = next;
       return true;
     }),
     breakWrites() {
@@ -113,6 +121,188 @@ describe("parseJoinLink", () => {
       url: `${ORIGIN}/#a%20b?invite=%3Cx%3E`,
     });
     expect(parseJoinLink("javascript:alert(1)")).toBeUndefined();
+  });
+
+  it("房主登录链接：取出 ?login= 的票（扫码的 hop_、飞书卡片的 hoi_ 载荷.签名）", () => {
+    expect(parseJoinLink(`${ORIGIN}/?login=${TICKET}`)).toEqual({
+      origin: ORIGIN,
+      url: `${ORIGIN}/?login=${TICKET}`,
+      login: TICKET,
+    });
+    expect(parseJoinLink(`${ORIGIN}/?login=hoi_eyJhIjoxfQ.c2lnbmF0dXJl#kx001`)).toMatchObject({
+      roomId: "kx001",
+      login: "hoi_eyJhIjoxfQ.c2lnbmF0dXJl",
+    });
+    expect(parseJoinLink(`${ORIGIN}/?login=<x>`)).not.toHaveProperty("login");
+  });
+});
+
+describe("clientDeviceName", () => {
+  it("系统 · SuperHive", () => {
+    expect(clientDeviceName("darwin")).toBe("Mac · SuperHive");
+    expect(clientDeviceName("win32")).toBe("Windows · SuperHive");
+    expect(clientDeviceName("linux")).toBe("Linux · SuperHive");
+  });
+});
+
+describe("房主登录链接", () => {
+  const LOGIN_LINK = `${ORIGIN}/?login=${TICKET}`;
+  const ownerLogin = (reply: Reply | ((init: RequestInitLike) => Reply)) =>
+    fakeRemote({
+      "GET /api/access": guestAccess("kx001", "mac-book"),
+      "POST /api/owner-login": reply,
+    });
+
+  it("查链接时只说会换成房主、现在是哪个访客，不用票", async () => {
+    const remote = ownerLogin({ status: 200, body: { token: DEVICE_TOKEN } });
+    const storage = fakeStorage({
+      [GUEST_TOKEN_KEY]: "hvs_guest12345",
+      [USERNAME_KEY]: "mac-book",
+    });
+    expect(await inspectJoin(deps(remote, storage), LOGIN_LINK)).toEqual({
+      origin: ORIGIN,
+      host: "10.0.0.2:8787",
+      identity: { kind: "ownerLogin", previous: { username: "mac-book" } },
+      lastName: "mac-book",
+    });
+    expect(remote.calls.map((call) => `${call.method} ${call.path}`)).toEqual(["GET /api/access"]);
+    expect(storage.write).not.toHaveBeenCalled();
+  });
+
+  it("已经是房主：直接打开，票留着不用", async () => {
+    const remote = fakeRemote({
+      "GET /api/access": { status: 200, body: { role: "owner", joinToken: "secret-token" } },
+    });
+    const storage = fakeStorage({ [OWNER_TOKEN_KEY]: DEVICE_TOKEN });
+    expect((await inspectJoin(deps(remote, storage), LOGIN_LINK))?.identity).toEqual({
+      kind: "owner",
+    });
+    expect(await runJoin(deps(remote, storage), { url: LOGIN_LINK, username: "rd" })).toEqual({
+      status: "joined",
+      openUrl: `${ORIGIN}/`,
+      identity: { kind: "owner" },
+    });
+    expect(remote.calls.some((call) => call.path === "/api/owner-login")).toBe(false);
+  });
+
+  it("点了以后：票只 POST 给这台服务器，换来的房主设备令牌和名字存进去、访客身份删掉，打开的地址不带票", async () => {
+    const remote = ownerLogin({ status: 200, body: { token: DEVICE_TOKEN } });
+    const storage = fakeStorage({
+      [GUEST_TOKEN_KEY]: "hvs_guest12345",
+      [USERNAME_KEY]: "mac-book",
+    });
+    const changed: string[] = [];
+    const result = await runJoin(
+      deps(remote, storage, {
+        deviceName: "Mac · SuperHive",
+        onIdentityChanged: (origin) => changed.push(origin),
+      }),
+      { url: LOGIN_LINK, username: "rd" },
+    );
+    expect(result).toEqual({
+      status: "joined",
+      openUrl: `${ORIGIN}/`,
+      identity: { kind: "owner" },
+    });
+    expect(JSON.stringify(result)).not.toContain(TICKET);
+    const login = remote.calls.find((call) => call.path === "/api/owner-login")!;
+    expect(login.method).toBe("POST");
+    expect(JSON.parse(login.init.body!)).toEqual({ ticket: TICKET, deviceName: "Mac · SuperHive" });
+    // 别的请求都不带票
+    expect(
+      remote.calls
+        .filter((call) => call !== login)
+        .some((call) => JSON.stringify(call).includes(TICKET)),
+    ).toBe(false);
+    expect(storage.data).toEqual({ [OWNER_TOKEN_KEY]: DEVICE_TOKEN, [USERNAME_KEY]: "rd" });
+    expect(changed).toEqual([ORIGIN]);
+  });
+
+  it("名字不能是当访客时的名字（大小写不算），也要合规：都不用票", async () => {
+    const remote = ownerLogin({ status: 200, body: { token: DEVICE_TOKEN } });
+    const storage = fakeStorage({ [GUEST_TOKEN_KEY]: "hvs_guest12345" });
+    expect(await runJoin(deps(remote, storage), { url: LOGIN_LINK, username: "Mac-Book" })).toEqual(
+      { status: "failed", code: "GUEST_NAME" },
+    );
+    expect(await runJoin(deps(remote, storage), { url: LOGIN_LINK, username: "a b" })).toEqual({
+      status: "failed",
+      code: "INVALID_NAME",
+    });
+    expect(await runJoin(deps(remote, storage), { url: LOGIN_LINK })).toEqual({
+      status: "failed",
+      code: "INVALID_NAME",
+    });
+    expect(remote.calls.some((call) => call.path === "/api/owner-login")).toBe(false);
+    expect(storage.write).not.toHaveBeenCalled();
+  });
+
+  it("票用过了、过期了、试错太多次：照实说，访客身份不动", async () => {
+    const storage = fakeStorage({
+      [GUEST_TOKEN_KEY]: "hvs_guest12345",
+      [USERNAME_KEY]: "mac-book",
+    });
+    for (const reply of [
+      { status: 401, body: { code: "OWNER_LOGIN_INVALID", error: "登录链接无效或已过期" } },
+      { status: 429, body: { code: "OWNER_LOGIN_RATE_LIMITED", error: "尝试次数过多" } },
+    ]) {
+      expect(
+        await runJoin(deps(ownerLogin(reply), storage), { url: LOGIN_LINK, username: "rd" }),
+      ).toEqual({ status: "failed", code: "LOGIN_INVALID", message: reply.body.error });
+    }
+    expect(
+      await runJoin(deps(ownerLogin({ status: 404, body: { error: "Not Found" } }), storage), {
+        url: LOGIN_LINK,
+        username: "rd",
+      }),
+    ).toEqual({ status: "failed", code: "UNSUPPORTED" });
+    expect(
+      await runJoin(deps(ownerLogin({ status: 200, body: { token: "<bad>" } }), storage), {
+        url: LOGIN_LINK,
+        username: "rd",
+      }),
+    ).toEqual({ status: "failed", code: "FAILED" });
+    expect(
+      await runJoin(deps(ownerLogin("down"), storage), { url: LOGIN_LINK, username: "rd" }),
+    ).toEqual({ status: "failed", code: "UNREACHABLE" });
+    expect(storage.write).not.toHaveBeenCalled();
+    expect(storage.data).toEqual({
+      [GUEST_TOKEN_KEY]: "hvs_guest12345",
+      [USERNAME_KEY]: "mac-book",
+    });
+  });
+
+  it("换到了房主设备却存不进对方页面：再试一次，还不行算 STORAGE", async () => {
+    const storage = fakeStorage({ [GUEST_TOKEN_KEY]: "hvs_guest12345" });
+    storage.breakWrites();
+    const changed = vi.fn();
+    expect(
+      await runJoin(
+        deps(ownerLogin({ status: 200, body: { token: DEVICE_TOKEN } }), storage, {
+          onIdentityChanged: changed,
+        }),
+        { url: LOGIN_LINK, username: "rd" },
+      ),
+    ).toEqual({ status: "failed", code: "STORAGE" });
+    expect(storage.write).toHaveBeenCalledTimes(2);
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it("没有访客身份（全新、到期了）也能用登录链接", async () => {
+    const remote = fakeRemote({
+      "GET /api/access": noAccess,
+      "POST /api/owner-login": { status: 200, body: { token: DEVICE_TOKEN } },
+    });
+    const storage = fakeStorage({});
+    expect((await inspectJoin(deps(remote, storage), LOGIN_LINK))?.identity).toEqual({
+      kind: "ownerLogin",
+    });
+    expect(await runJoin(deps(remote, storage), { url: LOGIN_LINK, username: "rd" })).toMatchObject(
+      {
+        status: "joined",
+        identity: { kind: "owner" },
+      },
+    );
+    expect(storage.data).toEqual({ [OWNER_TOKEN_KEY]: DEVICE_TOKEN, [USERNAME_KEY]: "rd" });
   });
 });
 
@@ -660,6 +850,7 @@ describe("读写对方存储的脚本", () => {
     const localStorage = {
       getItem: (key: string) => store.get(key) ?? null,
       setItem: (key: string, value: string) => store.set(key, String(value)),
+      removeItem: (key: string) => store.delete(key),
     };
     return new Function("location", "localStorage", `return ${script};`)(
       { origin },
@@ -676,6 +867,11 @@ describe("读写对方存储的脚本", () => {
     expect(evaluate(writeStorageScript(ORIGIN, tricky), ORIGIN, store)).toBe(true);
     expect(store.get(USERNAME_KEY)).toBe('"); alert(1); ("');
     expect(store.get(GUEST_TOKEN_KEY)).toBe("hvs_new12345");
+    // null：删掉这个键（换成房主设备时删访客身份）
+    expect(evaluate(writeStorageScript(ORIGIN, { [GUEST_TOKEN_KEY]: null }), ORIGIN, store)).toBe(
+      true,
+    );
+    expect(store.has(GUEST_TOKEN_KEY)).toBe(false);
     // 跳到了别处、被 CSP sandbox 成了不透明来源：不读不写
     expect(evaluate(readStorageScript(ORIGIN, STORED_KEYS), "null", store)).toBeNull();
     expect(evaluate(writeStorageScript(ORIGIN, { x: "y" }), "http://evil.example", store)).toBe(

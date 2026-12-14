@@ -276,6 +276,12 @@ export type JoinIdentity =
   | { kind: "guest"; username: string; roomId: string; expiresAt: string | null }
   /** 这台客户端在那边登录的是房主（房主设备），或者其实是本机 Hive：直接打开 */
   | { kind: "owner" }
+  /**
+   * 链接是那台 Hive 的房主登录链接（`/?login=<票>`，「在其他设备登录」里生成的）：点了以后这台客户端在那边
+   * 换成房主设备。previous：现在在那边是这个名字的访客，换成房主后不再用这个访客身份；
+   * 这个名字在那边还算访客，房主要用另一个名字
+   */
+  | { kind: "ownerLogin"; previous?: { username: string } }
   /** 没邀请也没身份：照旧打开，由对方页面要求登录 */
   | { kind: "none" }
   /**
@@ -284,7 +290,10 @@ export type JoinIdentity =
    */
   | { kind: "unknown"; reason: "unreachable" | "legacy" };
 
-/** 面板里点了「加入」：username 是自己在对方房间里的名字（用邀请加入时必填），agentName 是要带进去的 Agent 的名字 */
+/**
+ * 面板里点了「加入」：username 是自己在对方房间里的名字（用邀请加入、用房主登录链接登录时必填），
+ * agentName 是要带进去的 Agent 的名字
+ */
 export type JoinRunRequest = {
   url: string;
   username?: string;
@@ -311,6 +320,10 @@ export type JoinErrorCode =
   | "STORAGE"
   /** 「带入我的 Agent」（exactRoom）要进的房间，你在那边的身份现在进不去（被移出了这个房间） */
   | "NOT_IN_ROOM"
+  /** 房主登录链接用不了：用过了、过期了、不对，或者试错太多次暂时不让登 */
+  | "LOGIN_INVALID"
+  /** 房主登录时填的名字是你在那边当访客时的名字：用它进去还算访客 */
+  | "GUEST_NAME"
   | "FAILED";
 
 export type JoinError = { code: JoinErrorCode; message?: string };

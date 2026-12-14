@@ -3864,5 +3864,17 @@
   "不再弹 {0} 的系统通知": "Stop system notifications from {0}",
   "弹 {0} 的系统通知": "Show system notifications from {0}",
   "现在：开": "Now: on",
-  "现在：关": "Now: off"
+  "现在：关": "Now: off",
+  "这个登录链接用不了了：它 5 分钟内有效，只能用一次。请在运行 Hive 的那台电脑上点左下角头像 →「在其他设备登录」→「显示登录二维码」，复制新的链接再粘贴。": "This sign-in link can't be used anymore: it works for 5 minutes and only once. On the computer running Hive, click your avatar at the bottom left → “Sign in on another device” → “Show sign-in QR code”, then copy the new link and paste it here.",
+  "{0} 是你在 {1} 上当访客时的名字，用它进去还算访客。换一个，比如你在运行 Hive 的那台电脑上用的名字。": "{0} is the name you used as a guest on {1}; with it you'd still count as a guest. Pick another one, such as the name you use on the computer running Hive.",
+  "登录成功了，但没能存进 {0} 的页面。请在运行 Hive 的那台电脑上再生成一个登录链接，重新粘贴。": "Signed in, but it couldn't be saved to the {0} page. Generate another sign-in link on the computer running Hive and paste it again.",
+  "{0} 的 Hive 版本较旧，不能在这里用登录链接。": "The Hive on {0} is too old to use a sign-in link here.",
+  "以房主身份打开": "Open as owner",
+  "你在那边用的名字": "Your name there",
+  "用你在运行 Hive 的那台电脑上的名字。{0} 是你当访客时的名字，用它进去还算访客。": "Use the name you use on the computer running Hive. {0} is your guest name; with it you'd still count as a guest.",
+  "用你在运行 Hive 的那台电脑上的名字，房间里的人会看到它。": "Use the name you use on the computer running Hive. People in the rooms will see it.",
+  "以房主身份用这个名字，房间里的人会看到它。": "You'll use this name as the owner. People in the rooms will see it.",
+  "这是 {0} 的房主登录链接。这台电脑现在在那边是访客 {1}；点「以房主身份打开」后换成房主，Agent 能替你改代码、开任务目录，不再用访客身份。": "This is the owner sign-in link for {0}. This computer is currently the guest {1} there; after “Open as owner” it becomes the owner, so agents can change code and create task folders for you, and the guest identity is no longer used.",
+  "这是 {0} 的房主登录链接。点「以房主身份打开」后，这台电脑在那边就是房主，Agent 能替你改代码、开任务目录。": "This is the owner sign-in link for {0}. After “Open as owner”, this computer is the owner there, so agents can change code and create task folders for you.",
+  "房主（登录链接 5 分钟内有效，只能用一次）": "Owner (the sign-in link works for 5 minutes, once)"
 }

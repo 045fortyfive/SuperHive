@@ -498,6 +498,128 @@ describe("一个面板加入别人的房间", () => {
   });
 });
 
+describe("粘贴房主登录链接：以房主身份打开自己的 Hive", () => {
+  const LOGIN_LINK = `${ORIGIN}/?login=hop_abcdefghijklmnop`;
+  const loginView = (previous?: string, lastName?: string) => ({
+    origin: ORIGIN,
+    host: "10.0.0.2:8787",
+    identity: { kind: "ownerLogin", ...(previous ? { previous: { username: previous } } : {}) },
+    ...(lastName ? { lastName } : {}),
+  });
+  const ownerJoined = { status: "joined", openUrl: `${ORIGIN}/`, identity: { kind: "owner" } };
+  const openAsOwner = () =>
+    screen.getByRole("button", { name: "以房主身份打开" }) as HTMLButtonElement;
+
+  it("现在是访客：说清会换成房主，名字不拿当访客时的那个；填别的名字点「以房主身份打开」，打开的地址不带票", async () => {
+    localStorage.setItem("superhive.username", "mac-book");
+    localStorage.setItem("superhive.remote-join-name", "mac-book");
+    const remote = fakeRemote({
+      inspect: vi.fn(async () => loginView("mac-book", "mac-book")),
+      join: vi.fn(async () => ownerJoined),
+    });
+    install(remote);
+    render(<JoinRemoteHost local={fakeLocal()} />);
+    await pasteLink(LOGIN_LINK);
+    expect(
+      await screen.findByText(
+        /这是 10\.0\.0\.2:8787 的房主登录链接。这台电脑现在在那边是访客 mac-book/,
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("房主（登录链接 5 分钟内有效，只能用一次）")).toBeTruthy();
+    // 不给带 Agent（房主在自己那边用「接入 Agent」）
+    expect(screen.queryByText("同时带上我的 Agent")).toBeNull();
+    const name = screen.getByLabelText(/^你在那边用的名字/) as HTMLInputElement;
+    expect(name.value).toBe("");
+    expect(screen.getByText(/mac-book 是你当访客时的名字，用它进去还算访客/)).toBeTruthy();
+    expect(openAsOwner().disabled).toBe(true);
+    // 填当访客时的名字（大小写不同也算）：点不了
+    fireEvent.change(name, { target: { value: "Mac-Book" } });
+    expect(openAsOwner().disabled).toBe(true);
+    fireEvent.change(name, { target: { value: "rd" } });
+    expect(openAsOwner().disabled).toBe(false);
+    fireEvent.click(openAsOwner());
+    await waitFor(() => expect(remote.open).toHaveBeenCalledWith(`${ORIGIN}/`));
+    expect(remote.join).toHaveBeenCalledWith({ url: LOGIN_LINK, username: "rd" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // 房主的名字不记成「加入别人房间时用的名字」
+    expect(localStorage.getItem("superhive.remote-join-name")).toBe("mac-book");
+  });
+
+  it("上次在那边用的不是访客名字（比如以前当过房主）：名字收着，直接点", async () => {
+    const remote = fakeRemote({
+      inspect: vi.fn(async () => loginView(undefined, "rd")),
+      join: vi.fn(async () => ownerJoined),
+    });
+    install(remote);
+    render(<JoinRemoteHost local={fakeLocal()} />);
+    await pasteLink(LOGIN_LINK);
+    expect(await screen.findByText("以房主身份用这个名字，房间里的人会看到它。")).toBeTruthy();
+    fireEvent.click(openAsOwner());
+    await waitFor(() =>
+      expect(remote.join).toHaveBeenCalledWith({ url: LOGIN_LINK, username: "rd" }),
+    );
+  });
+
+  it("票用过了、过期了：在面板里说怎么再要一个，不照原来的方式带着票打开", async () => {
+    const remote = fakeRemote({
+      inspect: vi.fn(async () => loginView(undefined, "rd")),
+      join: vi.fn(async () => ({ status: "failed", code: "LOGIN_INVALID" })),
+    });
+    install(remote);
+    render(<JoinRemoteHost local={fakeLocal()} />);
+    await pasteLink(LOGIN_LINK);
+    await screen.findByText(/房主登录链接/);
+    fireEvent.click(openAsOwner());
+    expect(
+      await screen.findByText(/这个登录链接用不了了：它 5 分钟内有效，只能用一次/),
+    ).toBeTruthy();
+    expect(remote.open).not.toHaveBeenCalled();
+  });
+
+  it("桌面端说名字是访客的、存不进对方页面、对方太旧：照实说，都不带着票打开", async () => {
+    const replies = [
+      { status: "failed", code: "GUEST_NAME" },
+      { status: "failed", code: "STORAGE" },
+      { status: "failed", code: "UNSUPPORTED" },
+    ];
+    const remote = fakeRemote({
+      inspect: vi.fn(async () => loginView(undefined, "rd")),
+      join: vi.fn(async () => replies.shift()),
+    });
+    install(remote);
+    render(<JoinRemoteHost local={fakeLocal()} />);
+    await pasteLink(LOGIN_LINK);
+    await screen.findByText(/房主登录链接/);
+    fireEvent.click(openAsOwner());
+    expect(await screen.findByText(/rd 是你在 10\.0\.0\.2:8787 上当访客时的名字/)).toBeTruthy();
+    // 名字展开好改
+    const name = screen.getByLabelText(/^你在那边用的名字/) as HTMLInputElement;
+    fireEvent.change(name, { target: { value: "rd2" } });
+    fireEvent.click(openAsOwner());
+    expect(await screen.findByText(/登录成功了，但没能存进 10\.0\.0\.2:8787 的页面/)).toBeTruthy();
+    fireEvent.click(openAsOwner());
+    expect(
+      await screen.findByText("10.0.0.2:8787 的 Hive 版本较旧，不能在这里用登录链接。"),
+    ).toBeTruthy();
+    expect(remote.open).not.toHaveBeenCalled();
+  });
+
+  it("带着票、却连不上：「打开」点不了，不把票放进对方页面的地址", async () => {
+    const remote = fakeRemote({
+      inspect: vi.fn(async () => ({
+        origin: ORIGIN,
+        host: "10.0.0.2:8787",
+        identity: { kind: "unknown", reason: "unreachable" },
+      })),
+    });
+    install(remote);
+    render(<JoinRemoteHost local={fakeLocal()} />);
+    await pasteLink(LOGIN_LINK);
+    await screen.findByText(/现在连不上 10\.0\.0\.2:8787/);
+    expect((screen.getByRole("button", { name: "打开" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
 describe("别人的房间里点了「带入我的 Agent」：一个面板带进去", () => {
   /** 桌面端转来的请求：对方页面说的房间、名字、期限 */
   const bringRequest = {
