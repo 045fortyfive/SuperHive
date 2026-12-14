@@ -107,6 +107,8 @@ export function FolderBrowser({
   const [loading, setLoading] = useState(false);
   // 只认最后一次点的：「此电脑」要等各个盘查完（最多 1.5 秒），晚回来的不能盖掉后点的
   const latest = useRef(0);
+  // 已经列出过文件夹没有：列出过以后，手输框里没打完的路径打不开就别跳回默认位置
+  const shown = useRef(false);
   const browse = useCallback(
     (target?: string, options?: { drives?: boolean; start?: boolean; notice?: string }) => {
       const ticket = ++latest.current;
@@ -115,20 +117,25 @@ export function FolderBrowser({
       load(target, options?.drives ? { drives: true } : undefined).then(
         (next) => {
           if (ticket !== latest.current) return;
+          shown.current = true;
           setListing(next);
           setLoading(false);
         },
         (cause: unknown) => {
           if (ticket !== latest.current) return;
-          const message = cause instanceof Error ? cause.message : String(cause);
-          // 一打开就失败（原来的文件夹被删了、手输了相对路径）：说一声，从默认位置开始选，不卡在空面板上
           if (options?.start && target) {
+            // 手输框里还没打完的路径：留在现在列着的地方，不跳也不报错
+            if (shown.current) {
+              setLoading(false);
+              return;
+            }
+            // 一打开就失败（原来的文件夹被删了、手输了相对路径）：说一声，从默认位置开始选，不卡在空面板上
             browse(undefined, {
-              notice: t("打不开「{0}」（{1}），先从默认位置开始选。", { 0: target, 1: message }),
+              notice: t("原来的文件夹「{0}」打不开了，先从默认位置开始选。", { 0: target }),
             });
             return;
           }
-          setError(message);
+          setError(cause instanceof Error ? cause.message : String(cause));
           setLoading(false);
         },
       );
@@ -307,7 +314,7 @@ export function FolderField({
         setError(t("系统的选文件夹窗口打不开，在下面选。"));
         setBrowsing(true);
       } else {
-        setError(t("系统的选文件夹窗口打不开，点「手动输入路径」填完整路径。"));
+        setError(t("系统的选文件夹窗口打不开，在下面填完整路径。"));
         setTyping(true);
       }
     }

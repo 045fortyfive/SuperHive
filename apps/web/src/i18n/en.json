@@ -3847,14 +3847,14 @@
   "例如 ~/Coding/my-project": "e.g. ~/Coding/my-project",
   "Server 所在电脑（{0}）上的文件夹。这个房间里的 Agent 在这里读写文件、运行命令。": "A folder on the server's computer ({0}). Agents in this room read and write files and run commands here.",
   "这个房间里的 Agent 在这个文件夹里读写文件、运行命令。": "Agents in this room read and write files and run commands in this folder.",
-  "打不开「{0}」（{1}），先从默认位置开始选。": "Couldn't open “{0}” ({1}). Starting from the default location instead.",
   "整台电脑": "Entire computer",
   "启动 Hive 的文件夹": "Where Hive started",
   "没找到能打开的盘，可以点下面的「手动输入路径」填完整路径。": "No drives could be opened. Click “Type a path” below to enter the full path.",
   "这是整个盘的最上面一层，不能直接用，点进一个文件夹再选。": "This is the top of the drive and can't be used directly. Open a folder first.",
   "这是整台电脑的最上面一层，不能直接用，点进一个文件夹再选。": "This is the top of the computer and can't be used directly. Open a folder first.",
   "系统的选文件夹窗口打不开，在下面选。": "The system folder dialog couldn't open. Choose below instead.",
-  "系统的选文件夹窗口打不开，点「手动输入路径」填完整路径。": "The system folder dialog couldn't open. Click “Type a path” to enter the full path.",
   "没设置：每个 Agent 用自己的文件夹": "Not set: each agent uses its own folder",
-  "改了以后，Agent 做完手上的任务再换过去，并开始新会话。用命令行接入的 Agent 只在它启动的文件夹及其上一级里跟着换。": "After a change, agents switch once their current task is done and start a new session. Agents connected from the command line only follow it inside the folder they started in and its parent."
+  "改了以后，Agent 做完手上的任务再换过去，并开始新会话。用命令行接入的 Agent 只在它启动的文件夹及其上一级里跟着换。": "After a change, agents switch once their current task is done and start a new session. Agents connected from the command line only follow it inside the folder they started in and its parent.",
+  "原来的文件夹「{0}」打不开了，先从默认位置开始选。": "The folder “{0}” can't be opened anymore. Starting from the default location instead.",
+  "系统的选文件夹窗口打不开，在下面填完整路径。": "The system folder dialog couldn't open. Enter the full path below."
 }

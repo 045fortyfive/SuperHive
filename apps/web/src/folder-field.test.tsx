@@ -285,9 +285,7 @@ describe("页面里的选文件夹", () => {
     );
     expect(await screen.findByText("Coding")).toBeTruthy();
     expect(
-      screen.getByText(
-        "打不开「/Users/rd/gone」（目录不存在：/Users/rd/gone），先从默认位置开始选。",
-      ),
+      screen.getByText("原来的文件夹「/Users/rd/gone」打不开了，先从默认位置开始选。"),
     ).toBeTruthy();
     expect(screen.getByRole("toolbar", { name: "常用位置" })).toBeTruthy();
     expect(screen.queryByText("加载中…")).toBeNull();
@@ -387,9 +385,7 @@ describe("文件夹卡片", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     render(<Field />);
     await user.click(screen.getByRole("button", { name: "选择文件夹…" }));
-    expect(
-      await screen.findByText("系统的选文件夹窗口打不开，点「手动输入路径」填完整路径。"),
-    ).toBeTruthy();
+    expect(await screen.findByText("系统的选文件夹窗口打不开，在下面填完整路径。")).toBeTruthy();
     expect(screen.getByRole("textbox", { name: "工作区" })).toBeTruthy();
     warn.mockRestore();
   });
@@ -422,6 +418,36 @@ describe("文件夹卡片", () => {
     await user.click(await screen.findByRole("button", { name: "用「hive」这个文件夹" }));
     expect(screen.queryByRole("group", { name: "选择文件夹" })).toBeNull();
     expect(pick).not.toHaveBeenCalled();
+  });
+
+  it("面板开着时在手输框里打字：没打完的路径打不开，面板留在原地，不跳回默认位置", async () => {
+    const user = userEvent.setup();
+    const load = vi.fn(async (target?: string) => {
+      if (target === "/Users/rd/Coding") {
+        return listing({
+          path: "/Users/rd/Coding",
+          parent: "/Users/rd",
+          entries: [{ name: "hive", path: "/Users/rd/Coding/hive" }],
+          defaults: { launch: "/Users/rd", home: "/Users/rd" },
+        });
+      }
+      if (target) throw new Error(`目录不存在：${target}`);
+      return listing({
+        path: "/Users/rd",
+        parent: "/Users",
+        entries: [{ name: "Coding", path: "/Users/rd/Coding" }],
+        defaults: { launch: "/Users/rd", home: "/Users/rd" },
+      });
+    });
+    render(<Field load={load} initial="/Users/rd/Coding" />);
+    await user.click(screen.getByRole("button", { name: "更换…" }));
+    await screen.findByRole("button", { name: "hive" });
+    await user.click(screen.getByRole("button", { name: "手动输入路径" }));
+    await user.type(screen.getByRole("textbox", { name: "工作区" }), "/x");
+    await waitFor(() => expect(load).toHaveBeenLastCalledWith("/Users/rd/Coding/x", undefined));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.getByRole("button", { name: "hive" })).toBeTruthy();
+    expect(screen.queryByText(/打不开了/)).toBeNull();
   });
 
   it("手动输入路径收在链接后面；什么都选不了时输入框直接展开", async () => {
