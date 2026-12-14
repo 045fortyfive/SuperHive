@@ -17,7 +17,7 @@ import {
   useState,
   type MouseEvent as ReactMouseEvent,
 } from "react";
-import type { RemoteJoin } from "@superhive/protocol";
+import type { GuestServer, RemoteJoin } from "@superhive/protocol";
 import { t } from "./i18n";
 import { Icon } from "./app-icons";
 import { Button, IconButton } from "./button";
@@ -44,9 +44,13 @@ import type { LocalAgentsState } from "./local-agents";
 import { storedRemoteGroupsCollapsedKey } from "./app-storage";
 import { Pressable } from "./pressable";
 import { useLongPress } from "./long-press";
+import { onGuestRoomsChanged, sanitizeGuestServers } from "./guest-rooms-api";
+import { openPendingTab } from "./pending-tab";
 
 /** 「带到别处的 Agent」清单多久拉一次（和设置里那一块一样） */
 const JOINS_POLL_MS = 5_000;
+/** 本机 Hive 记着的别人的房间多久拉一次（本机 Hive 每台对方服务器最多 1 分钟问一次） */
+const GUEST_ROOMS_POLL_MS = 30_000;
 /** 旧数据的时间说明每分钟换一次 */
 const CLOCK_TICK_MS = 60_000;
 
@@ -79,8 +83,28 @@ function useClock(enabled: boolean): number {
   return now;
 }
 
-/** 显示的是旧的数的原因：没打开和打开了但页面没汇报（登录页、老版本网页）是两回事 */
-function staleReason(stale: RemoteStaleKind | undefined): string | undefined {
+/**
+ * 显示的是旧的数的原因：没打开和打开了但页面没汇报（登录页、老版本网页）是两回事；
+ * 本机 Hive 记着的房间（via hive）按本机 Hive 上次问对方的结果说
+ */
+function staleReason(
+  stale: RemoteStaleKind | undefined,
+  hive?: Pick<RemoteGuestRoom, "via" | "hiveStatus" | "host">,
+): string | undefined {
+  if (hive?.via === "hive") {
+    switch (hive.hiveStatus) {
+      case "unreachable":
+        return t("本机 Hive 现在连不上 {0}，显示的是上次问到的", { 0: hive.host });
+      case "ended":
+        return t("你在那边的访客身份已到期或被移出，显示的是上次问到的");
+      case "legacy":
+        return t("对方是旧版本，只记下了房间；未读要打开房间才看得到");
+      case "pending":
+        return t("本机 Hive 正在向对方问这个房间的情况");
+      default:
+        return t("本机 Hive 每分钟问一次；@ 你、等你处理要打开房间才看得到");
+    }
+  }
   switch (stale) {
     case "closed":
       return t("还没打开，显示的是对方页面上次汇报的");
@@ -140,6 +164,8 @@ export type RemoteServersState = {
   showLocal: () => void;
   /** 右键「在新窗口打开」：在单独的窗口里打开（老版本桌面端本来就是单独的窗口） */
   openWindow: (url: string) => void;
+  /** 右键「在新窗口打开」这一行：本机 Hive 记着的先要交接码；浏览器里没有窗口可开，什么都不做 */
+  openEntryWindow: (entry: RemoteGuestRoom) => void;
   /**
    * 桌面端记着的服务器拉回来了（浏览器里没有桌面端，一直是）。没到之前房间列表不冻结顺序：
    * 鼠标在数据到齐前就停进了列表的话，冻住的只是当时已有的那一半（见 useRoomList 的 freezeRoomList）
@@ -151,9 +177,17 @@ export type RemoteServersState = {
   guest: RemoteGuestRoom[];
   /** 马上重新拉一次「带到别处的 Agent」：侧栏菜单里让它离线、退出房间以后不用等下一次轮询 */
   refreshJoins: () => void;
+  /**
+   * 忘掉一台服务器：桌面端（关页面、清分区里的身份）和本机 Hive（删记着的身份和房间）两边一起删；
+   * 两边都没有时什么都不做
+   */
+  forget: (origin: string) => Promise<void>;
+  /** 有能忘掉的东西：桌面端或本机 Hive 记着别人的服务器 */
+  canForget: boolean;
 };
 
-type LocalAgentsStateLite = Pick<LocalAgentsState, "enabled" | "remoteJoins">;
+type LocalAgentsStateLite = Pick<LocalAgentsState, "enabled" | "remoteJoins"> &
+  Partial<Pick<LocalAgentsState, "ownerAccess" | "guestRooms">>;
 
 /**
  * 桌面端记着的别人的服务器（对方页面汇报的房间）和本机 Hive 记着的「带到别处的 Agent」，合成侧栏要的两份：
@@ -209,7 +243,45 @@ export function useRemoteServers(local: LocalAgentsStateLite | undefined): Remot
   }, [fetchJoins]);
   const refreshJoins = useCallback(() => refreshRef.current(), []);
 
-  const groups = useMemo(() => buildRemoteGroups(servers, joins), [servers, joins]);
+  // 本机 Hive 记着的你以访客身份加入的房间：网页版只有这一份，桌面端和自己记的按地址合并
+  const guestApi = local?.ownerAccess ? local.guestRooms : undefined;
+  /** undefined：还没拉到（或旧版 Server 没有这一块） */
+  const [hive, setHive] = useState<GuestServer[]>();
+  const hiveRefresh = useRef<() => void>(() => undefined);
+  useEffect(() => {
+    if (!guestApi) {
+      setHive(undefined);
+      return;
+    }
+    let alive = true;
+    const refresh = () =>
+      guestApi.list().then(
+        (list) => alive && setHive(sanitizeGuestServers(list)),
+        // 拉不到（旧版 Server、一时连不上）：有上次的就留着，没有就当空的，房间列表照常
+        () => alive && setHive((current) => current ?? []),
+      );
+    hiveRefresh.current = () => void refresh();
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), GUEST_ROOMS_POLL_MS);
+    // 回到这一页时马上拉一次：刚在别的标签页里看过对方的房间，未读变了
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void refresh();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    const offChanged = onGuestRoomsChanged(() => void refresh());
+    return () => {
+      alive = false;
+      hiveRefresh.current = () => undefined;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+      offChanged();
+    };
+  }, [guestApi]);
+
+  const groups = useMemo(
+    () => buildRemoteGroups(servers, joins, hive ?? []),
+    [servers, joins, hive],
+  );
   const guest = useMemo(() => remoteGuestRooms(groups), [groups]);
 
   // 告诉桌面端这一页能把别人的房间放在右边：之后「加入别人的房间」、菜单、链接都放在主窗口里，
@@ -247,6 +319,31 @@ export function useRemoteServers(local: LocalAgentsStateLite | undefined): Remot
   const openRoom = useCallback(
     (entry: RemoteGuestRoom) => {
       const url = remoteRoomUrl(entry.origin, entry.room.id);
+      // 本机 Hive 记着的：先向本机 Hive 要一个带交接码的地址，对方页面凭它换回身份，不用再填名字
+      if (entry.via === "hive" && guestApi) {
+        if (!remote) {
+          // 浏览器：新标签页要在点的这一刻开（等地址回来再开会被拦），拿到地址再跳过去
+          const tab = openPendingTab();
+          void guestApi.open(entry.origin, entry.room.id).then(
+            (result) => tab.navigate(result.url),
+            () => tab.navigate(url),
+          );
+          return;
+        }
+        const show = remote.show ? { origin: entry.origin, roomId: entry.room.id } : undefined;
+        if (show) setOptimistic(show);
+        void guestApi
+          .open(entry.origin, entry.room.id)
+          .then(
+            (result) => remote.open(result.url),
+            () => remote.open(url),
+          )
+          .catch(() => undefined)
+          .finally(() => {
+            if (show && pending.current === 0) setOptimistic(undefined);
+          });
+        return;
+      }
       if (!remote) return;
       if (!remote.show) {
         void remote.open(url);
@@ -259,7 +356,7 @@ export function useRemoteServers(local: LocalAgentsStateLite | undefined): Remot
       }
       request({ origin: entry.origin, roomId: entry.room.id });
     },
-    [remote, request, servers],
+    [remote, request, servers, guestApi],
   );
   const showLocal = useCallback(() => {
     if (shown) request(null);
@@ -271,15 +368,43 @@ export function useRemoteServers(local: LocalAgentsStateLite | undefined): Remot
     },
     [remote],
   );
+  /** 右键「在新窗口打开」：本机 Hive 记着的先要交接码 */
+  const openEntryWindow = useCallback(
+    (entry: RemoteGuestRoom) => {
+      const url = remoteRoomUrl(entry.origin, entry.room.id);
+      if (entry.via !== "hive" || !guestApi) return openWindow(url);
+      void guestApi.open(entry.origin, entry.room.id).then(
+        (result) => openWindow(result.url),
+        () => openWindow(url),
+      );
+    },
+    [guestApi, openWindow],
+  );
+  const forget = useCallback(
+    async (origin: string) => {
+      const hiveKnows = hive?.some((server) => server.origin === origin) === true;
+      const desktopKnows = servers.some((server) => server.origin === origin);
+      await Promise.all([
+        desktopKnows ? remote?.remove(origin) : undefined,
+        hiveKnows ? guestApi?.forget(origin) : undefined,
+      ]);
+      if (hiveKnows) hiveRefresh.current();
+    },
+    [hive, servers, remote, guestApi],
+  );
   return {
     remote,
-    ready: !remote || listed,
+    // 桌面端的列表、本机 Hive 的列表都到了才算到齐（拉不到的当到了）
+    ready: (!remote || listed) && (!guestApi || hive !== undefined),
+    forget,
+    canForget: Boolean(remote || guestApi),
     groups,
     guest,
     shown,
     openRoom,
     showLocal,
     openWindow,
+    openEntryWindow,
     refreshJoins,
   };
 }
@@ -328,7 +453,7 @@ export function RemoteServerList({
           now={now}
           collapsed={collapsed.isCollapsed(group.origin)}
           onToggle={() => collapsed.toggle(group.origin)}
-          forget={group.known ? () => void state.remote?.remove(group.origin) : undefined}
+          forget={group.known ? () => void state.forget(group.origin) : undefined}
           openRemoteJoins={openRemoteJoins}
           onAgentMenu={onAgentMenu}
           canManage={canManage}
@@ -494,7 +619,7 @@ export function RemoteRoomRow({
   const open = inWindow
     ? t("在单独的窗口里打开 # {0}", { 0: room.name })
     : t("打开 # {0}", { 0: room.name });
-  const reason = staleReason(entry.stale);
+  const reason = staleReason(entry.stale, entry);
   // 标签的悬停提示：在谁的 Hive 上；显示的是旧的数时说清原因和是什么时候的
   const tag = [
     entry.serverName === entry.host

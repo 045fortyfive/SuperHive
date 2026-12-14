@@ -1136,7 +1136,10 @@ describe("sidebar 里别人的房间", () => {
       openRoom: vi.fn(),
       showLocal: vi.fn(),
       openWindow: vi.fn(),
+      openEntryWindow: vi.fn(),
       refreshJoins: vi.fn(),
+      forget: vi.fn(async () => undefined),
+      canForget: true,
     };
   };
 

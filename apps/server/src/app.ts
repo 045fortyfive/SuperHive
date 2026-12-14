@@ -56,6 +56,7 @@ import {
   readStateUpdateSchema,
   whiteboardArchiveRequestSchema,
   createGuestAgentRequestSchema,
+  guestHandoffRedeemRequestSchema,
   addGuestRoomRequestSchema,
   createInviteRequestSchema,
   redeemInviteRequestSchema,
@@ -192,6 +193,8 @@ import { checkLocalRequest, isLauncherRequest } from "./local-access.js";
 import { mergeShareUrls } from "./share-urls.js";
 import { NearbyService, type NearbyServiceOptions } from "./nearby.js";
 import { registerNearbyRoutes } from "./nearby-routes.js";
+import { GuestRooms, GuestRoomsStore } from "./guest-rooms.js";
+import type { RemoteFetch } from "./remote-join-core.js";
 import {
   AccessStore,
   earlierDeadline,
@@ -416,6 +419,13 @@ export type BuildAppOptions = {
    * 由 index.ts 注入
    */
   remoteJoins?: { dir: string; runJoinCli?: RunJoinCli };
+  /**
+   * 我以访客身份加入的别人的房间（网页版侧栏列出，见 guest-rooms.ts）存在哪个文件：默认数据目录的
+   * guest-rooms.json，false 关掉（沙箱、内存数据库默认关）
+   */
+  guestRoomsFile?: string | false;
+  /** 替网页版向别人的 Hive 发请求用的 fetch（测试换成假的） */
+  guestRoomsFetch?: RemoteFetch;
   /**
    * 接入的远端 Agent（agent-tunnels.ts，Hive 主动连出去的长连接）。默认开着（沙箱里关），false 关掉；
    * 测试可以传重连、超时的参数
@@ -2059,6 +2069,44 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     return { workspace, record };
   }
 
+  /** 我以访客身份加入的别人的房间（网页版侧栏列出）：沙箱、内存数据库默认不记 */
+  const guestRoomsFile =
+    options.guestRoomsFile === false
+      ? undefined
+      : (options.guestRoomsFile ??
+        (sandbox || databasePath === ":memory:"
+          ? undefined
+          : path.join(path.dirname(databasePath), "guest-rooms.json")));
+  const guestRooms = guestRoomsFile
+    ? new GuestRooms({
+        store: new GuestRoomsStore(guestRoomsFile, clock),
+        ...(options.guestRoomsFetch ? { fetch: options.guestRoomsFetch } : {}),
+        now: clock,
+      })
+    : undefined;
+
+  /** 这个请求看来哪些地址就是本机 Hive：粘贴自己的邀请链接时直接打开，不当别人的房间加入 */
+  function localOrigins(request: FastifyRequest): string[] {
+    const origins = new Set<string>();
+    const add = (url: string | undefined) => {
+      try {
+        if (url) origins.add(new URL(url).origin);
+      } catch {
+        // 不是地址的跳过
+      }
+    };
+    add(linkBase(request));
+    const host = request.headers.host;
+    if (typeof host === "string" && HOST_HEADER.test(host)) {
+      add(`${request.protocol}://${host}`);
+      const port = /:(\d+)$/.exec(host)?.[1];
+      if (port)
+        for (const name of ["localhost", "127.0.0.1", "[::1]"]) add(`http://${name}:${port}`);
+    }
+    for (const item of options.shareUrls?.() ?? []) add(item.url);
+    return [...origins];
+  }
+
   registerLocalAgentRoutes(app, localAgents, {
     members: {
       removedAgents: () =>
@@ -2409,6 +2457,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     ...(networkProxy ? { networkProxy } : {}),
     ...(options.publicUrlSetting ? { publicUrl: options.publicUrlSetting } : {}),
     ...(options.remoteJoins && !sandbox ? { remoteJoins: options.remoteJoins } : {}),
+    ...(guestRooms ? { guestRooms: { service: guestRooms, localOrigins } } : {}),
     ...(agentTunnels ? { agentTunnels } : {}),
     ...(telemetry ? { telemetry } : {}),
   });
@@ -8358,6 +8407,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       state,
       ...(room && !room.archivedAt && room.name ? { roomName: room.name } : {}),
       ...(state === "valid" && invite.redeemBefore ? { redeemBefore: invite.redeemBefore } : {}),
+      // 认得交接码（POST /api/guest-handoff）：别人的本机 Hive 据此决定能不能替网页版代换邀请
+      handoff: true,
     };
   });
 
@@ -8844,6 +8895,66 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     endSessionConnections(family, "revoked");
     refreshAccessPresence(family);
     return { left: true, roomId: session.roomId, username: session.username };
+  });
+
+  /**
+   * 交接码：访客把自己的身份交给另一个页面（本机 Hive 替网页版加入别人的房间后，在新标签页打开
+   * `本站/#房间?handoff=码`，那一页用码换回身份存进自己的 localStorage，不用再填名字）。
+   * 码只在内存里，60 秒有效、只能用一次；换回的就是原来的访客令牌，到期、被移出时一起失效。
+   * 码是 32 字节随机数，猜不到；每个令牌最多同时挂 5 个、总共最多 1000 个，旧的先丢
+   */
+  const HANDOFF_TTL_MS = 60_000;
+  const HANDOFF_PER_TOKEN = 5;
+  const HANDOFF_MAX = 1_000;
+  const handoffs = new Map<string, { token: string; expiresAt: number }>();
+  function pruneHandoffs(now: number): void {
+    for (const [code, entry] of handoffs) if (entry.expiresAt <= now) handoffs.delete(code);
+  }
+
+  app.post("/api/guest-handoff", async (request, reply) => {
+    const principal = guard(request, reply);
+    if (!principal) return reply;
+    const token = bearerToken(request);
+    if (
+      principal.kind !== "guest" ||
+      principal.access.kind !== "human" ||
+      !token ||
+      !isGuestToken(token)
+    ) {
+      return reply.code(403).send({
+        ...errorText(serverText("error.guest.handoffGuestOnly")),
+        code: "GUEST_ONLY",
+      });
+    }
+    const now = clock();
+    pruneHandoffs(now);
+    const mine = [...handoffs].filter(([, entry]) => entry.token === token);
+    for (const [code] of mine.slice(0, Math.max(0, mine.length - HANDOFF_PER_TOKEN + 1)))
+      handoffs.delete(code);
+    while (handoffs.size >= HANDOFF_MAX) handoffs.delete(handoffs.keys().next().value!);
+    const code = randomBytes(32).toString("base64url");
+    const expiresAt = now + HANDOFF_TTL_MS;
+    handoffs.set(code, { token, expiresAt });
+    return { code, expiresAt: new Date(expiresAt).toISOString() };
+  });
+
+  app.post("/api/guest-handoff/redeem", async (request, reply) => {
+    const body = guestHandoffRedeemRequestSchema.safeParse(request.body);
+    const invalid = () =>
+      reply.code(410).send({
+        ...errorText(serverText("error.guest.handoffInvalid")),
+        code: "HANDOFF_INVALID",
+      });
+    if (!body.success) return invalid();
+    const now = clock();
+    const entry = handoffs.get(body.data.code);
+    // 用一次就作废，换不成（过期、身份已失效）也一样
+    handoffs.delete(body.data.code);
+    if (!entry || entry.expiresAt <= now) return invalid();
+    const resolved = access.resolveToken(entry.token, now);
+    const principal = resolved ? guestPrincipal(resolved) : undefined;
+    if (!principal || principal.access.kind !== "human") return invalid();
+    return { token: entry.token, ...guestView(principal) };
   });
 
   function connectedMcpAgent(request: {

@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { RemoteJoin } from "@superhive/protocol";
+import type { GuestServer, RemoteJoin } from "@superhive/protocol";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import {
@@ -17,6 +17,7 @@ import type { DesktopRemoteApi, DesktopRemoteRoom, DesktopRemoteServer } from ".
 import { storedRemoteGroupsCollapsedKey } from "./app-storage";
 import type { LocalAgentsState } from "./local-agents";
 import { hoverTooltip } from "./test-hover";
+import { notifyGuestRoomsChanged, type GuestRoomsApi } from "./guest-rooms-api";
 
 const terminal = {
   create: async () => ({ id: "t", shell: "zsh", cwd: "/" }),
@@ -524,6 +525,137 @@ describe("别人的房间的旧数据", () => {
     expect(await hoverTooltip(tag, { from: tag.previousElementSibling! })).toBe(
       "10.0.0.2:8787，已经打开，但对方页面还没汇报房间：可能停在登录页，或是旧版本的网页，没汇报过",
     );
+  });
+});
+
+describe("浏览器里（网页版）：本机 Hive 记着的你以访客身份加入的房间", () => {
+  const hiveServers: GuestServer[] = [
+    {
+      origin: "http://10.0.0.2:8787",
+      host: "10.0.0.2:8787",
+      name: "小明的 Hive",
+      username: "alice",
+      rooms: [
+        { id: "kx001", name: "设计评审", unread: true },
+        { id: "kx002", name: "周会", unread: false },
+      ],
+      refreshedAt: "2026-12-04T09:59:00Z",
+      status: "ok",
+      addedAt: "2026-12-01T00:00:00Z",
+    },
+    {
+      origin: "http://10.0.0.9:8787",
+      host: "10.0.0.9:8787",
+      rooms: [{ id: "ops", name: "运维", unread: false }],
+      status: "unreachable",
+      addedAt: "2026-12-01T00:00:00Z",
+    },
+  ];
+  function installHive(list: GuestServer[] | Error = hiveServers, ownerAccess = true) {
+    const guestRooms = {
+      list: vi.fn(async () => {
+        if (list instanceof Error) throw list;
+        return list;
+      }),
+      inspect: vi.fn(),
+      join: vi.fn(),
+      remember: vi.fn(),
+      open: vi.fn(async (origin: string, roomId: string) => ({
+        url: `${origin}/#${roomId}?handoff=abcdefghijklmnopqrst`,
+        handoff: true,
+      })),
+      forget: vi.fn(async () => undefined),
+    } satisfies Record<keyof GuestRoomsApi, unknown>;
+    const local = {
+      enabled: true,
+      remoteJoins: vi.fn(async () => []),
+      ownerAccess,
+      guestRooms,
+    } as unknown as Pick<LocalAgentsState, "enabled" | "remoteJoins">;
+    return { local, guestRooms };
+  }
+
+  it("没有桌面端也列出来：标签写对方 Hive 的名字，未读照本机 Hive 问到的；悬停说清数从哪来、连不上时说连不上", async () => {
+    const { local, guestRooms } = installHive();
+    render(<Harness local={local} />);
+    const design = (await screen.findByRole("button", { name: /^# 设计评审/ })).closest(
+      ".room-item",
+    )!;
+    expect(design.querySelector(".room-item-remote")?.textContent).toContain("小明的 Hive");
+    expect(design.querySelector(".room-unread")).not.toBeNull();
+    const weekly = screen.getByRole("button", { name: /^# 周会/ }).closest(".room-item")!;
+    expect(weekly.querySelector(".room-unread")).toBeNull();
+    expect(guestRooms.list).toHaveBeenCalledTimes(1);
+    const ops = screen.getByRole("button", { name: /^# 运维/ }).closest(".room-item")!;
+    const tag = ops.querySelector<HTMLElement>(".room-item-remote")!;
+    expect(await hoverTooltip(tag, { from: tag.previousElementSibling! })).toMatch(
+      /^10\.0\.0\.9:8787，本机 Hive 现在连不上 10\.0\.0\.9:8787，显示的是上次问到的/,
+    );
+  });
+
+  it("点房间：点的这一刻先开空白标签页，拿到带交接码的地址再跳过去（对方页面凭它认出你，不用填名字）", async () => {
+    const tab = {
+      opener: {} as unknown,
+      closed: false,
+      document: { title: "", body: { textContent: "" } },
+      location: { replace: vi.fn() },
+      close: vi.fn(),
+    };
+    const open = vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);
+    const { local, guestRooms } = installHive();
+    render(<Harness local={local} />);
+    fireEvent.click(await screen.findByRole("button", { name: /^# 周会/ }));
+    expect(open).toHaveBeenCalledWith("", "_blank");
+    expect(tab.opener).toBeNull();
+    await vi.waitFor(() =>
+      expect(tab.location.replace).toHaveBeenCalledWith(
+        "http://10.0.0.2:8787/#kx002?handoff=abcdefghijklmnopqrst",
+      ),
+    );
+    expect(guestRooms.open).toHaveBeenCalledWith("http://10.0.0.2:8787", "kx002");
+    open.mockRestore();
+  });
+
+  it("要不到交接码（本机 Hive 一时出错）：照样打开对方的房间，由对方页面自己认", async () => {
+    const tab = {
+      opener: {} as unknown,
+      closed: false,
+      document: { title: "", body: { textContent: "" } },
+      location: { replace: vi.fn() },
+      close: vi.fn(),
+    };
+    const open = vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);
+    const { local, guestRooms } = installHive();
+    guestRooms.open.mockRejectedValueOnce(new Error("boom"));
+    render(<Harness local={local} />);
+    fireEvent.click(await screen.findByRole("button", { name: /^# 设计评审/ }));
+    await vi.waitFor(() =>
+      expect(tab.location.replace).toHaveBeenCalledWith("http://10.0.0.2:8787/#kx001"),
+    );
+    open.mockRestore();
+  });
+
+  it("刚加入、忘掉以后马上重拉；不是房主（本机 Hive 不给用）时整块不出", async () => {
+    const { local, guestRooms } = installHive();
+    render(<Harness local={local} />);
+    await screen.findByRole("button", { name: /^# 设计评审/ });
+    await act(async () => notifyGuestRoomsChanged());
+    expect(guestRooms.list).toHaveBeenCalledTimes(2);
+    cleanup();
+    const guest = installHive(hiveServers, false);
+    render(<Harness local={guest.local} />);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(guest.guestRooms.list).not.toHaveBeenCalled();
+    expect(document.querySelector(".remote-room")).toBeNull();
+  });
+
+  it("本机 Hive 拉不到（旧版 Server）：当作没有，列表照常、算到齐了", async () => {
+    const { local } = installHive(new Error("404"));
+    const states: boolean[] = [];
+    render(<Harness local={local} onState={(state) => states.push(state.ready)} />);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(states.at(-1)).toBe(true);
+    expect(document.querySelector(".remote-room")).toBeNull();
   });
 });
 

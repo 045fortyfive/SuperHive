@@ -1238,6 +1238,18 @@ export const serverTexts = {
     zh: "只有访客本人可以为自己带入 Agent。",
     en: "Only the guest can bring in an agent for themselves.",
   },
+  "error.guest.handoffGuestOnly": {
+    zh: "只有访客本人能把自己的身份交给另一个页面。",
+    en: "Only the guest can hand their identity to another page.",
+  },
+  "error.guest.handoffInvalid": {
+    zh: "这个交接码用不了了：它 60 秒内有效，只能用一次。回到原来的页面再点一次这个房间。",
+    en: "This handoff code can't be used. It's valid for 60 seconds and works only once. Go back and click the room again.",
+  },
+  "error.guestRooms.notFound": {
+    zh: "侧栏里没有这台服务器了，可能已经被忘掉。",
+    en: "This server isn't in the sidebar anymore. It may have been forgotten.",
+  },
   "error.guest.agentNotRenewable": {
     zh: "访客带入的 Agent 跟随访客的期限，请为访客续期。",
     en: "Agents brought in by a guest expire with the guest. Renew the guest instead.",

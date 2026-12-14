@@ -3913,5 +3913,15 @@
   "撤销没做完：还有 {0} 封没改回已读": "Undo not finished: {0} {0|email is|emails are} still unread",
   "接着撤销": "Continue undo",
   "没撤完：{0} 封里改回了 {1} 封": "Undo not finished: {1} of {0} changed back",
-  "点「接着撤销」只改回剩下的，改回了的不会重复改。": "Click Continue undo to change back the rest. Emails already changed back aren't touched again."
+  "点「接着撤销」只改回剩下的，改回了的不会重复改。": "Click Continue undo to change back the rest. Emails already changed back aren't touched again.",
+  "在新标签页打开": "Open in New Tab",
+  "会从侧栏里拿掉它的房间，本机 Hive 不再记着你在那边的访客身份；要回去得重新用邀请链接加入。已经打开的标签页不受影响。": "Its rooms leave the sidebar and this Hive forgets your guest identity there. To go back, join again with an invite link. Tabs that are already open aren't affected.",
+  "本机 Hive 现在连不上 {0}。可以先在新标签页里打开看看，在对方页面上填名字加入；房间会记进侧栏。": "This Hive can't reach {0} right now. You can still open it in a new tab and enter your name on their page. The room will be added to your sidebar.",
+  "{0} 的 Hive 版本较旧，打开后在对方页面上填名字加入；房间会记进侧栏，之后点开由对方页面认出你。": "{0} runs an older Hive. Enter your name on their page after it opens. The room will be added to your sidebar, and their page will recognize you next time.",
+  "本机 Hive 现在连不上 {0}，显示的是上次问到的": "This Hive can't reach {0} right now. Showing the last update",
+  "你在那边的访客身份已到期或被移出，显示的是上次问到的": "Your guest access there expired or was removed. Showing the last update",
+  "对方是旧版本，只记下了房间；未读要打开房间才看得到": "Their Hive is an older version, so only the room is saved. Open the room to see unread messages",
+  "本机 Hive 正在向对方问这个房间的情况": "This Hive is checking the room",
+  "本机 Hive 每分钟问一次；@ 你、等你处理要打开房间才看得到": "Checked by this Hive every minute. Open the room to see mentions and items waiting for you",
+  "正在打开房间…": "Opening the room…"
 }

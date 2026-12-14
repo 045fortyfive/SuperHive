@@ -240,110 +240,15 @@ export type BringAgentRequest = BringAgentAsk & {
   serverName?: string;
 };
 
-/**
- * 面板里显示的「这个链接会把你带到哪里」：都是主进程从对方服务器上查的，不看链接里另写的说明文字。
- * 对方的服务器不可信：房间名、名字只当纯文本显示
- */
-export type JoinInspectView = {
-  origin: string;
-  host: string;
-  /** 链接里写的房间（# 后面的）；有邀请时以 identity 里邀请的房间为准 */
-  roomId?: string;
-  /** 对方 Hive 的名字：以前打开过、对方页面汇报过的 */
-  serverName?: string;
-  identity: JoinIdentity;
-  /** 上次在这台服务器上用的名字（对方页面自己存的） */
-  lastName?: string;
-};
-
-export type JoinIdentity =
-  /**
-   * 用链接里的邀请加入：填名字，点「加入」。state 是邀请现在的状态，不是 valid 的加入不了。
-   * previous：这台客户端在那边已经有一个访客身份（另一个房间的）。multiRoom 时对方能让一个身份进好几个房间：
-   * 名字不变就把这个房间加到原来的身份上，换了名字才换成新身份；没有 multiRoom（老版本对方）加入后总是换成新的
-   */
-  | {
-      kind: "invite";
-      state: "valid" | "expired" | "revoked" | "invalid";
-      roomId?: string;
-      /** 对方给的房间名（新版对方 Hive 查邀请时才给） */
-      roomName?: string;
-      /** null 是永久 */
-      expiresAt?: string | null;
-      previous?: { username: string; roomId: string; multiRoom?: boolean };
-    }
-  /** 之前加入过（这个房间、或链接里没有邀请）：直接用那个身份进去，还能带 Agent */
-  | { kind: "guest"; username: string; roomId: string; expiresAt: string | null }
-  /** 这台客户端在那边登录的是房主（房主设备），或者其实是本机 Hive：直接打开 */
-  | { kind: "owner" }
-  /**
-   * 链接是那台 Hive 的房主登录链接（`/?login=<票>`，「在其他设备登录」里生成的）：点了以后这台客户端在那边
-   * 换成房主设备。previous：现在在那边是这个名字的访客，换成房主后不再用这个访客身份；
-   * 这个名字在那边还算访客，房主要用另一个名字
-   */
-  | { kind: "ownerLogin"; previous?: { username: string } }
-  /** 没邀请也没身份：照旧打开，由对方页面要求登录 */
-  | { kind: "none" }
-  /**
-   * 查不下去：unreachable=连不上；legacy=对方不像能这么加入的 Hive（老版本、跳到了别的地址）。
-   * 面板照旧打开链接，由对方页面问名字
-   */
-  | { kind: "unknown"; reason: "unreachable" | "legacy" };
-
-/**
- * 面板里点了「加入」：username 是自己在对方房间里的名字（用邀请加入、用房主登录链接登录时必填），
- * agentName 是要带进去的 Agent 的名字
- */
-export type JoinRunRequest = {
-  url: string;
-  username?: string;
-  agentName?: string;
-  /**
-   * 「带入我的 Agent」：Agent 只进链接里的房间，这个身份进不去就回 NOT_IN_ROOM。粘贴链接加入的面板不带：
-   * 那边按身份能进的房间显示、人也进那个房间，Agent 跟着进
-   */
-  exactRoom?: boolean;
-};
-
-export type JoinErrorCode =
-  | "USERNAME_TAKEN"
-  | "INVALID_NAME"
-  | "INVITE_INVALID"
-  | "INVITE_EXPIRED"
-  | "INVITE_REVOKED"
-  /** 要带 Agent，可是你在那边是房主（只有访客能这样带 Agent） */
-  | "GUEST_ONLY"
-  | "UNREACHABLE"
-  /** 对方是老版本，不支持这一步 */
-  | "UNSUPPORTED"
-  /** 身份没能存进对方页面的存储 */
-  | "STORAGE"
-  /** 「带入我的 Agent」（exactRoom）要进的房间，你在那边的身份现在进不去（被移出了这个房间） */
-  | "NOT_IN_ROOM"
-  /** 房主登录链接用不了：用过了、过期了、不对，或者试错太多次暂时不让登 */
-  | "LOGIN_INVALID"
-  /** 房主登录时填的名字是你在那边当访客时的名字：用它进去还算访客 */
-  | "GUEST_NAME"
-  | "FAILED";
-
-export type JoinError = { code: JoinErrorCode; message?: string };
-
-export type JoinRunResult =
-  | {
-      status: "joined";
-      /** 打开这个地址就是已加入的状态（不带邀请） */
-      openUrl: string;
-      identity:
-        | { kind: "guest"; username: string; roomId: string; expiresAt: string | null }
-        | {
-            kind: "owner";
-          };
-      /** 带 Agent 用的接入凭证：交给本机 Hive 在后台接入（POST /api/local/remote-joins） */
-      agent?: { server: string; roomId: string; name: string; token: string };
-      /** 人加入了，Agent 的凭证没拿到 */
-      agentError?: JoinError;
-    }
-  | ({ status: "failed" } & JoinError);
+/** 一个面板加入别人的房间：数据形状和查、加入的逻辑在 remote-join-core.ts（本机 Hive 那边有同一份） */
+export type {
+  JoinError,
+  JoinErrorCode,
+  JoinIdentity,
+  JoinInspectView,
+  JoinRunRequest,
+  JoinRunResult,
+} from "./remote-join-core.js";
 
 /**
  * 网页「检查更新」的结果：available=有新版（详情照常从 updateChanged 推过去）；latest=已是最新；

@@ -90,6 +90,8 @@ import { registerAgentCliRoutes } from "./agent-cli-routes.js";
 import { registerNpmUpdateRoutes } from "./npm-update-routes.js";
 import type { NpmUpdates } from "./npm-updates.js";
 import { registerRemoteJoinRoutes, type RunJoinCli } from "./remote-join-routes.js";
+import { registerGuestRoomsRoutes } from "./guest-rooms-routes.js";
+import type { GuestRooms } from "./guest-rooms.js";
 import { registerTelemetryRoutes } from "./telemetry-routes.js";
 import type { Telemetry } from "./telemetry.js";
 
@@ -308,6 +310,12 @@ export type LocalRoomActions = {
   publicUrl?: { state(): PublicUrlState; set(url: string): PublicUrlState };
   /** 带到别人房间的 Agent 清单 */
   remoteJoins?: { dir: string; runJoinCli?: RunJoinCli };
+  /** 我以访客身份加入的别人的房间（网页版侧栏列出）；没有时接口 404 */
+  guestRooms?: {
+    service: GuestRooms;
+    /** 这个请求看来，哪些地址就是本机 Hive */
+    localOrigins: (request: FastifyRequest) => readonly string[];
+  };
   /** 接入的远端 Agent（Hive 连出去的长连接）；没有时接口 404 */
   agentTunnels?: AgentTunnelManager;
   /**
@@ -982,6 +990,15 @@ export function registerLocalAgentRoutes(
         ...(rooms.remoteJoins.runJoinCli ? { runJoinCli: rooms.remoteJoins.runJoinCli } : {}),
       });
     }
+  }
+
+  if (rooms.guestRooms) {
+    registerGuestRoomsRoutes(app, {
+      guestRooms: rooms.guestRooms.service,
+      // 不要求本机能管 Agent：云服务器上没开本机 Agent 也能列出、加入别人的房间
+      authorize: (request, reply) => Boolean(authorize(request, reply, "owner", true)),
+      localOrigins: rooms.guestRooms.localOrigins,
+    });
   }
 
   if (rooms.plugins) {

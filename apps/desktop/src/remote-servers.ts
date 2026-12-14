@@ -12,6 +12,7 @@
  */
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { normalizeRemoteUrl } from "./remote-join-core.js";
 import { parseRoomsReport, type RemoteRoomView } from "./remote-rooms.js";
 
 export const DEEP_LINK_SCHEME = "superhive";
@@ -47,29 +48,26 @@ export type DeepLink =
   { kind: "open"; url: string; origin: string } | ({ kind: "agent-join" } & AgentJoinRequest);
 
 /**
- * 外部服务器地址只认 http(s)，不带用户名密码；返回规范化后的 origin 和完整地址。
- * 「完整地址」只保留路径和 hash（邀请令牌在 hash 里，不会发给服务器日志）。
+ * 外部服务器地址只认 http(s)，不带用户名密码；返回规范化后的 origin 和完整地址
+ * （和本机 Hive 那边共用一份，见 remote-join-core.ts）
  */
-export function normalizeRemoteUrl(input: string): { origin: string; url: string } | undefined {
-  let parsed: URL;
-  try {
-    parsed = new URL(input.trim());
-  } catch {
-    return undefined;
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
-  if (parsed.username || parsed.password) return undefined;
-  if (!parsed.hostname) return undefined;
-  return {
-    origin: parsed.origin,
-    url: `${parsed.origin}${parsed.pathname}${parsed.search}${parsed.hash}`,
-  };
-}
+export { normalizeRemoteUrl };
 
 /** 只能用一次的票（房主登录 ?login=、设置房主密码 ?setup=）：不记进打开过的服务器列表 */
 const ONE_TIME_PARAMS = ["login", "setup"];
 
-/** 记进列表的地址：去掉只能用一次的票，其余照旧 */
+/** # 后面只能用一次的交接码（本机 Hive 要来的 `#房间?handoff=`）：也不记 */
+function withoutHandoff(hash: string): string {
+  const [room = "", query] = hash.replace(/^#/, "").split("?", 2);
+  if (query === undefined) return hash;
+  const params = new URLSearchParams(query);
+  if (!params.has("handoff")) return hash;
+  params.delete("handoff");
+  const rest = params.toString();
+  return `#${room}${rest ? `?${rest}` : ""}`;
+}
+
+/** 记进列表的地址：去掉只能用一次的票和交接码，其余照旧 */
 export function rememberedUrl(url: string): string {
   let parsed: URL;
   try {
@@ -77,9 +75,11 @@ export function rememberedUrl(url: string): string {
   } catch {
     return url;
   }
-  if (!ONE_TIME_PARAMS.some((name) => parsed.searchParams.has(name))) return url;
+  const hash = withoutHandoff(parsed.hash);
+  if (!ONE_TIME_PARAMS.some((name) => parsed.searchParams.has(name)) && hash === parsed.hash)
+    return url;
   for (const name of ONE_TIME_PARAMS) parsed.searchParams.delete(name);
-  return `${parsed.origin}${parsed.pathname}${parsed.search}${parsed.hash}`;
+  return `${parsed.origin}${parsed.pathname}${parsed.search}${hash}`;
 }
 
 const ROOM_ID = /^[A-Za-z0-9_-]{1,64}$/;

@@ -14,8 +14,10 @@ import {
   ownerPasswordSetup,
   ownerSetupValid,
   ownerTokenLogin,
+  parseHandoffHash,
   parseInviteHash,
   previewInvite,
+  redeemHandoff,
   redeemInvite,
   guestRoomsOf,
   type GuestSession,
@@ -149,6 +151,7 @@ export function AccessGate() {
       const controller = new AbortController();
       const timeout = window.setTimeout(() => controller.abort(), 8_000);
       const invite = parseInviteHash(window.location.hash);
+      const handoff = parseHandoffHash(window.location.hash);
       const login = new URLSearchParams(window.location.search).get("login") ?? undefined;
       const setup = new URLSearchParams(window.location.search).get("setup") ?? undefined;
       const guestToken = localStorage.getItem(GUEST_TOKEN_KEY) ?? undefined;
@@ -206,6 +209,34 @@ export function AccessGate() {
           });
           return;
         }
+        // 交接码（别人的本机 Hive 替网页版加入后打开的）：码只能用一次，先从地址栏去掉。
+        // 这台浏览器在这边已经是房主就不用它；换不成（过期、用过了）就照常往下走，这台浏览器自己有身份就用自己的
+        let handoffProblem: string | undefined;
+        if (handoff.code) {
+          const room = handoff.roomId ?? "";
+          window.history.replaceState(window.history.state, "", room ? `#${room}` : "#");
+          if (access.role !== "owner") {
+            const handed = await redeemHandoff(base, handoff.code).then(
+              (session) => ({ session }),
+              (reason: unknown) => ({ reason }),
+            );
+            if (reevaluate.current) return;
+            if ("session" in handed) {
+              const session = handed.session;
+              localStorage.setItem(GUEST_TOKEN_KEY, session.token);
+              localStorage.setItem("superhive.username", session.username);
+              const rooms = guestRoomsOf(session);
+              const target = rooms.some((item) => item.roomId === handoff.roomId)
+                ? handoff.roomId!
+                : session.roomId;
+              if (target !== handoff.roomId) stripInviteFromHash(target);
+              setState({ kind: "guest", guest: { ...session, roomId: target } });
+              return;
+            }
+            handoffProblem =
+              handed.reason instanceof Error ? handed.reason.message : String(handed.reason);
+          }
+        }
         if (access.role === "owner") {
           if (invite.token && invite.roomId) stripInviteFromHash(invite.roomId);
           setState({ kind: "owner", ...(ownerToken ? { ownerToken } : {}) });
@@ -260,6 +291,7 @@ export function AccessGate() {
         setState({
           kind: "none",
           reason: access.role === "none" ? access.reason : "no_invite",
+          ...(handoffProblem ? { detail: handoffProblem } : {}),
           ...(access.role === "none" && access.ownerPassword ? { ownerPassword: true } : {}),
         });
       } catch (reason) {
@@ -292,7 +324,11 @@ export function AccessGate() {
   // 已经开着页面时在地址栏换成另一个邀请链接（只改了 # 后面，页面不重新载入）：照样去兑换
   useEffect(() => {
     const onHashChange = () => {
-      if (parseInviteHash(window.location.hash).token) void evaluate(true);
+      if (
+        parseInviteHash(window.location.hash).token ||
+        parseHandoffHash(window.location.hash).code
+      )
+        void evaluate(true);
     };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { RemoteJoin } from "@superhive/protocol";
+import type { GuestServer, RemoteJoin } from "@superhive/protocol";
 import type { DesktopRemoteRoom, DesktopRemoteServer } from "./desktop-bridge";
 import {
   buildRemoteGroups,
@@ -257,6 +257,88 @@ describe("buildRemoteGroups", () => {
     expect(buildRemoteGroups([], undefined)).toEqual([]);
     expect(remoteGuestRooms([])).toEqual([]);
     expect(remoteAgentGroups([])).toEqual([]);
+  });
+
+  it("本机 Hive 记着的房间（网页版也能列）：桌面端分区里有的按桌面端的，没有的补成 via hive 一行，只有本机 Hive 记着的服务器单独一组", () => {
+    const hiveServer = (origin: string, extra: Partial<GuestServer> = {}): GuestServer => ({
+      origin,
+      host: new URL(origin).host,
+      rooms: [],
+      status: "ok",
+      addedAt: "2026-12-01T00:00:00Z",
+      ...extra,
+    });
+    const refreshedAt = new Date(now - 30_000).toISOString();
+    const groups = buildRemoteGroups(
+      [
+        server("http://a:8787", {
+          name: "小明的 Hive",
+          open: true,
+          reportedAt: new Date(now - 5_000).toISOString(),
+          rooms: [room("kx001", { unread: true, mention: true })],
+        }),
+      ],
+      [join("1", "http://d:8787", "ops", "bee-1"), join("2", "http://e:8787", "x", "bee-2")],
+      [
+        // 桌面端已经有的 kx001 不重复；kx009 只有本机 Hive 记着
+        hiveServer("http://a:8787", {
+          name: "别的名字",
+          refreshedAt,
+          rooms: [
+            { id: "kx001", name: "房间 kx001", unread: false },
+            { id: "kx009", name: "周会", unread: true, lastActivityAt: refreshedAt },
+          ],
+        }),
+        hiveServer("http://d:8787", {
+          name: "SuperHive",
+          refreshedAt,
+          status: "unreachable",
+          rooms: [{ id: "ops", name: "运维", unread: false }],
+        }),
+      ],
+    );
+    expect(groups.map((group) => [group.origin, group.name, group.known, group.stale])).toEqual([
+      ["http://a:8787", "小明的 Hive", true, undefined],
+      // 只有本机 Hive 记着的服务器：没起名字写地址，数都是本机 Hive 问到的（closed）
+      ["http://d:8787", "d:8787", true, "closed"],
+      // 只有 Agent 在的服务器照旧排在最后
+      ["http://e:8787", "e:8787", false, undefined],
+    ]);
+    const a = groups[0]!;
+    expect(
+      a.guest.map((entry) => [entry.room.id, entry.via, entry.stale, entry.serverName]),
+    ).toEqual([
+      ["kx001", undefined, undefined, "小明的 Hive"],
+      ["kx009", "hive", "closed", "小明的 Hive"],
+    ]);
+    // 桌面端那行的 @ 你照旧；本机 Hive 那行只有未读，@ 你、等你处理、进行中没有
+    expect(a.guest[0]?.room.mention).toBe(true);
+    expect(a.guest[1]).toMatchObject({
+      open: false,
+      window: false,
+      reportedAt: refreshedAt,
+      hiveStatus: "ok",
+      room: {
+        id: "kx009",
+        name: "周会",
+        unread: true,
+        mention: false,
+        attention: 0,
+        running: 0,
+        lastActivityAt: refreshedAt,
+      },
+    });
+    // 你的 Agent 也在本机 Hive 记着的房间里：并到那一行上，组里不再单列
+    const d = groups[1]!;
+    expect(d.guest).toHaveLength(1);
+    expect(d.guest[0]).toMatchObject({ via: "hive", hiveStatus: "unreachable" });
+    expect(d.guest[0]?.agents?.map((agent) => agent.name)).toEqual(["bee-1"]);
+    expect(d.agents).toEqual([]);
+    expect(remoteGuestRooms(groups).map((entry) => entry.id)).toEqual([
+      "remote:http://a:8787#kx001",
+      "remote:http://a:8787#kx009",
+      "remote:http://d:8787#ops",
+    ]);
   });
 
   it("接入命令里的地址只认 http(s)，点房间的地址是对方的网页加 # 房间", () => {

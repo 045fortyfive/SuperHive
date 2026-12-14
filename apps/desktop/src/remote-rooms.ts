@@ -16,6 +16,7 @@
  * （点了 Dock、点了系统通知把应用叫到前面），要么是这个房间有一条还没用过的通知报备，用掉就作废。
  * 对方页面伪造报备、循环请求，最多让自己窗口的房间来回切、半分钟里抢到一次焦点。房间名只当纯文本显示。
  */
+import { cleanRoomName } from "./remote-join-core.js";
 import type { RemoteServer } from "./remote-servers.js";
 import {
   parseToast,
@@ -41,7 +42,6 @@ export const ROOMS_ACTIVATE_WINDOW_MS = 3_000;
 const ROOM_ID = /^[A-Za-z0-9_-]{1,64}$/;
 /** 房间里的名字：和对方服务器的规则一致（字母、数字、_ . -，最多 32 个字） */
 const USERNAME = /^[\p{L}\p{N}_.-]{1,32}$/u;
-const NAME_MAX = 64;
 const COUNT_MAX = 999;
 
 /** 侧栏里一个别人的房间：只有显示要用的几项，名字是纯文本 */
@@ -102,14 +102,8 @@ export type BringAgentAsk = {
   expiresAt?: string | null;
 };
 
-/** 房间名：去掉控制字符和零宽字符，多余空白压成一个空格，太长的截掉（按字数截，不切开 emoji） */
-export function cleanRoomName(value: string): string {
-  const cleaned = value
-    .replace(/[\p{Cc}\p{Cf}]/gu, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  return Array.from(cleaned).slice(0, NAME_MAX).join("");
-}
+/** 房间名：去掉控制字符和零宽字符，压掉多余空白，太长的截掉（和本机 Hive 那边共用一份，见 remote-join-core.ts） */
+export { cleanRoomName };
 
 function count(value: unknown): number | undefined {
   if (value === undefined) return 0;

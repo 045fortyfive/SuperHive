@@ -205,7 +205,7 @@ import {
 import { RemoteRoomFrame, remoteFrameLabel } from "./remote-room-frame";
 import { embedMode, useEmbedHost } from "./embed-mode";
 import { animateLayout } from "./ui-utils";
-import { remoteRoomUrl, type RemoteAgentRoom, type RemoteGuestRoom } from "./remote-servers-model";
+import type { RemoteAgentRoom, RemoteGuestRoom } from "./remote-servers-model";
 import { ChatHeader, ChatNotices } from "./chat-header";
 import { MessageList } from "./message-list";
 import { ShareBar, useShareSelection } from "./share-bar";
@@ -2879,10 +2879,15 @@ export function App({
       ...(anchor ? anchoredMenuPoint(anchor) : contextMenuPoint(event)),
       title: `# ${entry.room.name}`,
       items: [
-        {
-          label: t("在新窗口打开"),
-          onSelect: () => remote.openWindow(remoteRoomUrl(entry.origin, entry.room.id)),
-        },
+        // 浏览器里点这一行就是在新标签页打开，没有单独的窗口可开
+        ...(remote.remote
+          ? [{ label: t("在新窗口打开"), onSelect: () => remote.openEntryWindow(entry) }]
+          : [
+              {
+                label: t("在新标签页打开"),
+                onSelect: () => remote.openRoom(entry),
+              },
+            ]),
         // 客户端替这台服务器的页面弹的系统通知（@ 我、等我回答、我的任务做完）：老版本桌面端没有这个开关
         ...(entry.notify !== undefined && remote.remote?.setNotify
           ? [
@@ -2960,15 +2965,24 @@ export function App({
   async function forgetRemoteServer(entry: RemoteGuestRoom, trigger: HTMLElement | undefined) {
     const confirmed = await confirmAction({
       title: t("忘掉 {0}？", { 0: entry.serverName }),
-      message: t(
-        "会关掉它的页面，清掉你在那边的访客身份；要回去得重新用邀请链接加入。只有你的 Agent 还在的房间留在下面。",
-      ),
+      message: remote.remote
+        ? t(
+            "会关掉它的页面，清掉你在那边的访客身份；要回去得重新用邀请链接加入。只有你的 Agent 还在的房间留在下面。",
+          )
+        : t(
+            "会从侧栏里拿掉它的房间，本机 Hive 不再记着你在那边的访客身份；要回去得重新用邀请链接加入。已经打开的标签页不受影响。",
+          ),
       confirmLabel: t("忘掉"),
       danger: true,
     });
     // 关上后焦点回到这一行（真忘掉了这一行已经不在，focus 什么都不做）
     returnFocus(trigger);
-    if (confirmed) await remote.remote?.remove(entry.origin);
+    if (confirmed)
+      await remote
+        .forget(entry.origin)
+        .catch((reason: unknown) =>
+          setError(String(reason instanceof Error ? reason.message : reason)),
+        );
   }
 
   /**

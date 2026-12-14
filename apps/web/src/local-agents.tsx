@@ -3,6 +3,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -88,6 +89,7 @@ import type {
   AgentAvatar,
 } from "@superhive/protocol";
 import { localized, t } from "./i18n";
+import { createGuestRoomsApi, type GuestRoomsApi } from "./guest-rooms-api";
 import { McpChecklist } from "./agent-settings-dialog";
 import { agentBatchNames } from "./agent-name";
 import { Stepper } from "./stepper";
@@ -324,6 +326,11 @@ export type LocalAgentsState = {
   telemetryPreview(): Promise<unknown>;
   /** 带到别人房间的 Agent（设置 → 这台电脑 → 带到别处的 Agent）；旧版 Server 没有这个接口时抛 404 */
   remoteJoins(): Promise<RemoteJoin[]>;
+  /**
+   * 我以访客身份加入的别人的房间（本机 Hive 记着，网页版侧栏列出、点开不用再填名字）；确认过是房主才有，
+   * 旧版 Server 没有这些接口时各方法抛 404
+   */
+  guestRooms?: GuestRoomsApi | undefined;
   createRemoteJoin(body: CreateRemoteJoinRequest): Promise<RemoteJoin>;
   remoteJoinAction(id: string, action: "stop" | "start"): Promise<RemoteJoin>;
   /** 从清单里删掉；leave 时先请对方 Server 把它移出房间 */
@@ -1753,6 +1760,7 @@ export function useLocalAgents(
   );
   const canManage = Boolean(session?.enabled);
   const ownerAccess = Boolean(session?.enabled || (session && !session.enabled && session.owner));
+  const guestRooms = useMemo(() => createGuestRoomsApi(request), [request]);
 
   return {
     worktrees,
@@ -1791,6 +1799,7 @@ export function useLocalAgents(
     telemetryNoticeShown,
     telemetryPreview,
     remoteJoins,
+    guestRooms: ownerAccess ? guestRooms : undefined,
     plugins: pluginsWithProviders,
     grantPlugin,
     revokePlugin,

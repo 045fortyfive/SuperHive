@@ -289,6 +289,123 @@ describe("AccessGate", () => {
     expect(screen.getByText(/换个名字加入会换成一个新身份/)).toBeTruthy();
   });
 
+  describe("交接码（别人的本机 Hive 替网页版加入后打开的）", () => {
+    const json = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { "Content-Type": "application/json" },
+      });
+    const room = (roomId: string) => ({
+      roomId,
+      sessionId: "00000000-0000-4000-8000-000000000002",
+      expiresAt: null,
+      allowAgents: false,
+      showTrace: true,
+    });
+
+    it("换回访客身份、记住名字，交接码从地址栏去掉，不问名字直接进房间", async () => {
+      localStorage.clear();
+      window.history.replaceState(null, "", "/#kx001?handoff=abcdefghijklmnopqrst");
+      const redeemed: unknown[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string, init?: RequestInit) => {
+          if (String(url).endsWith("/api/access"))
+            return json({ role: "none", reason: "no_invite" });
+          if (String(url).endsWith("/api/guest-handoff/redeem")) {
+            redeemed.push(JSON.parse(String(init?.body)));
+            return json({
+              role: "guest",
+              kind: "human",
+              ...room("general"),
+              username: "alice",
+              token: "hvs_alice",
+              rooms: [room("general"), room("kx001")],
+            });
+          }
+          return json({}, 503);
+        }),
+      );
+      render(<AccessGate />);
+      await vi.waitFor(() =>
+        expect(localStorage.getItem("superhive.guest-token")).toBe("hvs_alice"),
+      );
+      expect(redeemed).toEqual([{ code: "abcdefghijklmnopqrst" }]);
+      expect(localStorage.getItem("superhive.username")).toBe("alice");
+      expect(window.location.hash).toBe("#kx001");
+      expect(screen.queryByLabelText("你的用户名")).toBeNull();
+    });
+
+    it("交接码过期、用过了：照实说明怎么办，不静默停在空白页", async () => {
+      localStorage.clear();
+      window.history.replaceState(null, "", "/#kx001?handoff=abcdefghijklmnopqrst");
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+          if (String(url).endsWith("/api/access"))
+            return json({ role: "none", reason: "no_invite" });
+          if (String(url).endsWith("/api/guest-handoff/redeem"))
+            return json(
+              {
+                error:
+                  "这个交接码用不了了：它 60 秒内有效，只能用一次。回到原来的页面再点一次这个房间。",
+                code: "HANDOFF_INVALID",
+              },
+              410,
+            );
+          return json({}, 503);
+        }),
+      );
+      render(<AccessGate />);
+      await screen.findByText(
+        "这个交接码用不了了：它 60 秒内有效，只能用一次。回到原来的页面再点一次这个房间。",
+      );
+      expect(window.location.hash).toBe("#kx001");
+      expect(localStorage.getItem("superhive.guest-token")).toBeNull();
+    });
+
+    it("换不成但这台浏览器自己有访客身份：照常用自己的进去", async () => {
+      localStorage.clear();
+      localStorage.setItem("superhive.guest-token", "hvs_mine");
+      window.history.replaceState(null, "", "/#kx001?handoff=abcdefghijklmnopqrst");
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+          if (String(url).endsWith("/api/access"))
+            return json({
+              role: "guest",
+              kind: "human",
+              ...room("kx001"),
+              username: "bob",
+              rooms: [room("kx001")],
+            });
+          if (String(url).endsWith("/api/guest-handoff/redeem"))
+            return json({ error: "过期了", code: "HANDOFF_INVALID" }, 410);
+          return json({}, 503);
+        }),
+      );
+      render(<AccessGate />);
+      await vi.waitFor(() => expect(window.location.hash).toBe("#kx001"));
+      expect(localStorage.getItem("superhive.guest-token")).toBe("hvs_mine");
+      expect(screen.queryByText("过期了")).toBeNull();
+    });
+
+    it("这台浏览器在这边已经是房主：不用交接码，码照样从地址栏去掉", async () => {
+      localStorage.clear();
+      window.history.replaceState(null, "", "/#kx001?handoff=abcdefghijklmnopqrst");
+      const fetchMock = vi.fn(async (url: string) =>
+        String(url).endsWith("/api/access") ? json({ role: "owner" }) : json({}, 503),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      render(<AccessGate />);
+      await vi.waitFor(() => expect(window.location.hash).toBe("#kx001"));
+      expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/api/guest-handoff"))).toBe(
+        false,
+      );
+      expect(localStorage.getItem("superhive.guest-token")).toBeNull();
+    });
+  });
+
   it("names the device by system and app", () => {
     expect(
       deviceName(

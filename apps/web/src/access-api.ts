@@ -28,6 +28,25 @@ export function parseInviteHash(hash: string): { roomId?: string; token?: string
   return { ...(room ? { roomId: room } : {}), ...(token ? { token } : {}) };
 }
 
+/**
+ * 交接码链接形如 `#build?handoff=xxx`：别人的本机 Hive 替网页版加入后，在新标签页打开它，
+ * 这一页用码换回身份（见 redeemHandoff），不用再填名字
+ */
+export function parseHandoffHash(hash: string): { roomId?: string; code?: string } {
+  const value = hash.replace(/^#/, "");
+  const [room, query = ""] = value.split("?", 2);
+  const code = new URLSearchParams(query).get("handoff") ?? undefined;
+  return { ...(room ? { roomId: room } : {}), ...(code ? { code } : {}) };
+}
+
+/** 用交接码换回访客身份：60 秒内、只能用一次；回的和兑换邀请一样 */
+export function redeemHandoff(base: string, code: string): Promise<GuestSession> {
+  return call(`${base}/api/guest-handoff/redeem`, {
+    method: "POST",
+    body: JSON.stringify({ code }),
+  });
+}
+
 /** 邀请时长选项（分钟）；null 为永久 */
 export const DURATION_PRESETS: Array<{ label: string; minutes: number | null }> = localized(() => [
   { label: t("1 小时"), minutes: 60 },

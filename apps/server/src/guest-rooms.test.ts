@@ -1,0 +1,574 @@
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildApp } from "./app.js";
+import { GuestRooms, GuestRoomsStore, guestFetch } from "./guest-rooms.js";
+import type { RemoteFetch } from "./remote-join-core.js";
+import { Peer } from "./test-peer.js";
+
+/**
+ * 网页版侧栏也列出「我以访客身份加入的别人的房间」：本机 Hive 替网页代查、代换邀请，访客身份存在 guest-rooms.json，
+ * 点开时向对方要交接码，对方页面用码换回身份。两台 Hive 都是真的：A 是本机，B 是别人的。
+ */
+describe("我以访客身份加入的别人的房间", () => {
+  let dir: string;
+  const closers: Array<() => Promise<void>> = [];
+  const peers: Peer[] = [];
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(tmpdir(), "hive-guest-rooms-"));
+  });
+  afterEach(async () => {
+    for (const peer of peers.splice(0)) peer.socket.close();
+    for (const close of closers.splice(0).reverse()) await close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const B_OWNER = { Authorization: "Bearer b-token", "Content-Type": "application/json" };
+
+  /** 别人的 Hive：真的在一个端口上听着 */
+  async function startRemote(now?: () => number) {
+    const app = await buildApp({
+      databasePath: ":memory:",
+      token: "b-token",
+      staticDir: "/definitely-not-present",
+      ...(now ? { now } : {}),
+    });
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    closers.push(() => app.close());
+    const port = (app.server.address() as AddressInfo).port;
+    const origin = `http://127.0.0.1:${port}`;
+    const api = async (method: string, url: string, body?: unknown, headers: object = B_OWNER) => {
+      const plain = { ...(headers as Record<string, string>) };
+      if (body === undefined) delete plain["Content-Type"];
+      const response = await fetch(`${origin}${url}`, {
+        method,
+        headers: plain,
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      return { status: response.status, body: (await response.json()) as Record<string, any> };
+    };
+    const inviteLink = async (roomId = "general", extra: Record<string, unknown> = {}) => {
+      if (roomId !== "general")
+        await api("POST", "/api/rooms", { id: roomId, name: `${roomId} 房间` });
+      const created = await api("POST", `/api/rooms/${roomId}/invites`, {
+        expiresInMinutes: 60,
+        ...extra,
+      });
+      return `${origin}/#${roomId}?invite=${created.body.token as string}`;
+    };
+    return { app, origin, port, api, inviteLink };
+  }
+
+  /**
+   * 两台 Hive 都在这台电脑上：B 会把从本机回环地址来、不带凭证的请求当成房主。真的 A、B 在两台电脑上，
+   * 这里让 A 发出去的请求带一个转发头，B 就按「别的电脑来的」对待
+   */
+  const fromAnotherComputer: RemoteFetch = (url, init = {}) =>
+    guestFetch(url, { ...init, headers: { ...init.headers, "x-forwarded-for": "10.0.0.5" } });
+
+  /** 本机 Hive：guest-rooms.json 放在临时目录里 */
+  async function startLocal(options: { now?: () => number; fetch?: RemoteFetch } = {}) {
+    const app = await buildApp({
+      databasePath: ":memory:",
+      token: "a-token",
+      staticDir: "/definitely-not-present",
+      guestRoomsFile: path.join(dir, "guest-rooms.json"),
+      guestRoomsFetch: options.fetch ?? fromAnotherComputer,
+      ...(options.now ? { now: options.now } : {}),
+      localAgents: {
+        cli: { command: "/usr/bin/node", args: ["/opt/superhive/dist/cli.js"] },
+        serverUrl: "http://127.0.0.1:8787",
+        spawn: vi.fn(),
+        probe: async () => ({ installed: false, version: null }),
+      },
+    });
+    closers.push(() => app.close());
+    const session = (await app.inject({ method: "GET", url: "/api/local/session" })).json() as {
+      ownerToken?: string;
+    };
+    const owner = { "x-hive-owner": session.ownerToken ?? "" };
+    const local = async (method: "GET" | "POST", url: string, body?: unknown) => {
+      const response = await app.inject({
+        method,
+        url,
+        headers: owner,
+        ...(body === undefined ? {} : { payload: body as Record<string, unknown> }),
+      });
+      return { status: response.statusCode, body: response.json() as Record<string, any> };
+    };
+    return { app, local };
+  }
+
+  it("网页版粘贴邀请链接：本机 Hive 查邀请、代加入，侧栏列出房间，点开换回身份不用再填名字；重启后还在", async () => {
+    const remote = await startRemote();
+    const { local } = await startLocal();
+    const link = await remote.inviteLink();
+
+    const inspected = await local("POST", "/api/local/guest-rooms/inspect", { url: link });
+    expect(inspected.body.view).toMatchObject({
+      origin: remote.origin,
+      identity: { kind: "invite", state: "valid", roomId: "general" },
+    });
+
+    const joined = await local("POST", "/api/local/guest-rooms/join", {
+      url: link,
+      username: "rd",
+    });
+    const result = joined.body.result as {
+      status: string;
+      openUrl: string;
+      identity: { kind: string; username: string; roomId: string };
+    };
+    expect(result.status).toBe("joined");
+    expect(result.identity).toMatchObject({ kind: "guest", username: "rd", roomId: "general" });
+    const code = /#general\?handoff=([A-Za-z0-9_-]+)$/.exec(result.openUrl)?.[1];
+    expect(code).toBeTruthy();
+
+    // 列表：房间名、未读都从对方拿到了，回给页面的没有令牌
+    const listed = await local("GET", "/api/local/guest-rooms");
+    expect(listed.body.servers).toEqual([
+      expect.objectContaining({
+        origin: remote.origin,
+        host: `127.0.0.1:${remote.port}`,
+        username: "rd",
+        status: "ok",
+        rooms: [expect.objectContaining({ id: "general" })],
+      }),
+    ]);
+    const file = path.join(dir, "guest-rooms.json");
+    const saved = JSON.parse(readFileSync(file, "utf8")) as { servers: Array<{ token: string }> };
+    const token = saved.servers[0]!.token;
+    expect(token).toMatch(/^hvs_/);
+    expect(JSON.stringify(listed.body)).not.toContain(token);
+    expect(JSON.stringify(joined.body)).not.toContain(token);
+    // 凭证文件只有自己能读
+    if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
+
+    // 对方页面用交接码换回的就是这份身份；码只能用一次
+    const handed = await remote.api(
+      "POST",
+      "/api/guest-handoff/redeem",
+      { code },
+      { "Content-Type": "application/json" },
+    );
+    expect(handed.status).toBe(200);
+    expect(handed.body).toMatchObject({ token, role: "guest", username: "rd", roomId: "general" });
+    const again = await remote.api(
+      "POST",
+      "/api/guest-handoff/redeem",
+      { code },
+      { "Content-Type": "application/json" },
+    );
+    expect(again).toMatchObject({ status: 410, body: { code: "HANDOFF_INVALID" } });
+
+    // 侧栏里点开：再要一个新的
+    const opened = await local("POST", "/api/local/guest-rooms/open", {
+      origin: remote.origin,
+      roomId: "general",
+    });
+    expect(opened.body).toMatchObject({ handoff: true });
+    expect(opened.body.url).toMatch(new RegExp(`^${remote.origin}/#general\\?handoff=`));
+
+    // 重启本机 Hive：房间还在
+    const restarted = await startLocal();
+    const after = await restarted.local("GET", "/api/local/guest-rooms");
+    expect(after.body.servers).toEqual([
+      expect.objectContaining({ origin: remote.origin, username: "rd" }),
+    ]);
+  });
+
+  it("同名再加入别的房间：加到原来的身份上，令牌不变，侧栏多一个房间", async () => {
+    const remote = await startRemote();
+    const { local } = await startLocal();
+    await local("POST", "/api/local/guest-rooms/join", {
+      url: await remote.inviteLink(),
+      username: "rd",
+    });
+    const before = JSON.parse(readFileSync(path.join(dir, "guest-rooms.json"), "utf8")) as {
+      servers: Array<{ token: string }>;
+    };
+    const second = await remote.inviteLink("build");
+    const view = (await local("POST", "/api/local/guest-rooms/inspect", { url: second })).body
+      .view as { identity: { kind: string; previous?: { username: string; multiRoom?: boolean } } };
+    expect(view.identity).toMatchObject({
+      kind: "invite",
+      previous: { username: "rd", multiRoom: true },
+    });
+    const joined = await local("POST", "/api/local/guest-rooms/join", {
+      url: second,
+      username: "rd",
+    });
+    expect(joined.body.result).toMatchObject({
+      status: "joined",
+      identity: { roomId: "build" },
+    });
+    const after = JSON.parse(readFileSync(path.join(dir, "guest-rooms.json"), "utf8")) as {
+      servers: Array<{ token: string; rooms: Array<{ id: string; name: string }> }>;
+    };
+    expect(after.servers[0]!.token).toBe(before.servers[0]!.token);
+    expect(after.servers[0]!.rooms.map((room) => room.id).sort()).toEqual(["build", "general"]);
+    expect(after.servers[0]!.rooms.find((room) => room.id === "build")?.name).toBe("build 房间");
+  });
+
+  it("对方有新消息：1 分钟内不再问，过了 1 分钟再拉列表时标未读", async () => {
+    let now = Date.now();
+    const clock = () => now;
+    const remote = await startRemote();
+    const { local } = await startLocal({ now: clock });
+    const joined = (
+      await local("POST", "/api/local/guest-rooms/join", {
+        url: await remote.inviteLink(),
+        username: "rd",
+      })
+    ).body.result as { status: string };
+    expect(joined.status).toBe("joined");
+    const owner = await Peer.connect(`ws://127.0.0.1:${remote.port}/ws`);
+    peers.push(owner);
+    owner.send({
+      type: "participant.join",
+      username: "boss",
+      participantType: "human",
+      roomId: "general",
+      token: "b-token",
+    });
+    await owner.next((event) => event.type === "room.snapshot");
+    owner.send({ type: "message.send", clientMessageId: "hello", content: "有人在吗" });
+    await owner.next((event) => event.type === "message.created");
+
+    // 1 分钟内不再问对方
+    const soon = await local("GET", "/api/local/guest-rooms");
+    expect(soon.body.servers[0].rooms[0].unread).toBe(false);
+    now += 61_000;
+    await local("GET", "/api/local/guest-rooms");
+    await vi.waitFor(async () => {
+      const listed = await local("GET", "/api/local/guest-rooms");
+      expect(listed.body.servers[0].rooms[0]).toMatchObject({ id: "general", unread: true });
+    });
+  });
+
+  it("对方的交接码：房主、带进来的 Agent 换不了；60 秒后过期；乱写的码不认", async () => {
+    let now = Date.now();
+    const remote = await startRemote(() => now);
+    const link = await remote.inviteLink("general", { allowAgents: true });
+    const token = /invite=([^&]+)/.exec(link)![1]!;
+    const redeemed = await remote.api(
+      "POST",
+      "/api/invites/redeem",
+      { token, username: "rd" },
+      { "Content-Type": "application/json" },
+    );
+    const guest = {
+      Authorization: `Bearer ${redeemed.body.token as string}`,
+      "Content-Type": "application/json",
+    };
+    expect((await remote.api("POST", "/api/guest-handoff", {})).status).toBe(403);
+    const agent = await remote.api("POST", "/api/guest-agents", { username: "rd-bot" }, guest);
+    expect(agent.status).toBe(201);
+    const asAgent = {
+      Authorization: `Bearer ${agent.body.token as string}`,
+      "Content-Type": "application/json",
+    };
+    expect(await remote.api("POST", "/api/guest-handoff", {}, asAgent)).toMatchObject({
+      status: 403,
+      body: { code: "GUEST_ONLY" },
+    });
+    expect((await remote.api("POST", "/api/guest-handoff", {})).status).toBe(403);
+
+    const issued = await remote.api("POST", "/api/guest-handoff", {}, guest);
+    expect(issued.status).toBe(200);
+    now += 61_000;
+    expect(
+      await remote.api(
+        "POST",
+        "/api/guest-handoff/redeem",
+        { code: issued.body.code },
+        { "Content-Type": "application/json" },
+      ),
+    ).toMatchObject({ status: 410, body: { code: "HANDOFF_INVALID" } });
+    expect(
+      (
+        await remote.api(
+          "POST",
+          "/api/guest-handoff/redeem",
+          { code: "not a code" },
+          { "Content-Type": "application/json" },
+        )
+      ).status,
+    ).toBe(410);
+    // 查邀请时告诉别人的 Hive：认得交接码
+    const preview = await remote.api(
+      "GET",
+      `/api/invites/preview?token=${encodeURIComponent(token)}`,
+    );
+    expect(preview.body.handoff).toBe(true);
+  });
+
+  it("访客身份被对方移出：码换不了，本机 Hive 刷新后标「身份已失效」，点开照原来的地址打开", async () => {
+    let now = Date.now();
+    const remote = await startRemote();
+    const { local } = await startLocal({ now: () => now });
+    await local("POST", "/api/local/guest-rooms/join", {
+      url: await remote.inviteLink(),
+      username: "rd",
+    });
+    const saved = JSON.parse(readFileSync(path.join(dir, "guest-rooms.json"), "utf8")) as {
+      servers: Array<{ token: string }>;
+    };
+    const me = await remote.api("GET", "/api/access", undefined, {
+      Authorization: `Bearer ${saved.servers[0]!.token}`,
+    });
+    const sessionId = (me.body.rooms as Array<{ sessionId: string }>)[0]!.sessionId;
+    expect((await remote.api("DELETE", `/api/guests/${sessionId}`)).status).toBe(200);
+    const opened = await local("POST", "/api/local/guest-rooms/open", {
+      origin: remote.origin,
+      roomId: "general",
+    });
+    expect(opened.body).toEqual({ url: `${remote.origin}/#general`, handoff: false });
+    now += 61_000;
+    await local("GET", "/api/local/guest-rooms");
+    await vi.waitFor(async () => {
+      const listed = await local("GET", "/api/local/guest-rooms");
+      expect(listed.body.servers[0]).toMatchObject({ status: "ended" });
+    });
+  });
+
+  it("只给房主：没带本机凭证的一律 401，乱写的地址 400", async () => {
+    const { app, local } = await startLocal();
+    for (const [method, url] of [
+      ["GET", "/api/local/guest-rooms"],
+      ["POST", "/api/local/guest-rooms/inspect"],
+      ["POST", "/api/local/guest-rooms/join"],
+      ["POST", "/api/local/guest-rooms/open"],
+      ["POST", "/api/local/guest-rooms/forget"],
+      ["POST", "/api/local/guest-rooms/sync"],
+    ] as const) {
+      const response = await app.inject({ method, url, payload: {} });
+      expect(response.statusCode, url).toBe(401);
+    }
+    expect(
+      (await local("POST", "/api/local/guest-rooms/open", { origin: "file:///etc", roomId: "x" }))
+        .status,
+    ).toBe(400);
+    expect(
+      (
+        await local("POST", "/api/local/guest-rooms/open", {
+          origin: "http://10.0.0.9:8787",
+          roomId: "general",
+        })
+      ).status,
+    ).toBe(404);
+  });
+});
+
+/* ---------- 不起服务器：假的对方 ---------- */
+
+type Route = (init: Parameters<RemoteFetch>[1]) => { status: number; body?: unknown } | "down";
+
+/** 假的对方服务器：按「方法 路径」回包；没列的回 404，"down" 是连不上 */
+function fakeRemote(routes: Record<string, Route>): RemoteFetch & { calls: string[] } {
+  const calls: string[] = [];
+  const fetcher = (async (url: string, init?: Parameters<RemoteFetch>[1]) => {
+    const parsed = new URL(url);
+    const key = `${init?.method ?? "GET"} ${parsed.pathname}`;
+    calls.push(key);
+    const route = routes[key];
+    const answer = route ? route(init) : { status: 404, body: { code: "NOT_FOUND" } };
+    if (answer === "down") throw new Error("connect ECONNREFUSED");
+    return { status: answer.status, json: async () => answer.body };
+  }) as RemoteFetch & { calls: string[] };
+  fetcher.calls = calls;
+  return fetcher;
+}
+
+describe("GuestRooms（假的对方）", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(tmpdir(), "hive-guest-rooms-unit-"));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  const ORIGIN = "http://10.0.0.8:8787";
+  const service = (fetcher: RemoteFetch, now = () => Date.now()) =>
+    new GuestRooms({
+      store: new GuestRoomsStore(path.join(dir, "guest-rooms.json"), now),
+      fetch: fetcher,
+      now,
+    });
+  const notLocal = () => false;
+
+  it("对方是老版本（查邀请不说认得交接码）：不在这里换邀请，面板照旧打开链接，房间照样记进侧栏", async () => {
+    const fetcher = fakeRemote({
+      "GET /api/access": () => ({ status: 200, body: { role: "none", reason: "no_invite" } }),
+      "GET /api/invites/preview": () => ({
+        status: 200,
+        body: { roomId: "kx001", state: "valid", expiresAt: null, roomName: "设计​评审" },
+      }),
+    });
+    const rooms = service(fetcher);
+    const url = `${ORIGIN}/#kx001?invite=hvi_abcdefgh`;
+    const view = await rooms.inspect(url, notLocal);
+    expect(view?.identity).toEqual({ kind: "unknown", reason: "legacy" });
+    const result = await rooms.join({ url, username: "rd" }, notLocal);
+    expect(result).toEqual({ status: "failed", code: "UNSUPPORTED" });
+    expect(fetcher.calls).not.toContain("POST /api/invites/redeem");
+    expect(rooms.list()).toEqual([
+      expect.objectContaining({
+        origin: ORIGIN,
+        status: "legacy",
+        rooms: [{ id: "kx001", name: "设计 评审", unread: false }],
+      }),
+    ]);
+    // 没有身份：点开就是原来的地址，不去要交接码
+    expect(await rooms.open(ORIGIN, "kx001")).toEqual({ url: `${ORIGIN}/#kx001`, handoff: false });
+    expect(fetcher.calls).not.toContain("POST /api/guest-handoff");
+  });
+
+  it("房主登录链接不在这里换：查的时候说 legacy（面板照旧在新标签页打开），加入回 UNSUPPORTED", async () => {
+    const fetcher = fakeRemote({
+      "GET /api/access": () => ({ status: 200, body: { role: "none", reason: "no_invite" } }),
+    });
+    const rooms = service(fetcher);
+    const url = `${ORIGIN}/?login=hop_abcdefghijk`;
+    expect((await rooms.inspect(url, notLocal))?.identity).toEqual({
+      kind: "unknown",
+      reason: "legacy",
+    });
+    expect(await rooms.join({ url, username: "rd" }, notLocal)).toEqual({
+      status: "failed",
+      code: "UNSUPPORTED",
+    });
+    expect(fetcher.calls).not.toContain("POST /api/owner-login");
+  });
+
+  it("粘贴的是本机 Hive 自己的链接：当房主直接打开，不加入", async () => {
+    const fetcher = fakeRemote({});
+    const rooms = service(fetcher);
+    const url = `${ORIGIN}/#general?invite=hvi_abcdefgh`;
+    const isLocal = (origin: string) => origin === ORIGIN;
+    expect((await rooms.inspect(url, isLocal))?.identity).toEqual({ kind: "owner" });
+    expect(await rooms.join({ url }, isLocal)).toMatchObject({
+      status: "joined",
+      identity: { kind: "owner" },
+    });
+    expect(fetcher.calls).toEqual([]);
+    expect(rooms.list()).toEqual([]);
+  });
+
+  it("刷新：连不上标 unreachable、房间留着；回包不像 Hive 的字段一律不要", async () => {
+    let up = true;
+    let now = 1_000_000;
+    const fetcher = fakeRemote({
+      "GET /api/access": () =>
+        up
+          ? {
+              status: 200,
+              body: {
+                role: "guest",
+                kind: "human",
+                username: "rd",
+                roomId: "kx001",
+                expiresAt: null,
+                rooms: [{ roomId: "kx001" }, { roomId: "../etc" }],
+              },
+            }
+          : "down",
+      "GET /api/rooms": () => ({
+        status: 200,
+        body: {
+          rooms: [
+            {
+              id: "kx001",
+              name: "  评审\u0007 ",
+              latestSeq: 9,
+              unreadSeq: 7,
+              lastActivityAt: "2026-12-14T10:00:00Z",
+            },
+            { id: "secret", name: "不是我的", latestSeq: 3 },
+            { id: "../etc", name: "坏的", latestSeq: 3 },
+          ],
+        },
+      }),
+      "GET /api/read-state": () => ({ status: 200, body: { rooms: { kx001: 5 } } }),
+      "GET /api/meta": () => ({ status: 200, body: { name: "王五的 Hive" } }),
+    });
+    const rooms = service(fetcher, () => now);
+    rooms.sync({ mode: "joined", servers: [{ origin: ORIGIN, token: "hvg_abcdefghij" }] });
+    await vi.waitFor(() => expect(rooms.list()[0]?.status).toBe("ok"));
+    expect(rooms.list()[0]).toMatchObject({
+      name: "王五的 Hive",
+      username: "rd",
+      expiresAt: null,
+      rooms: [
+        { id: "kx001", name: "评审", unread: true, lastActivityAt: "2026-12-14T10:00:00.000Z" },
+      ],
+    });
+    up = false;
+    // 1 分钟内不再问
+    rooms.list();
+    expect(fetcher.calls.filter((call) => call === "GET /api/access")).toHaveLength(1);
+    now += 60_000;
+    rooms.list();
+    await vi.waitFor(() => expect(rooms.list()[0]?.status).toBe("unreachable"));
+    expect(rooms.list()[0]?.rooms).toHaveLength(1);
+  });
+
+  it("桌面端同步：fill 只补没有的、不补忘掉过的；joined 照它覆盖，也不再算忘掉", async () => {
+    const fetcher = fakeRemote({ "GET /api/access": () => "down" });
+    const rooms = service(fetcher);
+    const other = "http://10.0.0.9:8787";
+    expect(
+      rooms.sync({
+        mode: "fill",
+        servers: [
+          { origin: ORIGIN, token: "hvg_first_one", username: "rd" },
+          { origin: `${other}/path`, token: "hvg_bad_origin" },
+        ],
+      }),
+    ).toMatchObject({ known: [ORIGIN], forgotten: [] });
+    // fill 不覆盖已有的身份
+    rooms.sync({ mode: "fill", servers: [{ origin: ORIGIN, token: "hvg_second_one" }] });
+    const saved = () =>
+      JSON.parse(readFileSync(path.join(dir, "guest-rooms.json"), "utf8")) as {
+        servers: Array<{ origin: string; token?: string }>;
+        forgotten: Array<{ origin: string }>;
+      };
+    expect(saved().servers[0]?.token).toBe("hvg_first_one");
+
+    rooms.forget(ORIGIN);
+    expect(rooms.list()).toEqual([]);
+    const answer = rooms.sync({ mode: "fill", servers: [{ origin: ORIGIN, token: "hvg_again1" }] });
+    expect(answer.known).toEqual([]);
+    expect(answer.forgotten).toEqual([{ origin: ORIGIN, at: expect.any(String) }]);
+    expect(rooms.list()).toEqual([]);
+
+    rooms.sync({ mode: "joined", servers: [{ origin: ORIGIN, token: "hvg_rejoined" }] });
+    expect(saved().servers[0]?.token).toBe("hvg_rejoined");
+    expect(saved().forgotten).toEqual([]);
+  });
+
+  it("guest-rooms.json 读坏了当空的，字段不对的条目丢掉", async () => {
+    const file = path.join(dir, "guest-rooms.json");
+    const { writeFileSync } = await import("node:fs");
+    writeFileSync(file, "{not json");
+    expect(new GuestRoomsStore(file).list()).toEqual([]);
+    writeFileSync(
+      file,
+      JSON.stringify({
+        servers: [
+          { origin: "javascript:alert(1)", rooms: [] },
+          { origin: ORIGIN, token: "short", rooms: [{ id: "a b" }, { id: "ok", name: "好" }] },
+        ],
+      }),
+    );
+    expect(new GuestRoomsStore(file).list()).toEqual([
+      expect.objectContaining({
+        origin: ORIGIN,
+        status: "legacy",
+        rooms: [{ id: "ok", name: "好", unread: false }],
+      }),
+    ]);
+    expect(new GuestRoomsStore(file).list()[0]).not.toHaveProperty("token");
+  });
+});
