@@ -54,6 +54,8 @@ export const IPC = {
   remoteOpen: "superhive:remote:open",
   /** 忘掉一个服务器（关窗口、清掉访客凭证） */
   remoteRemove: "superhive:remote:remove",
+  /** 打开、关掉一台服务器的系统通知（客户端替它的页面弹的那些，见 remote-toast.ts） */
+  remoteNotify: "superhive:remote:notify",
   /**
    * 在主窗口右边显示别人的房间（左侧栏不变），或切回本机房间（null）。
    * 那个服务器开着单独的窗口时照旧切到那个窗口
@@ -221,6 +223,8 @@ export type RemoteServerView = {
   rooms: RemoteRoomView[];
   /** 上次汇报的时间；窗口没开着时侧栏标出这是什么时候的数 */
   reportedAt?: string;
+  /** 客户端替这台服务器的页面弹系统通知（侧栏菜单里能关）。一直带着：老版本桌面端没有，网页就不给这个菜单项 */
+  notify: boolean;
 };
 
 export type JoinRequest =

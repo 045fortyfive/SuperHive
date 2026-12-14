@@ -6,7 +6,8 @@
  * 只有它打到控制台的日志（webContents 的 console-message）。所以约定：页面用 console.debug 打一行
  *   `[superhive-rooms] {"kind":"rooms", …}`、`[superhive-rooms] {"kind":"open","roomId":"kx001"}`
  *   、`[superhive-rooms] {"kind":"notify","roomId":"kx001"}`，嵌在主窗口里时还有 `{"kind":"sidebar"}`
- *   和 `{"kind":"agent","roomId":"kx001",…}`（点了「带入我的 Agent」，见 BringAgentAsk）
+ *   和 `{"kind":"agent","roomId":"kx001",…}`（点了「带入我的 Agent」，见 BringAgentAsk）；
+ *   页面自己弹不了系统通知时还有 `{"kind":"toast",…}` 和 `{"kind":"toast-close",…}`（主进程替它弹、收，见 remote-toast.ts）
  * 主进程这边只认：自己开的远程窗口（按 origin 登记）的主框架、debug 级别、带前缀、总长不超限、
  * 每个字段都过校验的数据；其余一律丢掉。房间汇报和通知报备是对方说什么是什么，但最多让自己那一组
  * 显示不对。「打开这个房间」会让主进程切那个窗口的房间；页面在通知的 onclick 里自己调的 window.focus()
@@ -16,6 +17,12 @@
  * 对方页面伪造报备、循环请求，最多让自己窗口的房间来回切、半分钟里抢到一次焦点。房间名只当纯文本显示。
  */
 import type { RemoteServer } from "./remote-servers.js";
+import {
+  parseToast,
+  parseToastClose,
+  type RemoteToast,
+  type RemoteToastClose,
+} from "./remote-toast.js";
 
 export const ROOMS_PREFIX = "[superhive-rooms]";
 /** 一条汇报最多多长（字符）：页面刷出一大段也不去解析 */
@@ -77,7 +84,11 @@ export type RemoteRoomsMessage =
    * 嵌在主窗口里的对方页面点了「带入我的 Agent」：本机页面弹出选本机 Agent 的面板，一个面板带进去
    * （主进程只认正显示着、有焦点的那个嵌入页面发的，见 main.ts）
    */
-  | ({ kind: "agent" } & BringAgentAsk);
+  | ({ kind: "agent" } & BringAgentAsk)
+  /** 页面自己弹不了系统通知（局域网 http 页面）：请主进程替它弹一条（见 remote-toast.ts） */
+  | ({ kind: "toast" } & RemoteToast)
+  /** 替它弹的那条不用了（答完了、看过了）：收掉 */
+  | ({ kind: "toast-close" } & RemoteToastClose);
 
 /**
  * 「带入我的 Agent」时对方页面说的：带进哪个房间，再加几样只用来显示的（房间名、你在那边的名字、期限）。
@@ -203,6 +214,14 @@ export function parseRoomsMessage(input: RoomsConsoleInput): RemoteRoomsMessage 
     return roomId ? { kind: parsed.kind, roomId } : undefined;
   }
   if (parsed.kind === "sidebar") return { kind: "sidebar" };
+  if (parsed.kind === "toast") {
+    const toast = parseToast(parsed);
+    return toast ? { kind: "toast", ...toast } : undefined;
+  }
+  if (parsed.kind === "toast-close") {
+    const close = parseToastClose(parsed);
+    return close ? { kind: "toast-close", ...close } : undefined;
+  }
   if (parsed.kind === "agent") {
     const ask = parseBringAgentAsk(parsed);
     return ask ? { kind: "agent", ...ask } : undefined;

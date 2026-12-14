@@ -4315,6 +4315,74 @@ describe("App mention autocomplete", () => {
     expect(screen.queryByRole("status", { name: "开启浏览器通知" })).toBeNull();
   });
 
+  it("在浏览器里用局域网 http 地址打开：设置里写明为什么收不到系统通知，不把人的选择改成「关闭」", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("superhive.username", "Alice");
+    // 老版本在这种地址上自动改成「关闭」存下来的，不是人选的
+    localStorage.setItem("superhive.notify-messages", "off");
+    FakeNotification.permission = "denied";
+    // jsdom 没有 isSecureContext：局域网 http 地址上浏览器给的是 false
+    Object.defineProperty(window, "isSecureContext", { configurable: true, value: false });
+    try {
+      render(<App />);
+      await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+      await user.click(screen.getByRole("button", { name: "设置" }));
+      const settingsDialog = screen.getByRole("dialog", { name: "偏好设置" });
+      await user.click(within(settingsDialog).getByRole("tab", { name: /^通知/ }));
+      expect(
+        within(settingsDialog).getByText(
+          /不是 https，浏览器不让弹系统通知。用 SuperHive 客户端打开这个地址就能收到/,
+        ),
+      ).toBeTruthy();
+      expect(within(settingsDialog).queryByText(/请在站点权限中重新允许/)).toBeNull();
+      expect(
+        within(settingsDialog)
+          .getByRole("radio", { name: /^@ 我时通知/ })
+          .getAttribute("aria-checked"),
+      ).toBe("true");
+      // 选了就记下，不因为浏览器拒绝又改回「关闭」
+      await user.click(within(settingsDialog).getByRole("radio", { name: /^当前房间任意消息/ }));
+      await waitFor(() => expect(localStorage.getItem("superhive.notify-messages")).toBe("all"));
+      expect(localStorage.getItem("superhive.notify-messages-chosen")).toBe("true");
+      // 人亲手选的「关闭」照旧是关闭
+      await user.click(within(settingsDialog).getByRole("radio", { name: /^关闭通知/ }));
+      expect(localStorage.getItem("superhive.notify-messages")).toBe("off");
+    } finally {
+      delete (window as { isSecureContext?: boolean }).isSecureContext;
+    }
+  });
+
+  it("开在客户端「别人的服务器」里：设置里说明系统通知由客户端代弹，不要求页面自己的授权", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("superhive.username", "Alice");
+    FakeNotification.permission = "denied";
+    // jsdom 没有 isSecureContext：局域网 http 地址上浏览器给的是 false
+    Object.defineProperty(window, "isSecureContext", { configurable: true, value: false });
+    const agent = vi
+      .spyOn(navigator, "userAgent", "get")
+      .mockReturnValue("Mozilla/5.0 Chrome/140 Electron/45.4.1 SuperHiveRemote/1");
+    try {
+      render(<App />);
+      await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+      await user.click(screen.getByRole("button", { name: "设置" }));
+      const settingsDialog = screen.getByRole("dialog", { name: "偏好设置" });
+      await user.click(within(settingsDialog).getByRole("tab", { name: /^通知/ }));
+      expect(
+        within(settingsDialog).getByText(/系统通知由 SuperHive 客户端替这个页面弹出/),
+      ).toBeTruthy();
+      expect(within(settingsDialog).queryByText(/不是 https/)).toBeNull();
+      expect(
+        within(settingsDialog)
+          .getByRole("radio", { name: /^@ 我时通知/ })
+          .getAttribute("aria-checked"),
+      ).toBe("true");
+      expect(localStorage.getItem("superhive.notify-messages")).toBeNull();
+    } finally {
+      delete (window as { isSecureContext?: boolean }).isSecureContext;
+      agent.mockRestore();
+    }
+  });
+
   it("opens the room from a shared #roomId link and follows later hash changes", async () => {
     localStorage.setItem("superhive.username", "Alice");
     localStorage.setItem("superhive.room", "general");
@@ -7937,6 +8005,8 @@ describe("App mention autocomplete", () => {
       const menu = openMenu();
       expect(within(menu).getByRole("menuitem", { name: "在新窗口打开" })).toBeTruthy();
       expect(within(menu).getByRole("menuitem", { name: "忘掉这个服务器…" })).toBeTruthy();
+      // 老版本桌面端不替别人的页面弹通知：没有通知开关
+      expect(within(menu).queryByRole("menuitem", { name: /系统通知/ })).toBeNull();
       // 标为已读、置顶、管理这些是本机房间的，别人的房间不给
       expect(within(menu).queryByRole("menuitem", { name: "标为已读" })).toBeNull();
       expect(within(menu).queryByRole("menuitem", { name: "置顶" })).toBeNull();
@@ -7960,6 +8030,96 @@ describe("App mention autocomplete", () => {
       fireEvent.click(within(again).getByRole("button", { name: "忘掉" }));
       await waitFor(() => expect(remote.remove).toHaveBeenCalledWith("http://10.0.0.2:8787"));
       await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    } finally {
+      delete window.superhiveDesktop;
+    }
+  });
+
+  it("桌面端替别人的页面弹通知：房间右键菜单里能关掉、再打开这台服务器的系统通知", async () => {
+    localStorage.setItem("superhive.username", "Alice");
+    const noop = () => () => undefined;
+    let changed: ((servers: unknown[]) => void) | undefined;
+    const server = (notify: boolean) => ({
+      origin: "http://10.0.0.2:8787",
+      host: "10.0.0.2:8787",
+      url: "http://10.0.0.2:8787/#kx001",
+      lastOpenedAt: "",
+      open: true,
+      window: false,
+      name: "小明的 Hive",
+      reportedAt: new Date().toISOString(),
+      notify,
+      rooms: [
+        {
+          id: "kx001",
+          name: "设计评审",
+          unread: false,
+          mention: false,
+          attention: 0,
+          running: 0,
+          current: false,
+          lastActivityAt: new Date(Date.now() - 60_000).toISOString(),
+        },
+      ],
+    });
+    const remote = {
+      list: vi.fn(async () => [server(true)]),
+      open: vi.fn(async () => true),
+      remove: vi.fn(async () => true),
+      setNotify: vi.fn(async () => true),
+      onChange: (listener: (servers: unknown[]) => void) => {
+        changed = listener;
+        return () => undefined;
+      },
+      onJoinRequest: noop,
+    };
+    window.superhiveDesktop = {
+      version: 1,
+      platform: "darwin",
+      terminal: {
+        create: async () => ({ id: "t", shell: "zsh", cwd: "/" }),
+        write: noop,
+        resize: noop,
+        kill: noop,
+        onData: noop,
+        onExit: noop,
+        onNewRequest: noop,
+      },
+      remote,
+    } as unknown as NonNullable<typeof window.superhiveDesktop>;
+    try {
+      render(<App />);
+      await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+      const socket = FakeWebSocket.instances[0]!;
+      act(() => socket.open());
+      const self = participant("00000000-0000-4000-8000-000000000001", "Alice", "human");
+      act(() =>
+        socket.serverEvent({
+          type: "room.snapshot",
+          self,
+          participants: [self],
+          messages: [],
+          latestSeq: 0,
+        }),
+      );
+      const roomsPanel = screen.getByLabelText("房间列表");
+      const row = await within(roomsPanel).findByRole("button", { name: /^# 设计评审/ });
+      fireEvent.contextMenu(row, { clientX: 40, clientY: 80 });
+      fireEvent.click(
+        within(screen.getByRole("menu", { name: "# 设计评审" })).getByRole("menuitem", {
+          name: /^不再弹 小明的 Hive 的系统通知/,
+        }),
+      );
+      expect(remote.setNotify).toHaveBeenLastCalledWith("http://10.0.0.2:8787", false);
+      // 桌面端推来新的状态：菜单里换成「弹…」
+      act(() => changed?.([server(false)]));
+      fireEvent.contextMenu(row, { clientX: 40, clientY: 80 });
+      fireEvent.click(
+        within(screen.getByRole("menu", { name: "# 设计评审" })).getByRole("menuitem", {
+          name: /^弹 小明的 Hive 的系统通知/,
+        }),
+      );
+      expect(remote.setNotify).toHaveBeenLastCalledWith("http://10.0.0.2:8787", true);
     } finally {
       delete window.superhiveDesktop;
     }

@@ -217,6 +217,124 @@ describe("single connection room navigation", () => {
     }
   });
 
+  it("别的房间里 @ 我：按「消息通知」设置弹，写明是哪个房间；关了、正看着、自己 @ 自己都不弹", () => {
+    Object.assign(harnessPreferences, {
+      messageNotifications: "mentions",
+      notificationSound: true,
+    });
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const focused = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    try {
+      const { socket } = start();
+      const mention = (patch: object = {}) => ({
+        type: "mention",
+        roomId: "design",
+        messageId: "design-7",
+        seq: 7,
+        senderName: "Bob",
+        preview: "@Alice 看一下",
+        ...patch,
+      });
+      // 页面露着但窗口没焦点：不算在看，弹
+      act(() => socket.receive(mention()));
+      expect(notify.show).toHaveBeenCalledTimes(1);
+      expect(notify.show).toHaveBeenLastCalledWith(
+        "Bob 在 # design 提到了你",
+        "@Alice 看一下",
+        expect.any(Function),
+      );
+      expect(notify.tone).toHaveBeenCalledTimes(1);
+      // 只有附件
+      act(() => socket.receive(mention({ preview: "", attachmentCount: 2 })));
+      expect(notify.show).toHaveBeenLastCalledWith(
+        "Bob 在 # design 提到了你",
+        "[2 个附件]",
+        expect.any(Function),
+      );
+      notify.show.mockClear();
+      notify.tone.mockClear();
+      // 正看着（可见又有焦点）：只响一声，不弹
+      focused.mockReturnValue(true);
+      act(() => socket.receive(mention()));
+      expect(notify.show).not.toHaveBeenCalled();
+      expect(notify.tone).toHaveBeenCalledTimes(1);
+      focused.mockReturnValue(false);
+      // 自己 @ 自己、当前房间的（照常走 message.created）不弹
+      act(() => socket.receive(mention({ senderName: "alice" })));
+      act(() => socket.receive(mention({ roomId: "general" })));
+      expect(notify.show).not.toHaveBeenCalled();
+      // 消息通知关了：不响也不弹
+      Object.assign(harnessPreferences, { messageNotifications: "off" });
+      notify.tone.mockClear();
+      act(() => socket.receive(mention()));
+      expect(notify.show).not.toHaveBeenCalled();
+      expect(notify.tone).not.toHaveBeenCalled();
+    } finally {
+      Object.assign(harnessPreferences, { messageNotifications: "off", notificationSound: false });
+      visibility.mockRestore();
+      focused.mockRestore();
+      notify.tone.mockClear();
+      notify.show.mockClear();
+    }
+  });
+
+  it("开在客户端「别人的服务器」里：@ 我交给客户端弹（toast），页面自己不弹", () => {
+    Object.assign(harnessPreferences, { messageNotifications: "mentions" });
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    const agent = vi
+      .spyOn(navigator, "userAgent", "get")
+      .mockReturnValue("Mozilla/5.0 Chrome/140 Electron/45.4.1 SuperHiveRemote/1");
+    const debug = vi.spyOn(console, "debug").mockImplementation(() => undefined);
+    try {
+      const { socket } = start();
+      act(() =>
+        socket.receive({
+          type: "mention",
+          roomId: "design",
+          messageId: "design-7",
+          seq: 7,
+          senderName: "Bob",
+          preview: "@Alice 看一下",
+        }),
+      );
+      act(() =>
+        socket.receive({
+          type: "message.created",
+          message: { ...message("general", 3), senderName: "Bob", mentions: ["Alice"] },
+        }),
+      );
+      expect(notify.show).not.toHaveBeenCalled();
+      const toasts = debug.mock.calls
+        .map(([line]) => String(line))
+        .filter((line) => line.startsWith("[superhive-rooms] "))
+        .map((line) => JSON.parse(line.slice("[superhive-rooms] ".length)) as unknown);
+      expect(toasts).toEqual([
+        {
+          kind: "toast",
+          roomId: "design",
+          title: "Bob 在 # design 提到了你",
+          body: "@Alice 看一下",
+          tag: "mention-design",
+          waiting: false,
+        },
+        {
+          kind: "toast",
+          roomId: "general",
+          title: "Bob 在 SuperHive 提到了你",
+          body: "general 3",
+          tag: "mention-general",
+          waiting: false,
+        },
+      ]);
+    } finally {
+      Object.assign(harnessPreferences, { messageNotifications: "off" });
+      visibility.mockRestore();
+      agent.mockRestore();
+      debug.mockRestore();
+      notify.show.mockClear();
+    }
+  });
+
   it("still delivers plugins.changed after switching rooms on the same connection", () => {
     pluginsChanged.mockClear();
     const { result, socket } = start();

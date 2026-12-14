@@ -34,6 +34,8 @@ export type RemoteGuestRoom = {
   /** 显示的是旧的数（见 RemoteStaleKind）；对方窗口开着、这次载入后汇报过就不旧 */
   stale: RemoteStaleKind | undefined;
   room: DesktopRemoteRoom;
+  /** 客户端替这台服务器的页面弹系统通知；老版本桌面端没有（菜单里不给开关） */
+  notify?: boolean;
   /** 你的 Agent 也在这个房间：写在房间名下面（你进得去，就不另列一行只有 Agent 的） */
   agents?: readonly RemoteJoin[];
 };
@@ -133,6 +135,7 @@ export function buildRemoteGroups(
         reportedAt: server.reportedAt,
         stale: staleKind(server.open, server.reportedAt),
         room,
+        ...(server.notify !== undefined ? { notify: server.notify } : {}),
         ...(inRoom ? { agents: inRoom.agents } : {}),
       };
     });

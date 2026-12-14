@@ -114,6 +114,7 @@ import {
   storedRichComposerKey,
   storedTimeFormatKey,
   storedMessageNotificationsKey,
+  storedMessageNotificationsChosenKey,
   storedNotificationPromptDismissedKey,
   storedNotificationSoundKey,
   storedPresenceNotificationsKey,
@@ -147,6 +148,7 @@ import {
 } from "./app-storage";
 import { roomIdFromHash, initialRoomId } from "./rooms";
 import { BrowserNotificationPermission, browserNotificationPermission } from "./browser-notify";
+import { systemNoticeSource } from "./system-notify";
 import { AgentAccessMode, AgentSetupStep, agentCommandFor } from "./agent-setup";
 import { DragDotsGlyph, PinGlyph, Icon } from "./app-icons";
 import { serverBase } from "./server-base";
@@ -1023,6 +1025,9 @@ export function App({
 
   useEffect(() => {
     if (notificationPermission !== "denied" && notificationPermission !== "unsupported") return;
+    // 局域网 http 这类地址浏览器一直拒绝，不是人关的：不改人的设置。开在客户端里时客户端替页面弹，
+    // 在浏览器里设置页写明为什么收不到（见 system-notify.ts）
+    if (systemNoticeSource() !== "page") return;
     setMessageNotifications("off");
     setPresenceNotifications(false);
     localStorage.setItem(storedMessageNotificationsKey, "off");
@@ -1948,6 +1953,7 @@ export function App({
     // 房间被归档、删掉时自动换房间：不把人从右边别人的房间拉回来；点了通知才切回本机
     switchRoom: switchRoomInPlace,
     showRoom: switchRoom,
+    roomName: (roomId) => rooms.find((item) => item.id === roomId)?.name,
     upsertRoom,
     setRooms,
     onAccessLost,
@@ -2409,9 +2415,14 @@ export function App({
   }
 
   async function updateMessageNotifications(mode: MessageNotificationMode) {
-    const next = mode !== "off" && !(await ensureNotificationPermission()) ? "off" : mode;
+    // 客户端替页面弹、或者浏览器根本不让这个地址弹时，不用等页面自己的授权：人选什么就记什么
+    const next =
+      mode !== "off" && systemNoticeSource() === "page" && !(await ensureNotificationPermission())
+        ? "off"
+        : mode;
     setMessageNotifications(next);
     localStorage.setItem(storedMessageNotificationsKey, next);
+    localStorage.setItem(storedMessageNotificationsChosenKey, "true");
   }
 
   async function updateAttentionDelivery(next: AttentionDelivery) {
@@ -2447,15 +2458,22 @@ export function App({
       title: t("打开通知"),
       description: t("Agent 等你回答、失败或做完时，切到别的页面也能收到提醒。"),
       action: t("允许通知"),
-      done: notificationPermission === "granted",
-      ...(notificationPermission === "unsupported" || notificationPermission === "denied"
+      done: notificationPermission === "granted" || systemNoticeSource() === "desktop",
+      ...(systemNoticeSource() === "insecure"
         ? {
-            unavailable:
-              notificationPermission === "unsupported"
-                ? t("当前浏览器不支持系统通知，页面内照样会提醒。")
-                : t("通知被浏览器阻止了，可以在站点权限里重新允许；页面内照样会提醒。"),
+            unavailable: t(
+              "这个地址不是 https，浏览器不让弹系统通知，用 SuperHive 客户端打开能收到；页面内照样会提醒。",
+            ),
           }
-        : {}),
+        : systemNoticeSource() === "page" &&
+            (notificationPermission === "unsupported" || notificationPermission === "denied")
+          ? {
+              unavailable:
+                notificationPermission === "unsupported"
+                  ? t("当前浏览器不支持系统通知，页面内照样会提醒。")
+                  : t("通知被浏览器阻止了，可以在站点权限里重新允许；页面内照样会提醒。"),
+            }
+          : {}),
       onAction: () => void ensureNotificationPermission(),
     },
     ...(ownerPasswordStepEnabled
@@ -2865,6 +2883,18 @@ export function App({
           label: t("在新窗口打开"),
           onSelect: () => remote.openWindow(remoteRoomUrl(entry.origin, entry.room.id)),
         },
+        // 客户端替这台服务器的页面弹的系统通知（@ 我、等我回答、我的任务做完）：老版本桌面端没有这个开关
+        ...(entry.notify !== undefined && remote.remote?.setNotify
+          ? [
+              {
+                label: entry.notify
+                  ? t("不再弹 {0} 的系统通知", { 0: entry.serverName })
+                  : t("弹 {0} 的系统通知", { 0: entry.serverName }),
+                hint: entry.notify ? t("现在：开") : t("现在：关"),
+                onSelect: () => void remote.remote?.setNotify?.(entry.origin, !entry.notify),
+              },
+            ]
+          : []),
         "separator",
         {
           label: t("忘掉这个服务器…"),

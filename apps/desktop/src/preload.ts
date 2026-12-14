@@ -176,6 +176,9 @@ if (allowedOrigin && window.location.origin === allowedOrigin && window.top === 
       /** 忘掉这个服务器：关窗口、从列表删掉、清掉在它那里的访客身份 */
       remove: (origin: string): Promise<boolean> =>
         ipcRenderer.invoke(IPC.remoteRemove, String(origin)),
+      /** 打开、关掉这台服务器的系统通知（客户端替它的页面弹的） */
+      setNotify: (origin: string, on: boolean): Promise<boolean> =>
+        ipcRenderer.invoke(IPC.remoteNotify, String(origin), on === true),
       onChange: (listener: (servers: RemoteServerView[]) => void): (() => void) => {
         const handler = (_event: IpcRendererEvent, servers: RemoteServerView[]) =>
           listener(servers);

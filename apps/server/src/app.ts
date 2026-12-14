@@ -107,6 +107,8 @@ import {
   AGENT_FEATURES,
   runtimeReasoningEfforts,
   type RemoteAgentState,
+  countsAsUnread,
+  MENTION_PREVIEW_MAX,
 } from "@superhive/protocol";
 import Fastify, {
   type FastifyInstance,
@@ -1267,6 +1269,38 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       // 各房间的在线人数、最新消息是给网页侧栏的，Bridge 不处理；每个 Agent 上线都会广播一次，
       // 换代后两百多条连接同时加入时再发给所有 Agent 连接就是两百多乘两百多次写
       if (event.type === "room.activity" && connection.participant.type === "agent") continue;
+      deliver(connection.socket);
+    }
+  }
+
+  /**
+   * 别的房间里 @ 了你：给被 @ 的人「能进这个房间、但这条连接开着的不是这个房间」的网页推一条 mention，
+   * 好让它弹通知（这个房间里的连接照常收 message.created，不重复推）。只给人；访客只推他能进的房间；
+   * 自己 @ 自己、系统提示、飞书群闲聊（不算新消息的）不推
+   */
+  function pushMentions(message: ChatMessage): void {
+    if (message.mentions.length === 0 || message.deletedAt || !countsAsUnread(message)) return;
+    const from = message.senderName.toLocaleLowerCase();
+    const mentioned = new Set(
+      message.mentions.map((name) => name.toLocaleLowerCase()).filter((name) => name !== from),
+    );
+    if (mentioned.size === 0) return;
+    let deliver: ((socket: WebSocket) => void) | undefined;
+    for (const connection of connections) {
+      const participant = connection.participant;
+      if (!participant || participant.type !== "human" || !connection.principal) continue;
+      if (participant.roomId === message.roomId) continue;
+      if (!mentioned.has(participant.username.toLocaleLowerCase())) continue;
+      if (!canAccessRoom(connection.principal, message.roomId)) continue;
+      deliver ??= sender({
+        type: "mention",
+        roomId: message.roomId,
+        messageId: message.id,
+        seq: message.seq,
+        senderName: message.senderName,
+        preview: Array.from(message.content).slice(0, MENTION_PREVIEW_MAX).join(""),
+        ...(message.attachments?.length ? { attachmentCount: message.attachments.length } : {}),
+      });
       deliver(connection.socket);
     }
   }
@@ -3524,6 +3558,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     )
       telemetry?.humanMessage();
     broadcast(participant.roomId, { type: "message.created", message });
+    pushMentions(message);
     if (result.participant) {
       for (const connection of connections) {
         if (connection.participant?.id === result.participant.id)

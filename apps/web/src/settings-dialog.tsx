@@ -52,6 +52,7 @@ import { useFingerTyping } from "./touch-input";
 import type { LocalAgentsState } from "./local-agents";
 import type { SelectableAgentProvider } from "./agent-name";
 import { Pressable } from "./pressable";
+import { systemNoticeSource } from "./system-notify";
 
 /** 偏好设置弹窗：聊天与输入、通知、外观、这台电脑、Agent 运行时 */
 export function SettingsDialog({
@@ -181,6 +182,7 @@ export function SettingsDialog({
       }
     | undefined;
 }) {
+  const noticeSource = systemNoticeSource();
   const fingerTyping = useFingerTyping();
   return (
     <div className="settings-dialog-layer">
@@ -391,25 +393,50 @@ export function SettingsDialog({
                   <h3>{t("通知")}</h3>
                   <p>{t("只在你需要关注时发出清晰信号。")}</p>
                 </div>
-                {notificationPermission !== "granted" && notificationPermission !== "default" && (
+                {noticeSource === "desktop" && (
                   <div className="notification-permission-note" role="status">
-                    <Icon name="shield" size={16} />
+                    <Icon name="bell" size={16} />
                     <span>
-                      {notificationPermission === "unsupported"
-                        ? t("当前浏览器不支持系统通知。")
-                        : t("系统通知已被浏览器阻止，请在站点权限中重新允许。")}
+                      {t(
+                        "系统通知由 SuperHive 客户端替这个页面弹出，标题前写着这台服务器的名字；你正看着那个房间时不弹。",
+                      )}
                     </span>
                   </div>
                 )}
-                {notificationPermission === "default" && messageNotifications !== "off" && (
+                {noticeSource === "insecure" && (
                   <div className="notification-permission-note" role="status">
-                    <Icon name="bell" size={16} />
-                    <span>{t("浏览器尚未授权通知，当前选项要等授权后才会生效。")}</span>
-                    <Button size="sm" onClick={() => void ensureNotificationPermission()}>
-                      {t("立即授权")}
-                    </Button>
+                    <Icon name="shield" size={16} />
+                    <span>
+                      {t(
+                        "这个地址（{0}）不是 https，浏览器不让弹系统通知。用 SuperHive 客户端打开这个地址就能收到；页面里的提示和提示音照常。",
+                        { 0: window.location.host },
+                      )}
+                    </span>
                   </div>
                 )}
+                {noticeSource === "page" &&
+                  notificationPermission !== "granted" &&
+                  notificationPermission !== "default" && (
+                    <div className="notification-permission-note" role="status">
+                      <Icon name="shield" size={16} />
+                      <span>
+                        {notificationPermission === "unsupported"
+                          ? t("当前浏览器不支持系统通知。")
+                          : t("系统通知已被浏览器阻止，请在站点权限中重新允许。")}
+                      </span>
+                    </div>
+                  )}
+                {noticeSource === "page" &&
+                  notificationPermission === "default" &&
+                  messageNotifications !== "off" && (
+                    <div className="notification-permission-note" role="status">
+                      <Icon name="bell" size={16} />
+                      <span>{t("浏览器尚未授权通知，当前选项要等授权后才会生效。")}</span>
+                      <Button size="sm" onClick={() => void ensureNotificationPermission()}>
+                        {t("立即授权")}
+                      </Button>
+                    </div>
+                  )}
                 <div className="settings-group">
                   <div className="settings-section-heading">
                     <div>

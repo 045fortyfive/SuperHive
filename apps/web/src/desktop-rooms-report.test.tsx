@@ -6,7 +6,10 @@ import {
   announceNotification,
   announceOpenRoom,
   announceSidebarToggle,
+  announceToast,
+  announceToastClose,
   buildRoomsReport,
+  desktopToastAvailable,
   roomsMessage,
   useDesktopRoomsReport,
 } from "./desktop-rooms-report";
@@ -205,5 +208,57 @@ describe("汇报走控制台", () => {
       `${ROOMS_PREFIX} {"kind":"rooms","name":"小明的 Hive","rooms":[]}`,
     );
     unmount();
+  });
+});
+
+describe("请客户端替页面弹通知", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    delete (window as { superhiveDesktop?: unknown }).superhiveDesktop;
+  });
+
+  it("只有客户端在别人服务器的页面 User-Agent 末尾加了那一段才算；客户端自己的本机页面、浏览器、老客户端都不算", () => {
+    const electron =
+      "Mozilla/5.0 (Macintosh) AppleWebKit/537.36 Chrome/140 Electron/45.4.1 Safari/537.36";
+    expect(desktopToastAvailable(`${electron} SuperHiveRemote/1`)).toBe(true);
+    expect(desktopToastAvailable(electron)).toBe(false);
+    expect(desktopToastAvailable("Mozilla/5.0 Chrome/140 Safari/537.36")).toBe(false);
+    (window as { superhiveDesktop?: unknown }).superhiveDesktop = {};
+    expect(desktopToastAvailable(`${electron} SuperHiveRemote/1`)).toBe(false);
+  });
+
+  it("打一行 toast / toast-close；房间、tag 不像样的不打，太长的先截掉", () => {
+    const debug = vi.spyOn(console, "debug").mockImplementation(() => undefined);
+    expect(
+      announceToast({
+        roomId: "kx001",
+        title: "标".repeat(300),
+        body: "正",
+        tag: "mention-kx001",
+        waiting: false,
+      }),
+    ).toBe(true);
+    const sent = JSON.parse(String(debug.mock.calls[0]![0]).slice(ROOMS_PREFIX.length)) as {
+      title: string;
+    };
+    expect(sent).toMatchObject({
+      kind: "toast",
+      roomId: "kx001",
+      body: "正",
+      tag: "mention-kx001",
+    });
+    expect(Array.from(sent.title)).toHaveLength(200);
+    expect(announceToast({ roomId: "../x", title: "t", body: "", tag: "t", waiting: false })).toBe(
+      false,
+    );
+    expect(
+      announceToast({ roomId: "kx001", title: "t", body: "", tag: "有 空格", waiting: false }),
+    ).toBe(false);
+    announceToastClose("kx001", "attention-1");
+    announceToastClose("kx001", "坏 tag");
+    expect(debug.mock.calls.map(([line]) => String(line))).toEqual([
+      expect.any(String),
+      roomsMessage({ kind: "toast-close", roomId: "kx001", tag: "attention-1" }),
+    ]);
   });
 });

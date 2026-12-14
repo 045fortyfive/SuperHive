@@ -95,7 +95,9 @@ export function roomsMessage(
     | { kind: "open"; roomId: string }
     | { kind: "notify"; roomId: string }
     | { kind: "sidebar" }
-    | ({ kind: "agent" } & BringAgentAnnouncement),
+    | ({ kind: "agent" } & BringAgentAnnouncement)
+    | ({ kind: "toast" } & ToastAnnouncement)
+    | { kind: "toast-close"; roomId: string; tag: string },
 ): string {
   return `${ROOMS_PREFIX} ${JSON.stringify(payload)}`;
 }
@@ -114,6 +116,60 @@ export function announceOpenRoom(roomId: string): void {
 export function announceNotification(roomId: string): void {
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(roomId)) return;
   console.debug(roomsMessage({ kind: "notify", roomId }));
+}
+
+/** 和 apps/desktop/src/remote-toast.ts 的 REMOTE_UA_TOKEN 一致：桌面端给别人服务器的页面加在 User-Agent 末尾 */
+const REMOTE_UA_TOKEN = /\bSuperHiveRemote\/\d+/;
+const ROOM_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const TOAST_TAG = /^[A-Za-z0-9:._-]{1,128}$/;
+
+/**
+ * 这一页开在 SuperHive 客户端「别人的服务器」里（单独的窗口，或嵌在主窗口右边），客户端替它弹系统通知：
+ * 对方多半是局域网 IP 加 http 打开的，页面自己的 Notification 权限一直是 denied。
+ * 有 preload 的是客户端自己的本机页面，自己弹，不算；老版本客户端不加这一段，也不算
+ */
+export function desktopToastAvailable(
+  userAgent: string = typeof navigator === "undefined" ? "" : navigator.userAgent,
+): boolean {
+  if (typeof window !== "undefined" && (window as { superhiveDesktop?: unknown }).superhiveDesktop)
+    return false;
+  return REMOTE_UA_TOKEN.test(userAgent);
+}
+
+/** 请客户端弹的一条：标题前客户端会加服务器名；同一个房间、同一个 tag 只留一条 */
+export type ToastAnnouncement = {
+  roomId: string;
+  title: string;
+  body: string;
+  tag: string;
+  /** 停下来等人的（等你回答、要放行）：系统允许的话一直留在屏幕上 */
+  waiting: boolean;
+};
+
+/**
+ * 请客户端替这一页弹一条系统通知（见 desktopToastAvailable）。人正看着那个房间时客户端不弹；点了通知客户端自己打开这个房间。
+ * 房间、tag 不像样时不发，返回 false
+ */
+export function announceToast(toast: ToastAnnouncement): boolean {
+  if (!ROOM_ID.test(toast.roomId) || !TOAST_TAG.test(toast.tag)) return false;
+  console.debug(
+    roomsMessage({
+      kind: "toast",
+      roomId: toast.roomId,
+      // 客户端那边还会再截一次（标题 120、正文 240 个字），这里先截掉明显过长的
+      title: Array.from(toast.title).slice(0, 200).join(""),
+      body: Array.from(toast.body).slice(0, 400).join(""),
+      tag: toast.tag,
+      waiting: toast.waiting,
+    }),
+  );
+  return true;
+}
+
+/** 请客户端收掉替这一页弹的那条（答完了、放行了、看过了） */
+export function announceToastClose(roomId: string, tag: string): void {
+  if (!ROOM_ID.test(roomId) || !TOAST_TAG.test(tag)) return;
+  console.debug(roomsMessage({ kind: "toast-close", roomId, tag }));
 }
 
 /** 嵌在别人的桌面端主窗口里时，顶栏的「收起左侧栏」切的是主窗口的左侧栏：告诉桌面端一声（见 embed-mode.ts） */
