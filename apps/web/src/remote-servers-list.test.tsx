@@ -726,7 +726,7 @@ describe("浏览器里（网页版）：本机 Hive 记着的你以访客身份�
     expect(guestRooms.list).toHaveBeenCalledTimes(calls);
   });
 
-  it("轮询：本机 Hive 太旧（没有 @ 摘要）时 30 秒一次；会推事件的放宽到 2 分钟", async () => {
+  it("轮询：本机 Hive 太旧（没有 @ 摘要）时 30 秒一次；每一台都连着后台连接的放宽到 2 分钟", async () => {
     vi.useFakeTimers();
     try {
       const old = installHive();
@@ -740,7 +740,13 @@ describe("浏览器里（网页版）：本机 Hive 记着的你以访客身份�
       expect(old.guestRooms.mentions).toHaveBeenCalledTimes(1);
       cleanup();
 
-      const live = installHive();
+      // 后台连接连着的（full、basic 档，报了还没看的条数）：变了会推，轮询只是兜底
+      const linked: GuestServer[] = hiveServers.map((server, index) => ({
+        ...server,
+        tier: index === 0 ? "full" : "basic",
+        mentions: 0,
+      }));
+      const live = installHive(linked);
       render(<Harness local={live.local} />);
       await act(async () => undefined);
       expect(live.guestRooms.list).toHaveBeenCalledTimes(1);
@@ -749,6 +755,20 @@ describe("浏览器里（网页版）：本机 Hive 记着的你以访客身份�
       await act(async () => vi.advanceTimersByTime(GUEST_ROOMS_LIVE_POLL_MS - 30_000));
       expect(live.guestRooms.list).toHaveBeenCalledTimes(2);
       expect(live.guestRooms.mentions).toHaveBeenCalledTimes(2);
+      cleanup();
+
+      // 有一台是太新的档位（没有后台连接）、或本机 Hive 没开后台连接（沙箱预览，不报条数）：照旧 30 秒
+      for (const list of [
+        [linked[0]!, { ...linked[1]!, tier: "too-new" as const }],
+        hiveServers.map((server) => ({ ...server, tier: "full" as const })),
+      ]) {
+        const unlinked = installHive(list);
+        render(<Harness local={unlinked.local} />);
+        await act(async () => undefined);
+        await act(async () => vi.advanceTimersByTime(30_000));
+        expect(unlinked.guestRooms.list).toHaveBeenCalledTimes(2);
+        cleanup();
+      }
     } finally {
       vi.useRealTimers();
     }

@@ -76,6 +76,24 @@ export function withRemoteMentions(
   });
 }
 
+/**
+ * 本机 Hive 记着的每一台都有后台连接（变了会推 guest-rooms.changed）：侧栏的轮询可以放宽。
+ * 后台连接只连 full、basic 档的；太旧（legacy）、太新（too-new）的没有，未读只能靠轮询；
+ * 本机 Hive 没开后台连接（旧版本、沙箱预览）时也不报还没看的条数。身份结束的不再变，不算
+ */
+export function hiveAllLinked(hive: readonly GuestServer[]): boolean {
+  return hive.every(
+    (server) =>
+      server.status === "ended" ||
+      ((server.tier === "full" || server.tier === "basic") && server.mentions !== undefined),
+  );
+}
+
+/** 标题、开关上写的 Hive 名字：没起过名字的都叫 SuperHive（默认名），几台放在一起分不清，就写地址 */
+export function hiveLabel(name: string | undefined, host: string): string {
+  return name && name !== "SuperHive" ? name : host;
+}
+
 /** guest-rooms.changed 带来的一台换进列表（按编号认，没有编号的按地址；新的一台加在最后） */
 export function replaceGuestServer(
   current: readonly GuestServer[] | undefined,

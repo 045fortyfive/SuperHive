@@ -47,6 +47,7 @@ import { useLongPress } from "./long-press";
 import { onGuestRoomsChanged, sanitizeGuestServers } from "./guest-rooms-api";
 import { onRemoteRoomsEvent } from "./remote-rooms-events";
 import {
+  hiveAllLinked,
   mergeRemoteMentions,
   replaceGuestServer,
   withRemoteMentions,
@@ -263,7 +264,7 @@ export function useRemoteServers(local: LocalAgentsStateLite | undefined): Remot
   /** undefined：还没拉到（或旧版 Server 没有这一块） */
   const [hive, setHive] = useState<GuestServer[]>();
   const [mentions, setMentions] = useState<RemoteMention[]>([]);
-  /** 本机 Hive 有后台连接、会推 guest-rooms.changed：轮询放宽到 2 分钟 */
+  /** 本机 Hive 有 @ 摘要的接口（会推 guest-rooms.changed）：每一台都连着后台连接时轮询放宽到 2 分钟 */
   const [live, setLive] = useState(false);
   const hiveRefresh = useRef<() => void>(() => undefined);
   useEffect(() => {
@@ -325,14 +326,16 @@ export function useRemoteServers(local: LocalAgentsStateLite | undefined): Remot
       offEvents();
     };
   }, [guestApi]);
+  // 有一台没有后台连接（太旧、太新的档位，沙箱预览）：它的未读只能靠轮询，照旧 30 秒
+  const relaxed = live && hiveAllLinked(hive ?? []);
   useEffect(() => {
     if (!guestApi) return;
     const timer = window.setInterval(
       () => hiveRefresh.current(),
-      live ? GUEST_ROOMS_LIVE_POLL_MS : GUEST_ROOMS_POLL_MS,
+      relaxed ? GUEST_ROOMS_LIVE_POLL_MS : GUEST_ROOMS_POLL_MS,
     );
     return () => window.clearInterval(timer);
-  }, [guestApi, live]);
+  }, [guestApi, relaxed]);
   const setPushMentions = useMemo(
     () =>
       guestApi

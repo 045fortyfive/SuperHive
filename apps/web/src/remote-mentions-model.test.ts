@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { GuestServer, RemoteMention } from "@superhive/protocol";
 import {
   REMOTE_MENTIONS_PER_SERVER,
+  hiveAllLinked,
+  hiveLabel,
   mergeRemoteMentions,
   remoteMentionRoomIds,
   replaceGuestServer,
@@ -126,6 +128,27 @@ describe("replaceGuestServer", () => {
     const legacy = server({ key: "" });
     expect(replaceGuestServer([legacy], { ...legacy, name: "改了名" })[0]!.name).toBe("改了名");
     expect(replaceGuestServer(undefined, first)).toEqual([first]);
+  });
+});
+
+describe("hiveAllLinked：侧栏轮询能不能放宽", () => {
+  it("每一台都是 full、basic 档且报了条数才算；身份结束的不管；太旧、太新、没报条数的不算", () => {
+    expect(hiveAllLinked([])).toBe(true);
+    expect(hiveAllLinked([server({ tier: "full", mentions: 0 })])).toBe(true);
+    expect(
+      hiveAllLinked([server({ tier: "basic", mentions: 2 }), server({ status: "ended" })]),
+    ).toBe(true);
+    expect(hiveAllLinked([server({ tier: "too-new", mentions: 0 })])).toBe(false);
+    expect(hiveAllLinked([server({ tier: "legacy" })])).toBe(false);
+    expect(hiveAllLinked([server({ tier: "full" })])).toBe(false);
+  });
+});
+
+describe("hiveLabel", () => {
+  it("没起过名字（默认的 SuperHive）、没名字的写地址", () => {
+    expect(hiveLabel("小明的 Hive", "10.0.0.2:8787")).toBe("小明的 Hive");
+    expect(hiveLabel("SuperHive", "10.0.0.2:8787")).toBe("10.0.0.2:8787");
+    expect(hiveLabel(undefined, "10.0.0.2:8787")).toBe("10.0.0.2:8787");
   });
 });
 

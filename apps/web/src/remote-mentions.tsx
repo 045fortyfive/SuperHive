@@ -18,7 +18,7 @@ import { SettingsSwitch } from "./settings-switch";
 import { playNotificationTone, showBrowserNotification } from "./browser-notify";
 import { pageLooking } from "./system-notify";
 import { onRemoteRoomsEvent } from "./remote-rooms-events";
-import { roomsJustRead } from "./remote-mentions-model";
+import { hiveLabel, roomsJustRead } from "./remote-mentions-model";
 import { listAllImConnections } from "./im-api";
 import type { ContextMenuItem } from "./context-menu";
 import type { MessageNotificationMode } from "./app-storage";
@@ -111,7 +111,11 @@ export function useRemoteMentionAlerts({
         const toast: RemoteMentionToast = {
           id: `${mention.key}/${mention.messageId}`,
           mention,
-          hiveName: event.hiveName ?? server?.name ?? server?.host ?? mention.key,
+          // 和设置那一组一样：没起过名字（默认的 SuperHive）写地址
+          hiveName: hiveLabel(
+            event.hiveName ?? server?.name,
+            server?.host ?? event.hiveName ?? mention.key,
+          ),
           // 本机 Hive 还不知道这个房间时写的是「# 房间ID」：标题里自己加 #，这里去掉
           roomName: event.roomName.replace(/^#\s*/, "") || mention.roomId,
         };
@@ -354,7 +358,13 @@ export function RemoteMentionsSettingsGroup({
     let alive = true;
     void listAllImConnections(base, token).then(
       (connections) =>
-        alive && setFeishu(connections.some((connection) => connection.channel === "feishu")),
+        // 暂停了的连接本机 Hive 不往里推（ImHub 的 ownerConnections），不算连着
+        alive &&
+        setFeishu(
+          connections.some(
+            (connection) => connection.channel === "feishu" && connection.status !== "paused",
+          ),
+        ),
       // 问不到：不拦着，开关照常能点
       () => undefined,
     );
@@ -398,10 +408,10 @@ export function RemoteMentionsSettingsGroup({
             key={server.key}
             checked={server.pushMentions}
             disabled={feishu === false || server.status === "ended"}
-            label={t("{0}：@ 我时推到飞书私聊", {
-              0: server.name && server.name !== "SuperHive" ? server.name : server.host,
-            })}
-            {...(server.name && server.name !== "SuperHive" ? { description: server.host } : {})}
+            label={t("{0}：@ 我时推到飞书私聊", { 0: hiveLabel(server.name, server.host) })}
+            {...(hiveLabel(server.name, server.host) !== server.host
+              ? { description: server.host }
+              : {})}
             onChange={(checked) => void toggle(server, checked)}
           />
         ))}

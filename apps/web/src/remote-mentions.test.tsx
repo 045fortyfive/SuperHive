@@ -185,6 +185,15 @@ describe("useRemoteMentionAlerts", () => {
     expect(other.result.current.toasts[0]!.hiveName).toBe("10.0.0.2:8787");
   });
 
+  it("没起过名字的 Hive（默认叫 SuperHive）：提示里写地址，和设置那一组一样", () => {
+    const unnamed = [{ ...hive[0]!, name: "SuperHive" }];
+    const { result } = setup({
+      remote: { hive: unnamed, groups: buildRemoteGroups([], [], unnamed), shown: undefined },
+    });
+    act(() => emitRemoteRoomsEvent(mentionEvent(mention(), { hiveName: "SuperHive" })));
+    expect(result.current.toasts[0]!.hiveName).toBe("10.0.0.2:8787");
+  });
+
   it("消息通知关了：只留提示，不响、不弹；提示音关了：不响", () => {
     const { result } = setup({
       preferences: { messageNotifications: "off", notificationSound: true },
@@ -475,10 +484,20 @@ describe("RemoteMentionsSettingsGroup：设置 →「通知」里「别人的服
     expect((toggle as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it("没连飞书：开关灰着，写「连上飞书以后才会推」", async () => {
+  it("没连飞书、飞书连接都暂停了（本机 Hive 不往暂停的推）：开关灰着，写「连上飞书以后才会推」", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => new Response(JSON.stringify({ connections: [] }))),
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              connections: [
+                { channel: "feishu", status: "paused" },
+                { channel: "wechat", status: "connected" },
+              ],
+            }),
+          ),
+      ),
     );
     render(
       <RemoteMentionsSettingsGroup local={local(api(hive))} im={{ base: "", authToken: "t" }} />,
