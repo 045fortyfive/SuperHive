@@ -6,10 +6,12 @@
  */
 import {
   REMOTE_KEY_PATTERN,
+  remoteMentionSchema,
   remoteTierSchema,
   type GuestRoomsOpenResponse,
   type GuestServer,
   type GuestServersResponse,
+  type RemoteMention,
 } from "@superhive/protocol";
 
 export type GuestRoomsApi = {
@@ -29,6 +31,13 @@ export type GuestRoomsApi = {
   open(origin: string, roomId: string): Promise<GuestRoomsOpenResponse>;
   /** 忘掉这台服务器：本机 Hive 记的身份和房间都删掉 */
   forget(origin: string): Promise<void>;
+  /**
+   * 最近 @ 你的（后台连接记的，新的在前，每台最多 50 条，含已经看过的）：网页刚打开时拿一次，之后靠 remote.mention。
+   * 本机 Hive 比网页旧、没有后台连接时 404
+   */
+  mentions(): Promise<RemoteMention[]>;
+  /** 这台的人 @ 你时推不推到飞书私聊；回这台的新样子（本机 Hive 忘了这台时 404） */
+  setPushMentions(key: string, enabled: boolean): Promise<GuestServer | undefined>;
 };
 
 type Request = (path: string, init?: RequestInit) => Promise<Response>;
@@ -55,7 +64,35 @@ export function createGuestRoomsApi(request: Request): GuestRoomsApi {
     forget: async (origin) => {
       await post("/api/local/guest-rooms/forget", { origin });
     },
+    mentions: async () =>
+      sanitizeRemoteMentions(
+        (
+          (await (await request("/api/local/guest-rooms/mentions")).json()) as {
+            mentions?: unknown;
+          }
+        ).mentions,
+      ),
+    setPushMentions: async (key, enabled) =>
+      sanitizeGuestServers([
+        (
+          (await (
+            await request("/api/local/guest-rooms/push-mentions", {
+              method: "PUT",
+              body: JSON.stringify({ key, enabled }),
+            })
+          ).json()) as { server?: unknown }
+        ).server,
+      ])[0],
   };
+}
+
+/** 本机 Hive 回的 @ 你的摘要再核一遍格式：不对的那条不要（名字、正文只当纯文本显示） */
+export function sanitizeRemoteMentions(value: unknown): RemoteMention[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item: unknown) => {
+    const parsed = remoteMentionSchema.safeParse(item);
+    return parsed.success ? [parsed.data] : [];
+  });
 }
 
 const changeListeners = new Set<() => void>();

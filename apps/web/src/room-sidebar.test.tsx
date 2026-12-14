@@ -1140,6 +1140,9 @@ describe("sidebar 里别人的房间", () => {
       refreshJoins: vi.fn(),
       forget: vi.fn(async () => undefined),
       canForget: true,
+      hive: undefined,
+      mentions: [],
+      setPushMentions: undefined,
     };
   };
 

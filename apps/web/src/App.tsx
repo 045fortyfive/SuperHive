@@ -164,6 +164,12 @@ import {
 } from "./desktop-rooms-report";
 import { useRemoteServers } from "./remote-servers-list";
 import {
+  RemoteMentionToasts,
+  remoteMentionEntry,
+  remoteMentionMenuItems,
+  useRemoteMentionAlerts,
+} from "./remote-mentions";
+import {
   confirmLeaveRemoteJoin,
   remoteAgentRoomMenu,
   remoteJoinActionError,
@@ -502,6 +508,12 @@ export function App({
     messageNotifications,
     notificationSound,
     presenceNotifications,
+  });
+  // 别人房间里 @ 你的（本机 Hive 推来的 remote.mention）：右下角提示、提示音、系统通知，见 remote-mentions.tsx
+  const remoteMentions = useRemoteMentionAlerts({
+    remote,
+    preferencesRef: notificationPreferencesRef,
+    onOpen: (mention) => openRemoteMention(mention),
   });
   const membersCloseRef = useRef<HTMLButtonElement>(null);
   const roomsCloseRef = useRef<HTMLButtonElement>(null);
@@ -2392,6 +2404,8 @@ export function App({
               },
             ]
           : []),
+        // 本机 Hive 记着这台：@ 我时推到飞书私聊（remote-mentions.tsx）
+        ...remoteMentionMenuItems(entry, remote, setError),
         "separator",
         {
           label: t("忘掉这个服务器…"),
@@ -2400,6 +2414,15 @@ export function App({
         },
       ],
     });
+  }
+
+  /**
+   * 点了别人房间里 @ 你的提示、系统通知：打开那个房间。块 E 的 `#@编号/房间`（用本机界面打开、跳到 messageId 那条）
+   * 合进来以后接到这里；现在照侧栏点那一行的打开方式（主窗口右边、新标签页，本机 Hive 记着的先要交接码）
+   */
+  function openRemoteMention(mention: { key: string; roomId: string; messageId: string }) {
+    const entry = remoteMentionEntry(remote, mention.key, mention.roomId);
+    if (entry) remote.openRoom(entry);
   }
 
   /**
@@ -3768,6 +3791,12 @@ export function App({
           onOpen={attention.open}
           onDismiss={attention.dismissToast}
           onDismissAll={attention.dismissAllToasts}
+        />
+        <RemoteMentionToasts
+          toasts={remoteMentions.toasts}
+          onOpen={remoteMentions.open}
+          onDismiss={remoteMentions.dismiss}
+          onDismissAll={remoteMentions.dismissAll}
         />
         <UpdateCorner {...(local.enabled ? { openProxySettings } : {})} />
         <TelemetryNotice
