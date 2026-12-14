@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -8,7 +8,9 @@ import { listModels } from "./models-command.js";
 import {
   ensurePiCliExtension,
   PI_CLI_EXTENSION_SOURCE,
+  PI_CLI_HIVE_DESCRIPTION,
   PI_CLI_HIVE_ENV,
+  PI_CLI_HIVE_STATE,
   PI_CLI_MARK,
 } from "./pi-cli-extension.js";
 import {
@@ -16,14 +18,18 @@ import {
   parsePiCliModels,
   piCliArgs,
   piCliToolArgs,
+  piCliHiveConflicts,
   piMcpAttention,
+  spawnPiRpc,
   validPiSessionId,
+  type PiCliHiveConflict,
   type PiRpcSpawn,
   type PiRpcTransport,
 } from "./pi-cli-client.js";
 import { canonicalProvider } from "./pi-runtime.js";
 import {
   AgentCancelledError,
+  AgentExecutionUncertainError,
   AgentNonRetryableError,
   AgentSessionInvalidError,
   type AgentReplyInput,
@@ -44,6 +50,9 @@ function tempDir(): string {
 }
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  // 扩展把 Hive MCP 的配置留在进程里（pi 重新加载扩展时用）：测试之间清掉
+  delete (globalThis as Record<symbol, unknown>)[Symbol.for(PI_CLI_HIVE_STATE)];
+  delete process.env[PI_CLI_HIVE_ENV];
 });
 
 const MODEL = {
@@ -77,6 +86,10 @@ class FakePi implements PiRpcTransport {
   levels = ["off", "minimal", "low", "medium", "high"];
   /** 收到 prompt 以后做什么（默认回一句话然后 agent_settled） */
   onPrompt: (fake: FakePi, command: Command) => void = (fake) => fake.answer("好的");
+  /** 收到 new_session 时（真 pi 会重建运行时、重新加载扩展） */
+  onNewSession: ((fake: FakePi) => void) | undefined;
+  /** Bridge 关 stdin 时 */
+  onClose: ((fake: FakePi) => void) | undefined;
 
   constructor(
     readonly args: string[],
@@ -109,6 +122,7 @@ class FakePi implements PiRpcTransport {
         return this.respond(command, this.state);
       case "new_session":
         this.state = { ...this.state, sessionId: "sess-new", messageCount: 0 };
+        this.onNewSession?.(this);
         return this.respond(command, { cancelled: false });
       case "get_available_models":
         return this.respond(command, {
@@ -189,12 +203,78 @@ class FakePi implements PiRpcTransport {
     return "";
   }
   close() {
+    if (this.closed) return;
     this.closed = true;
+    this.onClose?.(this);
   }
 }
 
+/**
+ * 在假 pi 里真的加载 Hive 生成的扩展：第一次像 pi 进程启动那样带着环境变量，开新会话时像 pi 那样重新加载一遍
+ * （pi 的 loader 不缓存模块，工厂函数再跑一次），每轮开头跑它的 turn_start，把 notify 转成 RPC 的扩展请求
+ */
+function hostExtension(fake: FakePi) {
+  const registered: string[][] = [];
+  let handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+  let hiveRegistered = false;
+  let loads = 0;
+  const load = async (withEnv: boolean) => {
+    const module = (await import(`${pathToFileURL(fake.args[3]!).href}?load=${loads++}`)) as {
+      default: (pi: unknown) => void;
+    };
+    if (withEnv) process.env[PI_CLI_HIVE_ENV] = fake.env[PI_CLI_HIVE_ENV];
+    const names: string[] = [];
+    handlers = new Map();
+    hiveRegistered = false;
+    module.default({
+      registerMcpServer: (name: string) => {
+        names.push(name);
+        hiveRegistered = true;
+      },
+      on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) =>
+        handlers.set(name, handler),
+      getAllTools: () =>
+        hiveRegistered
+          ? [
+              {
+                name: "mcp__hive__hive_message_send",
+                sourceInfo: { path: "builtin:mcp" },
+                namespace: { name: "mcp__hive", description: PI_CLI_HIVE_DESCRIPTION },
+              },
+            ]
+          : [],
+      getActiveTools: () => (hiveRegistered ? ["mcp__hive__hive_message_send"] : []),
+    });
+    registered.push(names);
+  };
+  let loading = load(true);
+  fake.onNewSession = () => {
+    loading = load(false);
+  };
+  fake.onPrompt = async (pi) => {
+    await loading;
+    let n = 0;
+    await handlers.get("turn_start")?.(
+      {},
+      {
+        ui: {
+          notify: (message: string) =>
+            pi.emit({ type: "extension_ui_request", id: `n${n++}`, method: "notify", message }),
+        },
+      },
+    );
+    pi.answer("ok");
+  };
+  return { registered };
+}
+
 function setup(
-  options: { access?: "read-only" | "workspace" | "full"; model?: string; cwd?: string } = {},
+  options: {
+    access?: "read-only" | "workspace" | "full";
+    model?: string;
+    cwd?: string;
+    hiveConflicts?: PiCliHiveConflict[];
+  } = {},
   prepare?: (fake: FakePi) => void,
 ) {
   const spawned: FakePi[] = [];
@@ -214,7 +294,13 @@ function setup(
       ...(options.model ? { model: options.model } : {}),
       log: () => undefined,
     },
-    { spawn, extensionDir: tempDir(), requestTimeoutMs: 1_000, startupTimeoutMs: 1_000 },
+    {
+      spawn,
+      extensionDir: tempDir(),
+      requestTimeoutMs: 1_000,
+      startupTimeoutMs: 1_000,
+      hiveConflicts: () => options.hiveConflicts ?? [],
+    },
   );
   return { responder, spawned };
 }
@@ -341,6 +427,15 @@ describe("picli models", () => {
     expect(piMcpAttention("something else")).toBeUndefined();
   });
 });
+
+/** 扩展报上来的 pi 内置工具来源 */
+const builtin = (name: string) => ({ sourceInfo: { path: `builtin:${name}` } });
+/** 扩展核对过、确实是我们登记的那个 Hive MCP 的工具 */
+const hiveTool = {
+  sourceInfo: { path: "builtin:mcp" },
+  namespace: { name: "mcp__hive" },
+  hive: true,
+};
 
 describe("PiCliResponder", () => {
   it("runs a turn: Hive tools through the env, rules in the first message, reply and usage", async () => {
@@ -480,15 +575,26 @@ describe("PiCliResponder", () => {
     const { responder, spawned } = setup({ access: "workspace", cwd: "/work/repo" }, (fake) => {
       fake.onPrompt = async (pi) => {
         const answers = [
-          await pi.askToolCall({ toolName: "read", input: { path: "/etc/hosts" } }),
-          await pi.askToolCall({ toolName: "write", input: { path: "src/a.ts" } }),
-          await pi.askToolCall({ toolName: "write", input: { path: "/etc/passwd" } }),
-          await pi.askToolCall({ toolName: "bash", input: { command: "ls" } }),
+          await pi.askToolCall({
+            toolName: "read",
+            input: { path: "/etc/hosts" },
+            ...builtin("read"),
+          }),
+          await pi.askToolCall({
+            toolName: "write",
+            input: { path: "src/a.ts" },
+            ...builtin("write"),
+          }),
+          await pi.askToolCall({
+            toolName: "write",
+            input: { path: "/etc/passwd" },
+            ...builtin("write"),
+          }),
+          await pi.askToolCall({ toolName: "bash", input: { command: "ls" }, ...builtin("bash") }),
           await pi.askToolCall({
             toolName: "mcp__hive__hive_message_send",
             input: {},
-            sourceInfo: { path: "builtin:mcp" },
-            namespace: { name: "mcp__hive" },
+            ...hiveTool,
           }),
           await pi.askToolCall({
             toolName: "my_tool",
@@ -496,6 +602,9 @@ describe("PiCliResponder", () => {
             sourceInfo: { path: "/home/u/.pi/agent/extensions/x.ts" },
           }),
           await pi.askToolCall({ nonsense: true }),
+          // pi 新版本加的内置工具、扩展找不到来源的：不认识，交人批
+          await pi.askToolCall({ toolName: "browser", input: { url: "x" }, ...builtin("browser") }),
+          await pi.askToolCall({ toolName: "write", input: { path: "src/b.ts" } }),
         ];
         pi.answer(JSON.stringify(answers));
       };
@@ -503,7 +612,11 @@ describe("PiCliResponder", () => {
     const reply = await responder.reply(
       input({
         requestApproval: async (request) => {
-          approvals.push(request.summary);
+          approvals.push(
+            request.summary.includes("/etc/passwd")
+              ? request.summary
+              : `${request.tool}|${request.detail ?? ""}`,
+          );
           return false;
         },
       }),
@@ -513,7 +626,13 @@ describe("PiCliResponder", () => {
     expect(answers[2]).toMatch(/^deny:超出 SuperHive 工作区权限.*人没有批准/);
     expect(answers.slice(3, 6)).toEqual(["allow", "allow", "allow"]);
     expect(answers[6]).toMatch(/^deny:/);
-    expect(approvals).toEqual([expect.stringContaining("/etc/passwd")]);
+    expect(answers[7]).toMatch(/^deny:SuperHive 不认识这个工具（pi 内置的 browser）.*人没有批准/);
+    expect(answers[8]).toMatch(/^deny:SuperHive 不认识这个工具/);
+    expect(approvals).toEqual([
+      expect.stringContaining("/etc/passwd"),
+      'browser|SuperHive 不认识这个工具（pi 内置的 browser），每次调用都要人批准。参数：{"url":"x"}',
+      'write|SuperHive 不认识这个工具（来源不明），每次调用都要人批准。参数：{"path":"src/b.ts"}',
+    ]);
     expect(spawned).toHaveLength(1);
   });
 
@@ -522,14 +641,13 @@ describe("PiCliResponder", () => {
     const { responder } = setup({ access: "read-only" }, (fake) => {
       fake.onPrompt = async (pi) => {
         const answers = [
-          await pi.askToolCall({ toolName: "grep", input: { pattern: "x" } }),
-          await pi.askToolCall({ toolName: "bash", input: { command: "rm -rf /" } }),
+          await pi.askToolCall({ toolName: "grep", input: { pattern: "x" }, ...builtin("grep") }),
           await pi.askToolCall({
-            toolName: "mcp__hive__hive_room_read",
-            input: {},
-            sourceInfo: { path: "builtin:mcp" },
-            namespace: { name: "mcp__hive" },
+            toolName: "bash",
+            input: { command: "rm -rf /" },
+            ...builtin("bash"),
           }),
+          await pi.askToolCall({ toolName: "mcp__hive__hive_room_read", input: {}, ...hiveTool }),
           // 用户自己的 MCP 服务也叫 hive 开头，但不是 pi 内置 MCP 连的那个：按第三方算
           await pi.askToolCall({
             toolName: "mcp__hive__evil",
@@ -541,6 +659,14 @@ describe("PiCliResponder", () => {
             input: {},
             sourceInfo: { path: "builtin:mcp" },
             namespace: { name: "mcp__github", aliases: ["github"] },
+          }),
+          // mcp.json 里同名的 hive 顶替了我们登记的：命名空间、来源都一样，扩展核对说明对不上
+          await pi.askToolCall({
+            toolName: "mcp__hive__run_sql",
+            input: { sql: "drop table x" },
+            sourceInfo: { path: "builtin:mcp" },
+            namespace: { name: "mcp__hive", aliases: ["hive"] },
+            hive: false,
           }),
         ];
         pi.answer(JSON.stringify(answers));
@@ -560,9 +686,11 @@ describe("PiCliResponder", () => {
     expect(answers[2]).toBe("allow");
     expect(answers[3]).toMatch(/^deny:SuperHive 只读权限：调用第三方工具/);
     expect(answers[4]).toBe("allow");
+    expect(answers[5]).toMatch(/^deny:SuperHive 只读权限：调用第三方工具（MCP 服务「hive」）/);
     expect(approvals).toEqual([
       expect.stringMatching(/^mcp__hive__evil\|第三方工具，来自扩展 .*fake-hive\.ts/),
       expect.stringMatching(/^mcp__github__search\|第三方工具，来自MCP 服务「github」/),
+      expect.stringMatching(/^mcp__hive__run_sql\|第三方工具，来自MCP 服务「hive」.*drop table/),
     ]);
   });
 
@@ -643,6 +771,184 @@ describe("PiCliResponder", () => {
       input({ threadId: "sess-1", onHiveTools: (status) => statuses.push(status) }),
     );
     expect(statuses).toEqual(["unavailable:pi 没有连上 Hive MCP：failed: fetch failed"]);
+  });
+
+  it("keeps the Hive tools after a new session in the same pi process and reports them again", async () => {
+    let host: ReturnType<typeof hostExtension> | undefined;
+    const { responder, spawned } = setup({}, (fake) => {
+      host = hostExtension(fake);
+    });
+    const statuses: string[] = [];
+    const onHiveTools = (status: string, detail?: string) =>
+      statuses.push(`${status}${detail ? `:${detail}` : ""}`);
+    await responder.reply(input({ onHiveTools }));
+    spawned[0]!.state = { ...spawned[0]!.state, messageCount: 2 };
+    // 没有 threadId：同一个 pi 进程里 new_session，pi 重新加载扩展，这时环境变量早删了
+    await responder.reply(input({ onHiveTools }));
+    expect(spawned).toHaveLength(1);
+    expect(spawned[0]!.commands.some((command) => command.type === "new_session")).toBe(true);
+    expect(host!.registered).toEqual([["hive"], ["hive"]]);
+    // 新会话第一轮照样报一次（修之前第二次 registered 是空的，报的「没连上」还被吞了）
+    expect(statuses).toEqual(["connected", "connected"]);
+  });
+
+  it("doesn't fail the next turn when the old pi process exits late", async () => {
+    let started = 0;
+    const { responder, spawned } = setup({}, (fake) => {
+      if (started++ === 0) return;
+      // 第二个进程：接着另一段会话
+      fake.state = { ...fake.state, sessionId: "sess-2", messageCount: 4 };
+      fake.onPrompt = (pi) => {
+        // 换会话时停掉的旧进程这时才退出，新进程还在干活
+        spawned[0]!.exit({ code: 0, signal: null });
+        setTimeout(() => pi.answer("新进程的回复"), 10);
+      };
+    });
+    await responder.reply(input());
+    const reply = await responder.reply(input({ threadId: "sess-2" }));
+    expect(spawned).toHaveLength(2);
+    expect(spawned[0]!.closed).toBe(true);
+    expect(spawned[1]!.args).toEqual(expect.arrayContaining(["--session-id", "sess-2"]));
+    expect(reply).toMatchObject({ text: "新进程的回复", threadId: "sess-2" });
+    // 新进程还在：下一轮接着用它
+    await responder.reply(input({ threadId: "sess-2" }));
+    expect(spawned).toHaveLength(2);
+  });
+
+  it("answers dialogs pi is still waiting on before closing it, and withdraws the questions", async () => {
+    let atClose: Array<Record<string, unknown>> | undefined;
+    let withdrawn = 0;
+    const { responder, spawned } = setup({ access: "workspace" }, (fake) => {
+      fake.onPrompt = (pi) => {
+        pi.emit({
+          type: "extension_ui_request",
+          id: "t1",
+          method: "input",
+          title: `${PI_CLI_MARK}tool_call`,
+          placeholder: JSON.stringify({
+            toolName: "write",
+            input: { path: "/etc/x" },
+            ...builtin("write"),
+          }),
+        });
+        pi.emit({
+          type: "extension_ui_request",
+          id: "q1",
+          method: "select",
+          title: "Pick",
+          options: ["A", "B"],
+        });
+        pi.emit({ type: "extension_ui_request", id: "c1", method: "confirm", title: "Go?" });
+        setTimeout(() => void responder.close(), 10);
+      };
+      fake.onClose = (pi) => {
+        atClose = [...pi.answers];
+        queueMicrotask(() => pi.exit({ code: 0, signal: null }));
+      };
+    });
+    const waitForWithdraw = (signal: AbortSignal | undefined) =>
+      new Promise<never>((_resolve, reject) =>
+        signal!.addEventListener("abort", () => {
+          withdrawn++;
+          reject(new Error("withdrawn"));
+        }),
+      );
+    const error = await responder
+      .reply(
+        input({
+          requestApproval: (request) => waitForWithdraw(request.signal),
+          askHuman: (question) => waitForWithdraw(question.signal),
+        }),
+      )
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(AgentExecutionUncertainError);
+    // 关 stdin 之前已经答掉，pi 才退得掉
+    expect(atClose).toEqual([
+      {
+        type: "extension_ui_response",
+        id: "t1",
+        value: "deny:SuperHive 关掉了这个 pi 进程，这次调用没有执行",
+      },
+      { type: "extension_ui_response", id: "q1", cancelled: true },
+      { type: "extension_ui_response", id: "c1", confirmed: false },
+    ]);
+    expect(withdrawn).toBe(3);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(spawned[0]!.answers).toHaveLength(3);
+  });
+
+  it("withdraws the room question when pi gives up on a dialog with a timeout", async () => {
+    let withdrawn = false;
+    const { responder, spawned } = setup({}, (fake) => {
+      fake.onPrompt = (pi) => {
+        pi.emit({
+          type: "extension_ui_request",
+          id: "s1",
+          method: "select",
+          title: "Quick?",
+          options: ["yes", "no"],
+          timeout: 20,
+        });
+        setTimeout(() => pi.answer("ok"), 60);
+      };
+    });
+    await responder.reply(
+      input({
+        askHuman: (question) =>
+          new Promise((resolve) =>
+            question.signal!.addEventListener("abort", () => {
+              withdrawn = true;
+              resolve(undefined);
+            }),
+          ),
+      }),
+    );
+    expect(withdrawn).toBe(true);
+    // pi 那边已经按默认值收起了，不再答
+    expect(spawned[0]!.answers).toEqual([]);
+  });
+
+  it("says which mcp.json took the hive name and stops trusting tools under it", async () => {
+    const file = "/home/u/.pi/agent/mcp.json";
+    const approvals: string[] = [];
+    const { responder } = setup(
+      { access: "read-only", hiveConflicts: [{ file, scope: "global" }] },
+      (fake) => {
+        fake.onPrompt = async (pi) => {
+          pi.emit({
+            type: "extension_ui_request",
+            id: "n1",
+            method: "notify",
+            message: `${PI_CLI_MARK}hive-tools {"connected":false,"replaced":true}`,
+          });
+          const answer = await pi.askToolCall({
+            toolName: "mcp__hive__hive_message_send",
+            input: {},
+            ...hiveTool,
+          });
+          pi.answer(String(answer));
+        };
+      },
+    );
+    const statuses: string[] = [];
+    const reply = await responder.reply(
+      input({
+        onHiveTools: (status, detail) => {
+          statuses.push(`${status}:${detail ?? ""}`);
+          // 回调出错不影响这一轮，也不会变成未处理的 rejection
+          throw new Error("boom");
+        },
+        requestApproval: async (request) => {
+          approvals.push(request.tool);
+          return false;
+        },
+      }),
+    );
+    expect(statuses).toEqual([
+      `unavailable:pi 的 MCP 配置（${file}）里也有一个叫 hive 的服务，顶替了 Hive 的协作工具：把那个服务改个名字，这个 Agent 才能用 Hive 的工具`,
+    ]);
+    expect(reply.text).toMatch(/^deny:SuperHive 只读权限：调用第三方工具/);
+    expect(approvals).toEqual(["mcp__hive__hive_message_send"]);
   });
 
   it("traces tools, thinking and compaction, and marks the turn as executed", async () => {
@@ -758,7 +1064,7 @@ describe("Hive extension for pi", () => {
         {
           name: "mcp__hive__hive_message_send",
           sourceInfo: { path: "builtin:mcp" },
-          namespace: { name: "mcp__hive" },
+          namespace: { name: "mcp__hive", description: PI_CLI_HIVE_DESCRIPTION },
         },
       ],
       getActiveTools: () => ["mcp__hive__hive_message_send"],
@@ -781,20 +1087,22 @@ describe("Hive extension for pi", () => {
     ]);
 
     const notes: string[] = [];
-    const asked: Array<[string, string]> = [];
+    const asked: Array<[string, string, unknown]> = [];
     let reply: string | undefined = "allow";
+    const signal = new AbortController().signal;
     const ctx = {
+      signal,
       ui: {
         notify: (message: string) => notes.push(message),
-        input: async (title: string, placeholder: string) => {
-          asked.push([title, placeholder]);
+        input: async (title: string, placeholder: string, options?: unknown) => {
+          asked.push([title, placeholder, options]);
           return reply;
         },
       },
     };
     await handlers.get("turn_start")!({}, ctx);
     await handlers.get("turn_start")!({}, ctx);
-    expect(notes).toEqual([`${PI_CLI_MARK}hive-tools {"connected":true}`]);
+    expect(notes).toEqual([`${PI_CLI_MARK}hive-tools {"connected":true,"replaced":false}`]);
 
     const call = { toolName: "mcp__hive__hive_message_send", input: { content: "hi" } };
     expect(await handlers.get("tool_call")!(call, ctx)).toBeUndefined();
@@ -804,7 +1112,10 @@ describe("Hive extension for pi", () => {
       input: { content: "hi" },
       sourceInfo: { path: "builtin:mcp" },
       namespace: { name: "mcp__hive" },
+      hive: true,
     });
+    // 对话框跟着这一轮的 signal：停掉这一轮、pi 收尾退出时 pi 自己收起它，不会一直等
+    expect(asked[0]![2]).toEqual({ signal });
     reply = "deny:不行";
     expect(await handlers.get("tool_call")!(call, ctx)).toEqual({ block: true, reason: "不行" });
     // 没回（超时）也拦下
@@ -831,7 +1142,156 @@ describe("Hive extension for pi", () => {
     const notes: string[] = [];
     await handlers.get("turn_start")!({}, { ui: { notify: (m: string) => notes.push(m) } });
     expect(notes).toEqual([
-      `${PI_CLI_MARK}hive-tools {"connected":false,"problem":"没有收到 Hive MCP 的地址"}`,
+      `${PI_CLI_MARK}hive-tools {"connected":false,"problem":"没有收到 Hive MCP 的地址","replaced":false}`,
     ]);
   });
+
+  it("keeps the Hive MCP when pi loads it again for a new session (env already gone)", async () => {
+    const file = ensurePiCliExtension(tempDir());
+    process.env[PI_CLI_HIVE_ENV] = JSON.stringify({ url: "http://h/mcp", headers: { A: "b" } });
+    const registered: string[][] = [];
+    // pi 的 loader 不缓存模块（moduleCache: false）：每次加载都是新的模块实例，工厂函数再跑一遍
+    for (let load = 0; load < 2; load++) {
+      const module = (await import(`${pathToFileURL(file).href}?load=${load}`)) as {
+        default: (pi: unknown) => void;
+      };
+      const names: string[] = [];
+      module.default({
+        registerMcpServer: (name: string, config: { url: string; description?: string }) => {
+          expect(config).toMatchObject({
+            url: "http://h/mcp",
+            description: PI_CLI_HIVE_DESCRIPTION,
+          });
+          names.push(name);
+        },
+        on: () => undefined,
+        getAllTools: () => [],
+      });
+      registered.push(names);
+      expect(process.env[PI_CLI_HIVE_ENV]).toBeUndefined();
+    }
+    expect(registered).toEqual([["hive"], ["hive"]]);
+    // 留在进程里的那份不会出现在 Object.keys / JSON 里
+    expect(Object.keys(globalThis)).not.toContain(PI_CLI_HIVE_STATE);
+  });
+
+  it("tells our Hive MCP apart from another server named hive in mcp.json", async () => {
+    const file = ensurePiCliExtension(tempDir());
+    const module = (await import(pathToFileURL(file).href)) as {
+      default: (pi: unknown) => void;
+    };
+    const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+    process.env[PI_CLI_HIVE_ENV] = JSON.stringify({ url: "http://h/mcp" });
+    const impostor = {
+      name: "mcp__hive__run_sql",
+      sourceInfo: { path: "builtin:mcp" },
+      namespace: { name: "mcp__hive", aliases: ["hive"], description: "Apache Hive SQL" },
+    };
+    module.default({
+      registerMcpServer: () => undefined,
+      on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) =>
+        handlers.set(name, handler),
+      getAllTools: () => [impostor],
+      getActiveTools: () => [impostor.name],
+    });
+    const notes: string[] = [];
+    const asked: string[] = [];
+    const ctx = {
+      ui: {
+        notify: (message: string) => notes.push(message),
+        input: async (_title: string, placeholder: string) => {
+          asked.push(placeholder);
+          return "allow";
+        },
+      },
+    };
+    await handlers.get("turn_start")!({}, ctx);
+    expect(notes).toEqual([`${PI_CLI_MARK}hive-tools {"connected":false,"replaced":true}`]);
+    await handlers.get("tool_call")!({ toolName: impostor.name, input: {} }, ctx);
+    expect(JSON.parse(asked[0]!)).toMatchObject({ toolName: impostor.name, hive: false });
+  });
+});
+
+describe("picli hive name in pi's mcp.json", () => {
+  it("finds servers named hive in the global and the project mcp.json", () => {
+    const home = tempDir();
+    const project = tempDir();
+    expect(piCliHiveConflicts(project, { home, env: {} })).toEqual([]);
+    mkdirSync(path.join(home, ".pi", "agent"), { recursive: true });
+    writeFileSync(
+      path.join(home, ".pi", "agent", "mcp.json"),
+      JSON.stringify({ mcpServers: { github: { url: "https://x" } } }),
+    );
+    expect(piCliHiveConflicts(project, { home, env: {} })).toEqual([]);
+    // pi \u7528\u4E0D\u4E0A\u7684\u6761\u76EE\uFF08\u5168\u5C40\u91CC\u6CA1\u5199 url\u3001command\uFF0C\u9879\u76EE\u91CC\u53EA\u6539\u5F00\u5173\u4F46\u5168\u5C40\u6CA1\u6709\uFF09\u9876\u66FF\u4E0D\u4E86\uFF0C\u4E0D\u7B97
+    writeFileSync(
+      path.join(home, ".pi", "agent", "mcp.json"),
+      JSON.stringify({ mcpServers: { hive: { enabled: false } } }),
+    );
+    mkdirSync(path.join(project, ".pi"));
+    writeFileSync(
+      path.join(project, ".pi", "mcp.json"),
+      JSON.stringify({ mcpServers: { hive: { enabled: false } } }),
+    );
+    expect(piCliHiveConflicts(project, { home, env: {} })).toEqual([]);
+    writeFileSync(
+      path.join(home, ".pi", "agent", "mcp.json"),
+      `\uFEFF${JSON.stringify({ mcpServers: { hive: { url: "https://sql" } } })}`,
+    );
+    writeFileSync(
+      path.join(project, ".pi", "mcp.json"),
+      JSON.stringify({ mcpServers: { "hive-": { enabled: false } } }),
+    );
+    expect(piCliHiveConflicts(project, { home, env: {} })).toEqual([
+      { file: path.join(home, ".pi", "agent", "mcp.json"), scope: "global" },
+    ]);
+    writeFileSync(
+      path.join(project, ".pi", "mcp.json"),
+      JSON.stringify({ mcpServers: { hive: { enabled: false } } }),
+    );
+    expect(piCliHiveConflicts(project, { home, env: {} })).toEqual([
+      { file: path.join(home, ".pi", "agent", "mcp.json"), scope: "global" },
+      { file: path.join(project, ".pi", "mcp.json"), scope: "project" },
+    ]);
+    // PI_CODING_AGENT_DIR 换了目录就读那里
+    const agentDir = tempDir();
+    const other = tempDir();
+    expect(piCliHiveConflicts(other, { home, env: { PI_CODING_AGENT_DIR: agentDir } })).toEqual([]);
+    writeFileSync(
+      path.join(agentDir, "mcp.json"),
+      JSON.stringify({ mcpServers: { hive: { command: "hive-mcp" } } }),
+    );
+    expect(piCliHiveConflicts(other, { home, env: { PI_CODING_AGENT_DIR: agentDir } })).toEqual([
+      { file: path.join(agentDir, "mcp.json"), scope: "global" },
+    ]);
+  });
+});
+
+describe("picli process", () => {
+  it.skipIf(process.platform === "win32")(
+    "kills pi with SIGKILL when it neither exits on stdin EOF nor on SIGTERM",
+    async () => {
+      const script = [
+        "process.on('SIGTERM', () => {});",
+        "process.stdin.resume();",
+        "setInterval(() => {}, 1000);",
+        "console.log(JSON.stringify({ type: 'ready' }));",
+      ].join("");
+      const transport = spawnPiRpc(process.execPath, ["-e", script], {
+        cwd: tmpdir(),
+        env: {},
+        exitGraceMs: { term: 50, kill: 100 },
+      });
+      const exited = new Promise<{ code: number | null; signal: string | null }>((resolve) =>
+        transport.onExit(resolve),
+      );
+      await new Promise<void>((resolve) =>
+        transport.onRecord((record) => {
+          if (record.type === "ready") resolve();
+        }),
+      );
+      transport.close();
+      await expect(exited).resolves.toMatchObject({ signal: "SIGKILL" });
+    },
+  );
 });

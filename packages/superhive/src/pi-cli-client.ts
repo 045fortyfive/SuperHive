@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { independentProcessEnv } from "./agent-session-env.js";
@@ -10,7 +12,10 @@ import { ensurePiCliExtension, PI_CLI_HIVE_ENV, PI_CLI_MARK } from "./pi-cli-ext
 import {
   decidePiToolCall,
   piCompactionTokens,
+  piDenyReason,
   piModelEfforts,
+  piOtherTool,
+  piOtherToolDetail,
   piToolKind,
   pickOption,
   piToolTargetPath,
@@ -105,15 +110,23 @@ export type PiRpcTransport = {
   ): void;
   /** 最近的 stderr（找退出原因用） */
   stderr(): string;
-  /** 关 stdin 请 pi 收尾退出，过一会儿还没退就 SIGTERM */
+  /** 关 stdin 请 pi 收尾退出，过一会儿还没退就 SIGTERM，再不退就 SIGKILL */
   close(): void;
 };
 
 export type PiRpcSpawn = (
   command: string,
   args: string[],
-  options: { cwd: string; env: Record<string, string> },
+  options: {
+    cwd: string;
+    env: Record<string, string>;
+    /** close() 以后等多久 SIGTERM、SIGTERM 以后再等多久 SIGKILL（毫秒，测试调短） */
+    exitGraceMs?: { term: number; kill: number };
+  },
 ) => PiRpcTransport;
+
+/** 关掉 stdin 后等 pi 自己退出多久再 SIGTERM，SIGTERM 后再等多久 SIGKILL */
+const PI_EXIT_GRACE_MS = { term: 5_000, kill: 3_000 };
 
 /**
  * 默认传输：按 LF 切 JSONL（pi 的文档特意说明不要用 readline：它把 U+2028/U+2029 也当换行，而它们可以出现在
@@ -134,6 +147,8 @@ export const spawnPiRpc: PiRpcSpawn = (command, args, options) => {
   > = [];
   let tail = "";
   let exited = false;
+  let closing = false;
+  const grace = options.exitGraceMs ?? PI_EXIT_GRACE_MS;
   const decoder = new StringDecoder("utf8");
   let buffer = "";
   const emit = (line: string) => {
@@ -184,12 +199,20 @@ export const spawnPiRpc: PiRpcSpawn = (command, args, options) => {
     },
     stderr: () => tail,
     close() {
-      if (exited) return;
+      if (exited || closing) return;
+      closing = true;
       child.stdin!.end();
-      const timer = setTimeout(() => {
-        if (!exited) child.kill("SIGTERM");
-      }, 5_000);
-      timer.unref?.();
+      // pi 收到 EOF 后要等 agent 空闲才退；开始收尾以后第一个 SIGTERM 它不理（进程管理器常把关 stdin 和
+      // SIGTERM 一起发），扩展的 handler 卡住时也退不掉：先 SIGTERM，再不退就 SIGKILL，不留下进程
+      const term = setTimeout(() => {
+        if (exited) return;
+        child.kill("SIGTERM");
+        const kill = setTimeout(() => {
+          if (!exited) child.kill("SIGKILL");
+        }, grace.kill);
+        kill.unref?.();
+      }, grace.term);
+      term.unref?.();
     },
   };
 };
@@ -318,6 +341,15 @@ function stateOf(data: unknown): PiState {
   };
 }
 
+/** pi 还在等答复的扩展对话框（Hive 扩展问的工具调用，或用户扩展问人的） */
+type PendingUi = {
+  method: string;
+  toolCall: boolean;
+  /** 关掉进程、pi 那边超时放弃时收回房间里的提问 */
+  controller: AbortController;
+  timer?: NodeJS.Timeout;
+};
+
 type Running = {
   transport: PiRpcTransport;
   rpc: PiRpc;
@@ -326,9 +358,12 @@ type Running = {
   exitReason?: string;
   /** 这个进程是这一轮新起的（开新会话时要把 Hive 的规则写进第一条消息） */
   fresh: boolean;
+  pendingUi: Map<string, PendingUi>;
 };
 
 type ActiveTurn = {
+  /** 这一轮跑在哪个 pi 进程上：旧进程晚退出、旧进程的对话框都不能算到这一轮头上 */
+  running: Running;
   input: AgentReplyInput;
   usage: UsageAccumulator;
   cost: number;
@@ -363,6 +398,8 @@ export type PiCliResponderDependencies = {
   requestTimeoutMs?: number;
   /** 第一条命令要等 pi 启动完（加载扩展、包），给长一点 */
   startupTimeoutMs?: number;
+  /** 找 pi 的 mcp.json 里叫 hive 的服务（默认读这台电脑上的，测试换掉） */
+  hiveConflicts?: (cwd: string) => PiCliHiveConflict[];
 };
 
 const EXTENSION_TOOL = "pi 扩展";
@@ -409,31 +446,6 @@ function toolProgress(name: string, kind: PiToolKind, summary: string): string |
   }
 }
 
-function denyReason(access: AgentAccessMode, cwd: string, asked: boolean, thirdParty?: string) {
-  if (thirdParty)
-    return asked
-      ? `SuperHive 只读权限：调用第三方工具（${thirdParty}）要人批准，人没有批准这次调用`
-      : `SuperHive 只读权限：调用第三方工具（${thirdParty}）要人批准，现在没法问人`;
-  if (access === "read-only")
-    return "SuperHive 只读权限：只能读文件和搜索，不能改文件、跑命令。需要的话在回复里说明，请人调高这个 Agent 的权限";
-  return asked
-    ? `超出 SuperHive 工作区权限（只能改 ${cwd} 里的文件），人没有批准这次操作`
-    : `超出 SuperHive 工作区权限：只能改 ${cwd} 里的文件`;
-}
-
-/** 第三方工具是哪来的（写进批准单和拒绝原因） */
-function toolOrigin(tool: PiToolSource): string {
-  if (tool.namespace?.name.startsWith("mcp__")) {
-    const server = tool.namespace.aliases?.[0] ?? tool.namespace.name.slice("mcp__".length);
-    return `MCP 服务「${server}」`;
-  }
-  const source = tool.sourceInfo?.path;
-  if (source === "builtin:mcp") return "MCP 服务";
-  if (!source)
-    return tool.name.startsWith("mcp__") ? `MCP 服务「${tool.name.split("__")[1]}」` : "扩展";
-  return `扩展 ${source}`;
-}
-
 const MCP_ATTENTION = "MCP servers need attention:";
 
 /** pi 报的「MCP servers need attention」：每个服务一行「  名字: 状态」；不是这种通知返回 undefined */
@@ -456,6 +468,59 @@ function piMcpProgress(item: { name: string; state: string }): string {
   return `MCP 服务「${item.name}」${item.state}`;
 }
 
+/**
+ * pi 的 MCP 配置里占了 hive 这个名字的文件：pi 的 MCP 扩展按 mcp.json 优先，同名（- 和 _ 算一样）的条目会悄悄顶替
+ * 扩展登记的 Hive MCP，停用的条目也算。读 $PI_CODING_AGENT_DIR（默认 ~/.pi/agent）/mcp.json 和项目的 .pi/mcp.json
+ * （项目要受信任 pi 才读，这里读不出信没信，都算上：只用来说明原因，认不认 Hive 的工具看扩展核对的结果）。
+ * 只算 pi 真会用的条目：写了 url 或 command 的；项目里只改开关、档位的条目（pi 的 override）要全局也有才算。
+ * 写错了的条目 pi 报错跳过、顶替不了，不算，免得把真的 Hive 工具也当成第三方
+ */
+export type PiCliHiveConflict = { file: string; scope: "global" | "project" };
+
+/** mcp.json 里叫 hive 的条目：server（写了 url 或 command）、override（只改开关这类，项目里用）、没有 */
+function piCliHiveEntry(file: string): "server" | "override" | undefined {
+  try {
+    if (!existsSync(file)) return undefined;
+    const parsed = JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, "")) as {
+      mcpServers?: unknown;
+    };
+    const servers = parsed?.mcpServers;
+    if (!servers || typeof servers !== "object" || Array.isArray(servers)) return undefined;
+    let found: "server" | "override" | undefined;
+    for (const [name, value] of Object.entries(servers as Record<string, unknown>)) {
+      if (name.replace(/-/g, "_") !== "hive" || !value || typeof value !== "object") continue;
+      const entry = value as Record<string, unknown>;
+      if (typeof entry.url === "string" || typeof entry.command === "string") return "server";
+      if (entry.url === undefined && entry.command === undefined && entry.type === undefined)
+        found = "override";
+    }
+    return found;
+  } catch {
+    return undefined;
+  }
+}
+
+export function piCliHiveConflicts(
+  cwd: string,
+  options: { env?: NodeJS.ProcessEnv; home?: string } = {},
+): PiCliHiveConflict[] {
+  const env = options.env ?? process.env;
+  const home = options.home ?? homedir();
+  const configured = env.PI_CODING_AGENT_DIR?.trim();
+  const agentDir = configured
+    ? path.resolve(configured.replace(/^~(?=$|[/\\])/, home))
+    : path.join(home, ".pi", "agent");
+  const global = path.join(agentDir, "mcp.json");
+  const project = path.join(cwd, ".pi", "mcp.json");
+  const conflicts: PiCliHiveConflict[] = [];
+  const inGlobal = piCliHiveEntry(global) === "server";
+  if (inGlobal) conflicts.push({ file: global, scope: "global" });
+  const inProject = piCliHiveEntry(project);
+  if (inProject === "server" || (inProject === "override" && inGlobal))
+    conflicts.push({ file: project, scope: "project" });
+  return conflicts;
+}
+
 function toolPathsOf(input: unknown): string[] {
   if (!input || typeof input !== "object") return [];
   const record = input as Record<string, unknown>;
@@ -470,6 +535,8 @@ export class PiCliResponder implements AgentResponder {
   private hiveToolsReported = false;
   /** pi 报的 Hive MCP 连不上的原因（MCP servers need attention 里 hive 那一行） */
   private hiveProblem: string | undefined;
+  /** pi 的 mcp.json 里也有叫 hive 的服务的文件（会顶替 Hive 的） */
+  private hiveConflicts: PiCliHiveConflict[] = [];
   private readonly log: (line: string) => void;
   private readonly spawnRpc: PiRpcSpawn;
   private readonly requestTimeoutMs: number;
@@ -508,10 +575,16 @@ export class PiCliResponder implements AgentResponder {
       },
     });
     const rpc = new PiRpc(transport);
-    const running: Running = { transport, rpc, sessionId, exited: false, fresh: true };
+    const running: Running = {
+      transport,
+      rpc,
+      sessionId,
+      exited: false,
+      fresh: true,
+      pendingUi: new Map(),
+    };
     // 新进程里扩展会在第一轮开头再报一次 Hive 的工具连上没有
-    this.hiveToolsReported = false;
-    this.hiveProblem = undefined;
+    this.resetHiveTools();
     transport.onRecord((record) => {
       if (rpc.handleResponse(record)) return;
       this.onRecord(running, record);
@@ -526,9 +599,11 @@ export class PiCliResponder implements AgentResponder {
         : `pi 进程退出了（${exit.signal ? `信号 ${exit.signal}` : `退出码 ${exit.code}`}）${headline ? `：${headline}` : ""}`;
       running.exitReason = reason;
       rpc.fail(new Error(reason));
+      this.dropPendingUi(running);
       if (this.running === running) this.running = undefined;
+      // 只结算跑在这个进程上的一轮：换会话、停不下来时关掉的旧进程晚退出，不能把新进程上的下一轮判成失败
       const turn = this.turn;
-      if (turn) {
+      if (turn && turn.running === running) {
         if (turn.cancelled) turn.settle(new AgentCancelledError());
         else if (turn.executed)
           turn.settle(
@@ -540,11 +615,51 @@ export class PiCliResponder implements AgentResponder {
     return running;
   }
 
+  /** 开新进程、新会话时：扩展会重新加载、在第一轮开头再报一次 Hive 的工具，mcp.json 也会重读 */
+  private resetHiveTools() {
+    this.hiveToolsReported = false;
+    this.hiveProblem = undefined;
+    try {
+      this.hiveConflicts = (this.dependencies.hiveConflicts ?? piCliHiveConflicts)(
+        this.options.cwd,
+      );
+    } catch {
+      this.hiveConflicts = [];
+    }
+  }
+
   private async stop(running: Running | undefined) {
     if (!running) return;
     if (this.running === running) this.running = undefined;
+    // 关 stdin 之前先把 pi 还在等的对话框都答掉：pi 收尾时要等 agent 空闲，等着答复的 tool_call 不结束就永远退不掉
+    this.answerPendingUi(running);
     running.rpc.fail(new Error("pi 进程已关闭"));
     running.transport.close();
+  }
+
+  /** 按「不放行 / 取消」答掉这个进程还开着的对话框，收回房间里对应的提问 */
+  private answerPendingUi(running: Running) {
+    for (const [id, pending] of [...running.pendingUi]) {
+      this.answerUi(
+        running,
+        id,
+        pending.toolCall
+          ? { value: "deny:SuperHive 关掉了这个 pi 进程，这次调用没有执行" }
+          : pending.method === "confirm"
+            ? { confirmed: false }
+            : { cancelled: true },
+      );
+      pending.controller.abort();
+    }
+  }
+
+  /** 进程已经退了：不用再答，收回房间里的提问 */
+  private dropPendingUi(running: Running) {
+    for (const [id, pending] of [...running.pendingUi]) {
+      running.pendingUi.delete(id);
+      if (pending.timer) clearTimeout(pending.timer);
+      pending.controller.abort();
+    }
   }
 
   /** 让 pi 进程落在 threadId 这个会话上（没有 threadId 就开新会话），返回会话状态 */
@@ -568,6 +683,8 @@ export class PiCliResponder implements AgentResponder {
         this.log("[hive] pi 的扩展拦下了开新会话，重起 pi 进程");
         await this.stop(running);
       } else {
+        // pi 开新会话会重建运行时、重新加载所有扩展（Hive 的也是），第一轮开头会再报一次 Hive 的工具
+        this.resetHiveTools();
         const state = stateOf(
           await running.rpc.request({ type: "get_state" }, this.requestTimeoutMs),
         );
@@ -711,6 +828,7 @@ export class PiCliResponder implements AgentResponder {
     // 还没等到 settled 之前进程就退了：先接住，免得成为未处理的 rejection（下面 await 时照样拿到）
     settled.catch(() => undefined);
     const turn: ActiveTurn = {
+      running,
       input,
       usage: new UsageAccumulator(),
       cost: 0,
@@ -844,12 +962,20 @@ export class PiCliResponder implements AgentResponder {
 
   private onRecord(running: Running, record: Record<string, unknown>) {
     if (record.type === "extension_ui_request") {
-      void this.onUiRequest(running, record);
+      this.onUiRequest(running, record).catch((error: unknown) => {
+        this.log(`[hive] 处理 pi 扩展的请求出错：${(error as Error).message}`);
+      });
       return;
     }
     const turn = this.turn;
-    if (!turn || this.running !== running) return;
+    if (!turn || this.running !== running || turn.running !== running) return;
     this.onEvent(turn, record);
+  }
+
+  /** 跑在这个进程上的一轮（别的进程上的轮次、没有轮次都返回 undefined） */
+  private turnOf(running: Running): ActiveTurn | undefined {
+    const turn = this.turn;
+    return turn && turn.running === running ? turn : undefined;
   }
 
   private respond(running: Running, id: unknown, payload: Record<string, unknown>) {
@@ -857,39 +983,20 @@ export class PiCliResponder implements AgentResponder {
     running.rpc.send({ type: "extension_ui_response", id, ...payload });
   }
 
+  /** 答一个还在等的对话框（已经答过、关进程时答掉了、pi 那边超时放弃了的不再答） */
+  private answerUi(running: Running, id: string, payload: Record<string, unknown>) {
+    const pending = running.pendingUi.get(id);
+    if (!pending) return;
+    running.pendingUi.delete(id);
+    if (pending.timer) clearTimeout(pending.timer);
+    this.respond(running, id, payload);
+  }
+
   private async onUiRequest(running: Running, request: Record<string, unknown>) {
-    const method = request.method;
-    const id = request.id;
+    const method = typeof request.method === "string" ? request.method : "";
     const title = typeof request.title === "string" ? request.title : "";
-    if (method === "input" && title === `${PI_CLI_MARK}tool_call`) {
-      const answer = await this.decideToolCall(
-        typeof request.placeholder === "string" ? request.placeholder : "",
-      ).catch((error: Error) => `deny:SuperHive 判断权限时出错：${error.message}`);
-      this.respond(running, id, { value: answer });
-      return;
-    }
     if (method === "notify") {
-      const message = typeof request.message === "string" ? request.message : "";
-      if (message.startsWith(`${PI_CLI_MARK}hive-tools `)) {
-        this.onHiveTools(message.slice(`${PI_CLI_MARK}hive-tools `.length));
-        return;
-      }
-      const type =
-        request.notifyType === "error" || request.notifyType === "warning"
-          ? request.notifyType
-          : "info";
-      this.log(
-        `[hive] pi ${type === "error" ? "报错" : type === "warning" ? "提醒" : "消息"}：${message}`,
-      );
-      const mcp = piMcpAttention(message);
-      if (mcp) {
-        for (const item of mcp) {
-          if (item.name === "hive") this.hiveProblem = item.state;
-          else this.progress(this.turn, truncate(piMcpProgress(item), 160));
-        }
-        return;
-      }
-      if (type !== "info") this.progress(this.turn, truncate(message, 160));
+      this.onNotify(running, request);
       return;
     }
     if (method === "setStatus") {
@@ -901,123 +1008,194 @@ export class PiCliResponder implements AgentResponder {
     }
     if (method !== "select" && method !== "confirm" && method !== "input" && method !== "editor")
       return;
-    const input = this.turn?.input;
+    if (typeof request.id !== "string") return;
+    const id = request.id;
+    const toolCall = method === "input" && title === `${PI_CLI_MARK}tool_call`;
+    const pending: PendingUi = { method, toolCall, controller: new AbortController() };
+    running.pendingUi.set(id, pending);
+    // pi 那边设了时限的对话框：到点 pi 自己按默认值收起，这边跟着收回房间里的提问
+    const timeout =
+      typeof request.timeout === "number" && request.timeout > 0 ? request.timeout : 0;
+    if (timeout) {
+      pending.timer = setTimeout(() => {
+        if (running.pendingUi.get(id) !== pending) return;
+        running.pendingUi.delete(id);
+        pending.controller.abort();
+        this.log(`[hive] pi 的扩展对话框「${truncate(title, 80)}」到时限收起了，收回房间里的提问`);
+      }, timeout);
+      pending.timer.unref?.();
+    }
+    const turn = this.turnOf(running);
+    const signals = [pending.controller.signal, ...(turn?.input.signal ? [turn.input.signal] : [])];
+    const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0]!;
+    if (toolCall) {
+      const answer = await this.decideToolCall(
+        running,
+        typeof request.placeholder === "string" ? request.placeholder : "",
+        signal,
+      ).catch((error: Error) => `deny:SuperHive 判断权限时出错：${error.message}`);
+      this.answerUi(running, id, { value: answer });
+      return;
+    }
     try {
-      if (method === "confirm") {
-        const approve = input?.requestApproval;
-        if (!approve) {
-          this.log(`[hive] pi 的扩展要人确认「${truncate(title, 80)}」，现在没法问，按否`);
-          this.respond(running, id, { confirmed: false });
-          return;
-        }
-        const { summary, rest } = splitTitle(title);
-        const detail = [rest, typeof request.message === "string" ? request.message : ""]
-          .filter(Boolean)
-          .join("\n\n");
-        const confirmed = await approve({
-          tool: EXTENSION_TOOL,
-          summary,
-          ...(detail ? { detail } : {}),
-          ...(input.signal ? { signal: input.signal } : {}),
-        }).catch(() => false);
-        this.respond(running, id, { confirmed });
-        return;
-      }
-      const ask = input?.askHuman;
-      if (!ask) {
-        this.log(`[hive] pi 的扩展要问人「${truncate(title, 80)}」，现在没法问，当没人回答`);
-        this.respond(running, id, { cancelled: true });
-        return;
-      }
-      const { summary, rest } = splitTitle(title);
-      const base = {
-        tool: EXTENSION_TOOL,
-        summary,
-        ...(input.signal ? { signal: input.signal } : {}),
-      };
-      let answer: string | undefined;
-      if (method === "select") {
-        const options = Array.isArray(request.options)
-          ? request.options.filter((option): option is string => typeof option === "string")
-          : [];
-        if (options.length === 0) answer = undefined;
-        else if (options.length <= 10 && options.length >= 2)
-          answer = await ask({ ...base, ...(rest ? { detail: rest } : {}), choices: options });
-        else if (options.length === 1) {
-          const none = "都不选";
-          const picked = await ask({
-            ...base,
-            ...(rest ? { detail: rest } : {}),
-            choices: [options[0]!, none],
-          });
-          answer = picked === options[0] ? picked : undefined;
-        } else {
-          const list = options.map((option, index) => `${index + 1}. ${option}`).join("\n");
-          answer = pickOption(
-            options,
-            await ask({
-              ...base,
-              detail: [rest, `回复编号或选项原文：\n${list}`].filter(Boolean).join("\n\n"),
-            }),
-          );
-        }
-      } else {
-        const hint =
-          method === "editor"
-            ? typeof request.prefill === "string" && request.prefill
-              ? `原来的内容：\n${request.prefill}`
-              : undefined
-            : typeof request.placeholder === "string" && request.placeholder
-              ? `格式参考：${request.placeholder}`
-              : undefined;
-        const detail = [rest, hint].filter(Boolean).join("\n\n");
-        answer = await ask({ ...base, ...(detail ? { detail } : {}) });
-      }
-      this.respond(running, id, answer === undefined ? { cancelled: true } : { value: answer });
+      this.answerUi(running, id, await this.askForExtension(turn, method, title, request, signal));
     } catch (error) {
       this.log(`[hive] 转交 pi 扩展的提问失败：${(error as Error).message}`);
-      this.respond(running, id, method === "confirm" ? { confirmed: false } : { cancelled: true });
+      this.answerUi(running, id, method === "confirm" ? { confirmed: false } : { cancelled: true });
     }
   }
 
-  private onHiveTools(payload: string) {
-    if (this.hiveToolsReported) return;
-    const turn = this.turn;
+  private onNotify(running: Running, request: Record<string, unknown>) {
+    const message = typeof request.message === "string" ? request.message : "";
+    if (message.startsWith(`${PI_CLI_MARK}hive-tools `)) {
+      this.onHiveTools(running, message.slice(`${PI_CLI_MARK}hive-tools `.length));
+      return;
+    }
+    const type =
+      request.notifyType === "error" || request.notifyType === "warning"
+        ? request.notifyType
+        : "info";
+    this.log(
+      `[hive] pi ${type === "error" ? "报错" : type === "warning" ? "提醒" : "消息"}：${message}`,
+    );
+    const turn = this.turnOf(running);
+    const mcp = piMcpAttention(message);
+    if (mcp) {
+      for (const item of mcp) {
+        if (item.name === "hive") {
+          if (this.running === running) this.hiveProblem = item.state;
+        } else this.progress(turn, truncate(piMcpProgress(item), 160));
+      }
+      return;
+    }
+    if (type !== "info") this.progress(turn, truncate(message, 160));
+  }
+
+  /** 用户扩展弹的确认框、选择框、输入框：确认框变成审批，其余变成房间里的提问。返回给 pi 的答复 */
+  private async askForExtension(
+    turn: ActiveTurn | undefined,
+    method: string,
+    title: string,
+    request: Record<string, unknown>,
+    signal: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    const input = turn?.input;
+    if (method === "confirm") {
+      const approve = input?.requestApproval;
+      if (!approve) {
+        this.log(`[hive] pi 的扩展要人确认「${truncate(title, 80)}」，现在没法问，按否`);
+        return { confirmed: false };
+      }
+      const { summary, rest } = splitTitle(title);
+      const detail = [rest, typeof request.message === "string" ? request.message : ""]
+        .filter(Boolean)
+        .join("\n\n");
+      const confirmed = await approve({
+        tool: EXTENSION_TOOL,
+        summary,
+        ...(detail ? { detail } : {}),
+        signal,
+      }).catch(() => false);
+      return { confirmed: confirmed && !signal.aborted };
+    }
+    const ask = input?.askHuman;
+    if (!ask) {
+      this.log(`[hive] pi 的扩展要问人「${truncate(title, 80)}」，现在没法问，当没人回答`);
+      return { cancelled: true };
+    }
+    const { summary, rest } = splitTitle(title);
+    const base = { tool: EXTENSION_TOOL, summary, signal };
+    let answer: string | undefined;
+    if (method === "select") {
+      const options = Array.isArray(request.options)
+        ? request.options.filter((option): option is string => typeof option === "string")
+        : [];
+      if (options.length === 0) answer = undefined;
+      else if (options.length <= 10 && options.length >= 2)
+        answer = await ask({ ...base, ...(rest ? { detail: rest } : {}), choices: options });
+      else if (options.length === 1) {
+        const none = "都不选";
+        const picked = await ask({
+          ...base,
+          ...(rest ? { detail: rest } : {}),
+          choices: [options[0]!, none],
+        });
+        answer = picked === options[0] ? picked : undefined;
+      } else {
+        const list = options.map((option, index) => `${index + 1}. ${option}`).join("\n");
+        answer = pickOption(
+          options,
+          await ask({
+            ...base,
+            detail: [rest, `回复编号或选项原文：\n${list}`].filter(Boolean).join("\n\n"),
+          }),
+        );
+      }
+    } else {
+      const hint =
+        method === "editor"
+          ? typeof request.prefill === "string" && request.prefill
+            ? `原来的内容：\n${request.prefill}`
+            : undefined
+          : typeof request.placeholder === "string" && request.placeholder
+            ? `格式参考：${request.placeholder}`
+            : undefined;
+      const detail = [rest, hint].filter(Boolean).join("\n\n");
+      answer = await ask({ ...base, ...(detail ? { detail } : {}) });
+    }
+    return answer === undefined || signal.aborted ? { cancelled: true } : { value: answer };
+  }
+
+  private onHiveTools(running: Running, payload: string) {
+    if (this.hiveToolsReported || this.running !== running) return;
+    const turn = this.turnOf(running);
     if (!turn) return;
     this.hiveToolsReported = true;
-    let status: { connected?: unknown; problem?: unknown } = {};
+    let status: { connected?: unknown; problem?: unknown; replaced?: unknown } = {};
     try {
       status = JSON.parse(payload) as typeof status;
     } catch {
       // 读不懂按没连上
     }
     const connected = status.connected === true;
-    turn.input.onHiveTools?.(
-      connected ? "connected" : "unavailable",
-      connected
-        ? undefined
-        : typeof status.problem === "string" && status.problem
-          ? `pi 没有连上 Hive MCP：${status.problem}`
-          : this.hiveProblem
-            ? `pi 没有连上 Hive MCP：${this.hiveProblem}`
-            : "pi 没有连上 Hive MCP（pi 里装了替换内置 MCP 的扩展，或者 ~/.pi/agent/mcp.json 里有个也叫 hive 的服务）",
-    );
+    const conflict = this.hiveConflicts[0]?.file;
+    try {
+      turn.input.onHiveTools?.(
+        connected ? "connected" : "unavailable",
+        connected
+          ? undefined
+          : typeof status.problem === "string" && status.problem
+            ? `pi 没有连上 Hive MCP：${status.problem}`
+            : status.replaced === true || conflict
+              ? `pi 的 MCP 配置${conflict ? `（${conflict}）` : ""}里也有一个叫 hive 的服务，顶替了 Hive 的协作工具：把那个服务改个名字，这个 Agent 才能用 Hive 的工具`
+              : this.hiveProblem
+                ? `pi 没有连上 Hive MCP：${this.hiveProblem}`
+                : "pi 没有连上 Hive MCP（pi 里可能装了替换内置 MCP 的扩展）",
+      );
+    } catch (error) {
+      this.log(`[hive] 报告 Hive 工具状态出错：${(error as Error).message}`);
+    }
   }
 
   /** 扩展转来的一次工具调用：按档位裁决，要人批的在房间里问。返回 "allow" 或 "deny:<原因>" */
-  private async decideToolCall(payload: string): Promise<string> {
+  private async decideToolCall(
+    running: Running,
+    payload: string,
+    signal: AbortSignal,
+  ): Promise<string> {
     let call: {
       toolName?: unknown;
       input?: unknown;
       sourceInfo?: { path?: unknown };
       namespace?: { name?: unknown; aliases?: unknown };
+      hive?: unknown;
     };
     try {
       call = JSON.parse(payload) as typeof call;
     } catch {
       return "deny:SuperHive 读不懂这次工具调用";
     }
-    if (typeof call.toolName !== "string") return "deny:SuperHive 读不懂这次工具调用";
+    if (!call || typeof call.toolName !== "string") return "deny:SuperHive 读不懂这次工具调用";
     const source: PiToolSource = {
       name: call.toolName,
       ...(typeof call.sourceInfo?.path === "string"
@@ -1038,17 +1216,17 @@ export class PiCliResponder implements AgentResponder {
           }
         : {}),
     };
-    const kind = piToolKind(source);
+    const kind = this.toolKind(source, call.hive === true);
     const { access, cwd } = this.options;
     const decision = decidePiToolCall(access, cwd, call.toolName, call.input, { kind });
     if (decision === "allow") return "allow";
-    const thirdParty = kind === "third-party" ? toolOrigin(source) : undefined;
-    if (decision === "deny") return `deny:${denyReason(access, cwd, false, thirdParty)}`;
-    const turn = this.turn;
+    const other = piOtherTool(source, kind);
+    if (decision === "deny") return `deny:${piDenyReason(access, cwd, false, other)}`;
+    const turn = this.turnOf(running);
     const approve = turn && !turn.cancelled ? turn.input.requestApproval : undefined;
-    if (!turn || !approve) {
+    if (!turn || !approve || signal.aborted) {
       this.log(`[hive] pi 请求的操作超出 --access ${access}，已拒绝：${call.toolName}`);
-      return `deny:${denyReason(access, cwd, false, thirdParty)}`;
+      return `deny:${piDenyReason(access, cwd, false, other)}`;
     }
     const args = (call.input && typeof call.input === "object" ? call.input : {}) as Record<
       string,
@@ -1056,8 +1234,8 @@ export class PiCliResponder implements AgentResponder {
     >;
     const summary = truncate(claudeToolSummary(call.toolName, args), 300) || call.toolName;
     let detail: string | undefined;
-    if (thirdParty) {
-      detail = `第三方工具，来自${thirdParty}。只读档调用第三方工具每次都要人批准。参数：${truncate(JSON.stringify(call.input ?? {}), 600)}`;
+    if (other) {
+      detail = piOtherToolDetail(other, truncate(JSON.stringify(call.input ?? {}), 600));
     } else {
       // 批准单上写 pi 实际要写的位置（"~/.zshrc" 写成主目录下的完整路径），算不出来的照原样
       const paths = toolPathsOf(call.input).map(
@@ -1069,10 +1247,25 @@ export class PiCliResponder implements AgentResponder {
       tool: call.toolName,
       summary,
       ...(detail ? { detail } : {}),
-      ...(turn.input.signal ? { signal: turn.input.signal } : {}),
+      signal,
     }).catch(() => false);
-    if (turn.cancelled) return `deny:${denyReason(access, cwd, true, thirdParty)}`;
-    return approved ? "allow" : `deny:${denyReason(access, cwd, true, thirdParty)}`;
+    if (turn.cancelled || signal.aborted) return `deny:${piDenyReason(access, cwd, true, other)}`;
+    return approved ? "allow" : `deny:${piDenyReason(access, cwd, true, other)}`;
+  }
+
+  /**
+   * 这次调用的工具是谁的。比 Bee 多两道：
+   * - 拿不到来源（扩展在 pi 里找不到这个工具）时不按名字猜，当不认识的工具交人批
+   * - mcp__hive 命名空间、来源 builtin:mcp 的，还要扩展核对过确实是我们登记的那个 Hive MCP（mcp.json 里同名的
+   *   hive 会顶替它，命名空间和来源都一样），pi 的全局 mcp.json 里也没有叫 hive 的服务；不然按第三方算
+   */
+  private toolKind(source: PiToolSource, verifiedHive: boolean): PiToolKind {
+    if (!source.sourceInfo) return "unknown";
+    const kind = piToolKind(source);
+    if (kind !== "hive") return kind;
+    // 项目的 .pi/mcp.json 要项目受信任 pi 才读，读没读这边不知道，只看扩展核对的结果
+    const globalConflict = this.hiveConflicts.some((conflict) => conflict.scope === "global");
+    return verifiedHive && !globalConflict ? "hive" : "third-party";
   }
 
   private onEvent(turn: ActiveTurn, event: Record<string, unknown>) {
