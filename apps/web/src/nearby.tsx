@@ -1505,7 +1505,10 @@ function NearbyKnockCard({
           disabled={busy}
           onChange={(event) => setAllowAgents(event.target.checked)}
         />
-        {knock.wantAgents ? t("允许带上自己的 Agent（对方想带）") : t("允许带上自己的 Agent")}
+        {/* 设的是邀请里的 allowAgents：@ 房主的 Agent 不用批准、能为对方的活开任务目录；带自己的 Agent 不看它 */}
+        {knock.wantAgents
+          ? t("允许对方直接让房间里的 Agent 干活（对方想带上自己的 Agent）")
+          : t("允许对方直接让房间里的 Agent 干活")}
       </label>
       <DurationPicker onChange={setMinutes} />
       {error && (

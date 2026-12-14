@@ -1179,7 +1179,11 @@ describe("申请加入：房主的卡片", () => {
     expect(design.checked).toBe(true);
     // 对方想带 Agent：默认勾上
     expect(
-      (screen.getByRole("checkbox", { name: /允许带上自己的 Agent/ }) as HTMLInputElement).checked,
+      (
+        screen.getByRole("checkbox", {
+          name: /允许对方直接让房间里的 Agent 干活/,
+        }) as HTMLInputElement
+      ).checked,
     ).toBe(true);
     await user.click(screen.getByRole("checkbox", { name: "# 前端组" }));
     await user.click(screen.getByRole("button", { name: "批准" }));

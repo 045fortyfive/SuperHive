@@ -5001,10 +5001,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     const asking = database.getInvocationFor(question.parentMessageId, agent.id);
     if (!asking || asking.id === invocation.id) return requester;
     const { requester: owner } = chainOwner([asking, ...database.invocationAncestors(asking.id)]);
+    // 提问那件活是开关打开的访客发起的：房主来回答，也接着在那位访客的任务目录里做
+    const guest = owner ? guestSessionOf(owner) : undefined;
     return owner &&
       owner.type === "human" &&
       owner.roomId === agent.roomId &&
-      !guestSessionOf(owner)
+      (!guest || trustedGuest(guest))
       ? owner
       : requester;
   }
@@ -5073,9 +5075,17 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     return { parent, invocation, requester, guest };
   }
 
-  /** 邀请时打开了「允许对方直接让房间里的 Agent 干活」、邀请也还有效（没撤销、没过期、没暂停）的访客 */
+  /**
+   * 邀请时打开了「允许对方直接让房间里的 Agent 干活」、邀请也还有效（没撤销、没过期、没暂停）的访客。
+   * 只认凭邀请链接、附近的人批准、「也让他进」进来的人（有访客身份或邀请）；飞书群成员的会话
+   * allowAgents 写死为 true（群里由机器人那边批准），不算房主打开的开关，不放行
+   */
   function trustedGuest(guest: ResolvedSession) {
-    return guest.allowAgents && guest.state === "active";
+    return (
+      guest.allowAgents &&
+      guest.state === "active" &&
+      Boolean(guest.session.identityId || guest.session.inviteId)
+    );
   }
 
   /**
@@ -5178,14 +5188,15 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     audit: (message, details) => app.log.warn({ worktreeAudit: details }, message),
     dependencies: options.worktreeDependencies ?? false,
     onCleanup: (batch) => {
-      // 访客发起的任务开的目录（邀请时允许了直接让 Agent 干活）：访客管不了本机目录，提醒发给这个房间的房主
+      // 访客发起的任务开的目录（邀请时允许了直接让 Agent 干活）：访客管不了本机目录，提醒发给房主。
+      // 房主在别的房间也要收到（网页按事件里的 roomId 记提醒），所以不限连接所在的房间
       const starter = database.findParticipant(batch.roomId, batch.ownerName);
       const guestOwned = Boolean(starter?.type === "human" && guestSessionOf(starter));
       for (const connection of connections) {
         const person = connection.participant;
         if (
           person?.type === "human" &&
-          (guestOwned ? person.roomId === batch.roomId : person.username === batch.ownerName) &&
+          (guestOwned || person.username === batch.ownerName) &&
           !guestSessionOf(person)
         )
           send(connection.socket, {
