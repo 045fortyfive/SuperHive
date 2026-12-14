@@ -17,6 +17,7 @@ import type {
 } from "@superhive/protocol";
 import { App } from "./App";
 import { resetEmbedModeForTest } from "./embed-mode";
+import { resetCornerDockForTest } from "./corner-dock";
 import { LONG_PRESS_MS } from "./long-press";
 import { resetHardwareKeyboardForTest } from "./touch-input";
 import { LoginDialog } from "./login-dialog";
@@ -647,6 +648,8 @@ describe("App mention autocomplete", () => {
 
   afterEach(() => {
     cleanup();
+    // 右边放过别人的房间时开过的右下角那一页：关掉，下一个用例重新开
+    resetCornerDockForTest();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -8316,6 +8319,206 @@ describe("App mention autocomplete", () => {
       fireEvent.click(screen.getByRole("menuitem", { name: "在新窗口打开" }));
       expect(remote.openWindow).toHaveBeenCalledWith("http://10.0.0.2:8787/#kx001");
     } finally {
+      delete window.superhiveDesktop;
+    }
+  });
+
+  it("新版桌面端右边放着别人的房间：右下角的任务提醒盖到对方页面上面（挪进桌面端开的那一页）；点一条本机房间的提醒切回本机、跳到那次任务的回复", async () => {
+    localStorage.setItem("superhive.username", "Alice");
+    localStorage.setItem("superhive.notify-prompt-dismissed", "true");
+    const noop = () => () => undefined;
+    const server = {
+      origin: "http://10.0.0.2:8787",
+      host: "10.0.0.2:8787",
+      url: "http://10.0.0.2:8787/#kx001",
+      lastOpenedAt: "",
+      open: false,
+      window: false,
+      name: "小明的 Hive",
+      reportedAt: new Date().toISOString(),
+      rooms: [
+        {
+          id: "kx001",
+          name: "设计评审",
+          unread: false,
+          mention: false,
+          attention: 0,
+          running: 0,
+          current: false,
+          lastActivityAt: new Date(Date.now() - 60_000).toISOString(),
+        },
+      ],
+    };
+    let changed: ((list: unknown) => void) | undefined;
+    const remote = {
+      list: vi.fn(async () => [server]),
+      open: vi.fn(async () => true),
+      remove: vi.fn(async () => true),
+      onChange: (listener: (list: unknown) => void) => {
+        changed = listener;
+        return () => undefined;
+      },
+      onJoinRequest: noop,
+      show: vi.fn(async (target: unknown) => {
+        changed?.([
+          target
+            ? { ...server, open: true, shown: true, shownRoom: "kx001" }
+            : { ...server, open: true },
+        ]);
+        return target ? "embedded" : "local";
+      }),
+      frame: vi.fn(),
+      dock: vi.fn(),
+      openWindow: vi.fn(async () => true),
+      onSidebarToggle: noop,
+    };
+    window.superhiveDesktop = {
+      version: 1,
+      platform: "darwin",
+      terminal: {
+        create: async () => ({ id: "t", shell: "zsh", cwd: "/" }),
+        write: noop,
+        resize: noop,
+        kill: noop,
+        onData: noop,
+        onExit: noop,
+        onNewRequest: noop,
+      },
+      remote,
+    } as unknown as NonNullable<typeof window.superhiveDesktop>;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    // 桌面端开的那一页：jsdom 里用一个同源的 iframe 代替
+    const frame = document.createElement("iframe");
+    document.body.appendChild(frame);
+    const popup = frame.contentWindow!;
+    const open = vi.spyOn(window, "open").mockImplementation(() => popup);
+    const now = new Date().toISOString();
+    const self = participant("00000000-0000-4000-8000-000000000001", "Alice", "human");
+    const helper = participant("00000000-0000-4000-8000-000000000002", "helper", "agent");
+    const messageBase = {
+      roomId: "general",
+      traceId: "00000000-0000-4000-8000-000000000011",
+      hopCount: 0,
+      createdAt: now,
+    };
+    const trigger = {
+      ...messageBase,
+      id: "00000000-0000-4000-8000-000000000010",
+      seq: 1,
+      senderId: self.id,
+      senderName: "Alice",
+      senderType: "human" as const,
+      mentions: ["helper"],
+      content: "@helper 把测试补上",
+    };
+    const reply = {
+      ...messageBase,
+      id: "00000000-0000-4000-8000-000000000020",
+      seq: 2,
+      senderId: helper.id,
+      senderName: "helper",
+      senderType: "agent" as const,
+      mentions: [] as string[],
+      content: "测试补好了",
+    };
+    const running = {
+      id: "00000000-0000-4000-8000-0000000000a1",
+      roomId: "general",
+      messageId: trigger.id,
+      agentId: helper.id,
+      agentName: "helper",
+      requesterName: "Alice",
+      requesterType: "human" as const,
+      status: "running" as const,
+      attempts: 1,
+      createdAt: now,
+      updatedAt: now,
+    };
+    crossRoom.invocations = [running as Invocation];
+    try {
+      const { container } = render(<App />);
+      await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+      const socket = FakeWebSocket.instances[0]!;
+      act(() => socket.open());
+      act(() =>
+        socket.serverEvent({
+          type: "room.snapshot",
+          self,
+          participants: [self, helper],
+          messages: [trigger, reply],
+          invocations: [running],
+          latestSeq: 2,
+        }),
+      );
+      const roomsPanel = screen.getByLabelText("房间列表");
+      const general = within(roomsPanel).getByRole("button", { name: /^# general/ });
+      const row = await within(roomsPanel).findByRole("button", { name: /^# 设计评审/ });
+      // 右边是本机房间：那一列在本机页面里，不开那一页
+      expect(container.querySelector(".corner-dock-anchor > .corner-dock")).not.toBeNull();
+      expect(open).not.toHaveBeenCalled();
+
+      await act(async () => {
+        fireEvent.click(row);
+      });
+      const workspace = container.querySelector(".workspace")!;
+      expect(workspace.classList.contains("remote-shown")).toBe(true);
+      expect(open).toHaveBeenCalledWith("about:blank", "superhive-corner-dock");
+      const overlay = popup.document;
+      // 整列挪进那一页，本机页面里只留原位那个看不见的空列；不再挪到左下角的侧栏上
+      const dock = overlay.body.querySelector(".corner-dock")!;
+      expect(dock.className).toBe("corner-dock");
+      expect(container.querySelector(".corner-dock.beside-remote")).toBeNull();
+      expect(container.querySelector(".corner-dock-ghost")).not.toBeNull();
+      expect(remote.dock).toHaveBeenCalled();
+
+      // 本机这个房间的任务做完了：提醒出在那一页里（右下角、盖在对方页面上面）
+      act(() =>
+        socket.serverEvent({
+          type: "invocation.updated",
+          invocation: {
+            ...running,
+            status: "completed",
+            replyMessageId: reply.id,
+            finishedAt: new Date().toISOString(),
+            updatedAt: new Date(Date.now() + 1000).toISOString(),
+          },
+        }),
+      );
+      const toasts = within(overlay.body as unknown as HTMLElement).getByRole("region", {
+        name: "任务提醒",
+      });
+      expect(screen.queryByRole("region", { name: "任务提醒" })).toBeNull();
+      const toast = within(toasts).getByRole("button", { name: /helper 做完了/ });
+      vi.mocked(Element.prototype.scrollIntoView).mockClear();
+
+      // 点它：切回本机房间（告诉桌面端），那一列挪回本机页面，滚到那次任务的回复
+      await act(async () => {
+        fireEvent.click(toast);
+      });
+      expect(remote.show).toHaveBeenLastCalledWith(null);
+      await waitFor(() => expect(workspace.classList.contains("remote-shown")).toBe(false));
+      expect(general.getAttribute("aria-current")).toBe("true");
+      expect(remote.dock).toHaveBeenLastCalledWith(null);
+      expect(overlay.body.querySelector(".corner-dock")).toBeNull();
+      expect(container.querySelector(".corner-dock-anchor > .corner-dock")).toBe(dock);
+      const shadowRoot = document.querySelector(".message-list")!.shadowRoot!;
+      await waitFor(() =>
+        expect(
+          shadowRoot
+            .querySelector(`[data-message-id="${reply.id}"]`)
+            ?.classList.contains("highlighted"),
+        ).toBe(true),
+      );
+      expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
+      expect(within(toasts).queryByText("helper 做完了")).toBeNull();
+    } finally {
+      frame.remove();
       delete window.superhiveDesktop;
     }
   });

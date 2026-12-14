@@ -164,6 +164,14 @@ if (allowedOrigin && window.location.origin === allowedOrigin && window.top === 
       frame: (frame: unknown): void => {
         ipcRenderer.send(IPC.remoteFrame, frame === null ? null : frame);
       },
+      /**
+       * 右边放着别人的房间时，右下角那一列在本机页面里的位置（CSS 像素，含阴影的边）；没有提示时传 null。
+       * 有这一项说明桌面端能把那一列盖在对方页面上面：本机页面 window.open 一个 about:blank 的
+       * `superhive-corner-dock`，把那一列挪进去（见 apps/desktop/src/corner-dock.ts）
+       */
+      dock: (rect: unknown): void => {
+        ipcRenderer.send(IPC.remoteDock, rect === null ? null : rect);
+      },
       /** 右键「在新窗口打开」：在单独的窗口里打开（主窗口里嵌着的那一页收掉） */
       openWindow: (url: string): Promise<boolean> =>
         ipcRenderer.invoke(IPC.remoteOpenWindow, String(url)),

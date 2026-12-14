@@ -80,6 +80,7 @@ import {
 import { imageContextMenu } from "./image-context-menu.js";
 import { PagePrompts } from "./page-prompts.js";
 import { parseRemoteErrorAction, remoteErrorHtml, retryTarget } from "./remote-error.js";
+import { dockBounds, dockVisible, isCornerDockOpen, parseDockRect } from "./corner-dock.js";
 import {
   embedBounds,
   embedHostDetail,
@@ -89,6 +90,7 @@ import {
   parseEmbedFrame,
   sameRemotePage,
   type EmbedFrame,
+  type Rect,
 } from "./remote-embed.js";
 import { keychainSwitches } from "./keychain.js";
 import { createPickFilesHandler, createWorkspaceLookup, readPickedFiles } from "./file-picker.js";
@@ -1081,8 +1083,20 @@ function runApp(): void {
       if (storageProbes.has(contents.id)) event.preventDefault();
       else if (event.isMainFrame && !sameOriginUrl(contents, event.url)) event.preventDefault();
     });
-    contents.setWindowOpenHandler(({ url }) => {
+    contents.setWindowOpenHandler((details) => {
+      const { url } = details;
       if (storageProbes.has(contents.id)) return { action: "deny" };
+      // 本机页面要把右下角那一列盖到别人的房间上面（见 corner-dock.ts）：不开窗口，放进主窗口里透明的一小块。
+      // 只认主窗口的本机页面；不给 preload
+      if (isCornerDockOpen(details)) {
+        if (contents !== mainContents()) return { action: "deny" };
+        return {
+          action: "allow",
+          overrideBrowserWindowOptions: { show: false, webPreferences: popupPreferences },
+          createWindow: (options) =>
+            createCornerDock((options as { webContents?: WebContents }).webContents),
+        };
+      }
       // 同源的新窗口（附件预览、导出）照常打开，但不带 preload，拿不到终端
       if (sameOriginUrl(contents, url)) {
         const remote = remoteOrigins.has(contents.id);
@@ -1473,6 +1487,7 @@ function runApp(): void {
       embed.view.setVisible(visible);
       if (!visible && !contents.isDestroyed() && contents.isFocused()) window.webContents.focus();
     }
+    layoutCornerDock();
   }
 
   /** 把让位的几个数（左右让多少、左侧栏收没收、深浅色）发给嵌着的对方页面；没变就不发 */
@@ -1512,7 +1527,8 @@ function runApp(): void {
     view.setBackgroundColor(backgroundColor());
     view.setVisible(false);
     window.contentView.addChildView(view);
-    // 加载画面要一直在最上面
+    // 右下角那一列要盖在对方页面上面，加载画面要一直在最上面
+    if (cornerDock) window.contentView.addChildView(cornerDock);
     if (splash) window.contentView.addChildView(splash.view);
     const url = embedUrl(target.url, titlebar);
     watchRemotePage(
@@ -1607,6 +1623,79 @@ function runApp(): void {
       if (options.focus) embed.view.webContents.focus();
     }
     notifyRemoteChanged();
+  }
+
+  // ---------- 右下角那一列盖在别人的房间上面（见 corner-dock.ts） ----------
+  /** 本机页面 window.open 的那一页，放在主窗口里透明的一块上；本机页面还没开、或已经收掉时没有 */
+  let cornerDock: WebContentsView | undefined;
+  /** 本机页面报的那一列的位置（它自己页面的 CSS 像素）；没有提示时没有 */
+  let cornerDockRect: Rect | undefined;
+
+  /** 本机页面开的那一页交给这里：放进主窗口、摆在对方页面上面，先藏着（之前开的那一页收掉） */
+  function createCornerDock(contents: WebContents | undefined): WebContents {
+    destroyCornerDock();
+    const view = new WebContentsView(
+      contents ? { webContents: contents } : { webPreferences: { ...popupPreferences } },
+    );
+    // 只画提示那几块，其余透明：露出下面的对方页面
+    view.setBackgroundColor("#00000000");
+    view.setVisible(false);
+    cornerDock = view;
+    const window = mainWindow;
+    if (window && !window.isDestroyed()) {
+      window.contentView.addChildView(view);
+      if (splash) window.contentView.addChildView(splash.view);
+    }
+    view.webContents.once("destroyed", () => {
+      if (cornerDock !== view) return;
+      // 本机页面自己关掉了这一页
+      cornerDock = undefined;
+      cornerDockRect = undefined;
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.contentView.removeChildView(view);
+    });
+    layoutCornerDock();
+    return view.webContents;
+  }
+
+  /** 收掉那一页（本机页面刷新、窗口关掉、退出）：新页面要用时自己再开 */
+  function destroyCornerDock(): void {
+    const view = cornerDock;
+    cornerDock = undefined;
+    cornerDockRect = undefined;
+    if (!view) return;
+    const contents = mainContents();
+    if (!view.webContents.isDestroyed() && view.webContents.isFocused() && contents)
+      contents.focus();
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.contentView.removeChildView(view);
+    if (!view.webContents.isDestroyed()) view.webContents.close();
+  }
+
+  /**
+   * 照本机页面报的位置摆那一块：和对方页面同样的条件下（右边正放着别人的房间、本机弹窗没盖住、没盖着加载画面）、
+   * 有提示时才看得见。藏起来时焦点在它里面的话还给本机页面
+   */
+  function layoutCornerDock(): void {
+    const view = cornerDock;
+    const window = mainWindow;
+    if (!view || !window || window.isDestroyed() || view.webContents.isDestroyed()) return;
+    const contents = view.webContents;
+    const zoom = window.webContents.getZoomFactor();
+    const [width = 0, height = 0] = window.getContentSize();
+    const bounds = cornerDockRect ? dockBounds(cornerDockRect, zoom, { width, height }) : undefined;
+    const visible = dockVisible({
+      remoteShown: shownOrigin !== undefined,
+      frameClear: embedFrame !== undefined && !embedFrame.obscured,
+      splash: Boolean(splash),
+      bounds,
+    });
+    if (visible && bounds) {
+      // 和本机页面同样的缩放：本机页面报的是它的 CSS 像素，这一页里也按同样的像素排
+      if (contents.getZoomFactor() !== zoom) contents.setZoomFactor(zoom);
+      view.setBounds(bounds);
+    }
+    if (view.getVisible() === visible) return;
+    view.setVisible(visible);
+    if (!visible && contents.isFocused()) window.webContents.focus();
   }
 
   /** 主窗口右边切回本机房间：对方页面只藏起来，不销毁 */
@@ -2093,6 +2182,14 @@ function runApp(): void {
     layoutEmbeds();
     for (const embed of embeds.values()) sendEmbedHost(embed);
   });
+  // 右下角那一列在本机页面里的位置变了（来了、关了提示，窗口改了大小）：照着摆盖在对方页面上的那一块（null：没有提示）
+  ipcMain.on(IPC.remoteDock, (event, input: unknown) => {
+    if (!trusted(event)) return;
+    const rect = parseDockRect(input);
+    if (rect === undefined) return;
+    cornerDockRect = rect ?? undefined;
+    layoutCornerDock();
+  });
   // 右键「在新窗口打开」
   ipcMain.handle(IPC.remoteOpenWindow, (event, input: unknown) => {
     if (!trusted(event)) throw new Error("Forbidden");
@@ -2276,6 +2373,7 @@ function runApp(): void {
     window.on("leave-full-screen", resendEmbedHost);
     window.on("closed", () => {
       for (const origin of [...embeds.keys()]) destroyEmbed(origin);
+      destroyCornerDock();
       shownOrigin = undefined;
       embedFrame = undefined;
     });
@@ -2303,6 +2401,8 @@ function runApp(): void {
         // 新页面还没说能不能放别人的房间、也还没留出位置：嵌着的都先藏起来（不销毁），右边回到本机房间
         hostCanEmbed = false;
         embedFrame = undefined;
+        // 旧页面开的右下角那一页不会跟着它没掉：收掉，新页面要用时自己再开
+        destroyCornerDock();
         if (shownOrigin !== undefined) {
           shownOrigin = undefined;
           layoutEmbeds();
@@ -2333,8 +2433,9 @@ function runApp(): void {
         noteBackground();
         return;
       }
-      // 真要关了：嵌在上面的对方页面先收掉（和退出时一样，不让它们跟着窗口一起销毁）
+      // 真要关了：嵌在上面的对方页面、右下角那一页先收掉（和退出时一样，不让它们跟着窗口一起销毁）
       for (const origin of [...embeds.keys()]) destroyEmbed(origin);
+      destroyCornerDock();
     });
     // 网页载入完一般很快就会说「画好了」；老版本网页没有这个接口，等一会儿也收起加载画面
     window.webContents.on("did-finish-load", () => {
@@ -3451,9 +3552,10 @@ function runApp(): void {
     gate?.dispose();
     pagePrompts.dispose();
     terminals.disposeAll();
-    // 别人的页面（嵌在主窗口里的、单独的窗口）先收掉：实测留着它们到真正退出那一刻，
+    // 别人的页面（嵌在主窗口里的、单独的窗口）和右下角那一页先收掉：实测留着它们到真正退出那一刻，
     // 主进程在 will-quit 之后卡住不退（不发 quit，进程一直挂着）
     for (const origin of [...embeds.keys()]) destroyEmbed(origin);
+    destroyCornerDock();
     for (const window of [...remoteWindows.values()]) if (!window.isDestroyed()) window.destroy();
     clearTimeout(updateTimer);
     clearInterval(externalTimer);

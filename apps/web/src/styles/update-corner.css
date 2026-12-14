@@ -1,4 +1,4 @@
-/* 右下角一列：上面是任务提醒，下面是更新的提示 / 进度卡片；叠在最上层但不挡输入框 */
+/* 右下角一列：上面是任务提醒，下面是更新的提示 / 进度卡片；叠在最上层但不挡输入框（见 corner-dock.tsx） */
 .corner-dock {
   position: fixed;
   right: 16px;
@@ -8,6 +8,49 @@
   flex-direction: column;
   width: min(360px, calc(100vw - 32px));
   pointer-events: none;
+}
+
+/* 这一列在本机页面里挂的位置：本身不占位 */
+.corner-dock-anchor {
+  display: contents;
+}
+
+/* 这一列盖到别人的房间上去时，原位留一个看不见的空列：量它就知道这一列该在哪、多宽（窄窗口的规则照样生效） */
+.corner-dock.corner-dock-ghost {
+  height: 0;
+  visibility: hidden;
+}
+
+/*
+ * 桌面端盖在别人的房间上面的那一小块（corner-dock.tsx 开的那一页）：只摆这一列，其余透明、露出对方页面。
+ * 这一块只比提示大一圈（--dock-pad，和 corner-dock.tsx 的 DOCK_PAD 一致），阴影收小，免得被边切掉
+ */
+:root.corner-dock-overlay {
+  --dock-pad: 14px;
+  --shadow-popover: 0 0 0 1px rgb(0 0 0 / 0.06), 0 3px 10px rgb(0 0 0 / 0.14);
+  background: transparent;
+}
+
+:root.corner-dock-overlay[data-theme="dark"] {
+  --shadow-popover: 0 0 0 1px rgb(255 255 255 / 0.08), 0 3px 10px rgb(0 0 0 / 0.5);
+}
+
+:root.corner-dock-overlay body {
+  overflow: hidden;
+  margin: 0;
+  background: transparent;
+}
+
+/*
+ * 那一页的视口就是这一块：贴着左下角摆，宽度照本机页面里原位的宽度（窄窗口的规则在这一页里不算）。
+ * 左边留的边由页面给（--dock-left）：窄窗口里离窗口左边只有 8px，留不满 --dock-pad
+ */
+:root.corner-dock-overlay .corner-dock {
+  top: auto;
+  right: auto;
+  bottom: var(--dock-pad);
+  left: var(--dock-left, var(--dock-pad));
+  width: var(--dock-width);
 }
 
 .update-corner {

@@ -173,6 +173,9 @@ export function Tooltip({
   const show = (element: HTMLElement, immediate: boolean) => {
     clearTimeout(timer.current);
     if (overflowOnly && !isTruncated(element)) return;
+    // 触发元素不在这个页面里（桌面端盖在别人房间上的右下角那一列，见 corner-dock.tsx）：那一块只有提示那么大，
+    // 气泡放不下，挂到本机页面上又会按那一块的坐标摆错地方。不出气泡，读屏的说明照旧挂着
+    if (element.ownerDocument !== document) return;
     lastRequested = element;
     if (immediate || performance.now() - lastHiddenAt < TOOLTIP_SKIP_DELAY) {
       setAnchor(element);
