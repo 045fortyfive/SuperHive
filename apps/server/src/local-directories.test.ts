@@ -96,7 +96,7 @@ describe("local directory browsing", () => {
     expect(calls).toBe(1);
     expect(first.entries.map((entry) => entry.name)).toEqual(["C:"]);
     expect(second.entries.map((entry) => entry.name)).toEqual(["C:"]);
-    // 那次终于回来了：下次进「此电脑」重新查，查得到就列
+    // 那次终于回来了：下次进「此电脑」会重新查一次（这次又卡住，所以还是只有 C:）
     finish(true);
     await new Promise((resolve) => setTimeout(resolve, 0));
     const third = await listDrives({ platform: "win32", timeoutMs: 20, exists });
