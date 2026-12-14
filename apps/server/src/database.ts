@@ -226,7 +226,6 @@ type RoomRow = {
   workspace: string | null;
   lead_agent: string | null;
   lead_mode: string | null;
-  workspace_files_guests: number | null;
   online_count: number;
   latest_seq: number;
   unread_seq: number;
@@ -762,7 +761,6 @@ function mapRoom(row: RoomRow): RoomSummary {
     ...(row.workspace ? { workspace: row.workspace } : {}),
     ...(row.lead_agent ? { leadAgent: row.lead_agent } : {}),
     ...(row.lead_mode === "auto" || row.lead_mode === "manual" ? { leadMode: row.lead_mode } : {}),
-    ...(row.workspace_files_guests ? { workspaceFilesGuests: true } : {}),
     onlineCount: row.online_count,
     latestSeq: row.latest_seq,
     unreadSeq: row.unread_seq,
@@ -818,7 +816,6 @@ export type CompactError = { at: string; message: string; interrupted?: boolean 
 
 const roomSummarySelect = `
   SELECT r.id, r.name, r.created_at, r.created_by, r.archived_at, r.workspace, r.lead_agent, r.lead_mode,
-         r.workspace_files_guests,
          COALESCE(p.online_count, 0) AS online_count,
          COALESCE(m.latest_seq, 0) AS latest_seq,
          COALESCE(m.unread_seq, 0) AS unread_seq,
@@ -842,7 +839,6 @@ const roomSummarySelect = `
  */
 const singleRoomSelect = `
   SELECT r.id, r.name, r.created_at, r.created_by, r.archived_at, r.workspace, r.lead_agent, r.lead_mode,
-         r.workspace_files_guests,
          (SELECT COUNT(*) FROM participants p WHERE p.room_id = r.id AND p.status != 'offline') AS online_count,
          COALESCE((SELECT MAX(seq) FROM messages m WHERE m.room_id = r.id), 0) AS latest_seq,
          COALESCE((SELECT MAX(seq) FROM messages m WHERE m.room_id = r.id AND ${COUNTS_AS_UNREAD}), 0) AS unread_seq,
@@ -1274,7 +1270,8 @@ export class HiveDatabase {
       this.db.exec("UPDATE rooms SET lead_mode = 'manual' WHERE lead_agent IS NOT NULL");
     }
     if (!roomColumns.some((column) => column.name === "workspace_files_guests")) {
-      // 房主允许访客只读查看工作区文件与 git 变更；默认关
+      // 原来按房间设的「允许访客只读查看工作区文件与 git 变更」（默认关）。现在按每次邀请设，
+      // 这一列不再读写，只留给 access-store 迁移老的邀请和访客会话时取原值
       this.db.exec(
         "ALTER TABLE rooms ADD COLUMN workspace_files_guests INTEGER NOT NULL DEFAULT 0",
       );
@@ -1897,7 +1894,6 @@ export class HiveDatabase {
       leadAgent?: string | null | undefined;
       /** 和 leadAgent 一起改；只给 leadMode 时只改方式（例如房主改回「自动」） */
       leadMode?: "auto" | "manual" | null | undefined;
-      workspaceFilesGuests?: boolean | undefined;
     },
   ): RoomSummary {
     const room = this.getRoom(id);
@@ -1916,11 +1912,6 @@ export class HiveDatabase {
     }
     if (patch.leadMode !== undefined) {
       this.db.prepare("UPDATE rooms SET lead_mode = ? WHERE id = ?").run(patch.leadMode, id);
-    }
-    if (patch.workspaceFilesGuests !== undefined) {
-      this.db
-        .prepare("UPDATE rooms SET workspace_files_guests = ? WHERE id = ?")
-        .run(patch.workspaceFilesGuests ? 1 : 0, id);
     }
     if (patch.archived === true) {
       this.db

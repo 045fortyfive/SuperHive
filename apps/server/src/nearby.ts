@@ -2534,9 +2534,10 @@ export class NearbyService {
    * 免得一条没人知道的链接还能用
    */
   async sendOffer(
-    /** allowInvite 老调用方不给，按关 */
-    request: Omit<SendNearbyOfferRequest, "allowInvite"> & {
+    /** allowInvite 老调用方不给，按关；showFiles 不给按开（和邀请弹窗的默认一样） */
+    request: Omit<SendNearbyOfferRequest, "allowInvite" | "showFiles"> & {
       allowInvite?: boolean;
+      showFiles?: boolean;
       peerId: string;
     },
     actions: {
@@ -2545,6 +2546,7 @@ export class NearbyService {
         expiresInMinutes: number | null;
         allowAgents: boolean;
         showTrace: boolean;
+        showFiles: boolean;
         allowInvite: boolean;
         maxUses: number;
         redeemBefore: string;
@@ -2566,6 +2568,7 @@ export class NearbyService {
       expiresInMinutes: request.expiresInMinutes,
       allowAgents: request.allowAgents,
       showTrace: request.showTrace,
+      showFiles: request.showFiles ?? true,
       allowInvite: request.allowInvite ?? false,
       maxUses: 1,
       redeemBefore: new Date(this.now() + NEARBY_REDEEM_WINDOW_MS).toISOString(),
@@ -3201,7 +3204,10 @@ export class NearbyService {
    */
   approveKnock(
     id: string,
-    input: Omit<ApproveNearbyKnockRequest, "allowInvite"> & { allowInvite?: boolean },
+    input: Omit<ApproveNearbyKnockRequest, "allowInvite" | "showFiles"> & {
+      allowInvite?: boolean;
+      showFiles?: boolean;
+    },
     actions: {
       createInvite(input: {
         roomId: string;
@@ -3209,6 +3215,7 @@ export class NearbyService {
         expiresInMinutes: number | null;
         allowAgents: boolean;
         showTrace: boolean;
+        showFiles: boolean;
         allowInvite: boolean;
         maxUses: number;
         redeemBefore: string;
@@ -3228,6 +3235,7 @@ export class NearbyService {
       expiresInMinutes: input.expiresInMinutes,
       allowAgents: input.allowAgents,
       showTrace: input.showTrace,
+      showFiles: input.showFiles ?? true,
       allowInvite: input.allowInvite ?? false,
       maxUses: 1,
       redeemBefore: new Date(this.now() + NEARBY_REDEEM_WINDOW_MS).toISOString(),

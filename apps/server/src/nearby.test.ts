@@ -2344,6 +2344,8 @@ describe("NearbyService", () => {
         expiresInMinutes: 24 * 60,
         allowAgents: false,
         showTrace: true,
+        // 老调用方不给：按开，和邀请弹窗的默认一样
+        showFiles: true,
         allowInvite: false,
         maxUses: 1,
         redeemBefore: new Date(now + NEARBY_REDEEM_WINDOW_MS).toISOString(),
@@ -2818,6 +2820,7 @@ describe("NearbyService", () => {
         expiresInMinutes: 24 * 60,
         allowAgents: true,
         showTrace: true,
+        showFiles: true,
         allowInvite: false,
         maxUses: 1,
         redeemBefore: new Date(now + NEARBY_REDEEM_WINDOW_MS).toISOString(),

@@ -239,6 +239,8 @@ export const sendNearbyOfferRequestSchema = z.object({
   expiresInMinutes: z.number().int().min(1).max(MAX_INVITE_MINUTES).nullable(),
   allowAgents: z.boolean().default(false),
   showTrace: z.boolean().default(true),
+  /** 允许对方只读查看工作区文件与改动（和邀请面板里的开关一样，默认开） */
+  showFiles: z.boolean().default(true),
   /** 允许对方再邀请别人（和邀请面板里的开关一样） */
   allowInvite: z.boolean().default(false),
   /** 发邀请的人（房主在页面上用的名字）：对方卡片上写「xx 邀请你」；不合规的 Server 不往外带 */
@@ -414,6 +416,8 @@ export const approveNearbyKnockRequestSchema = z
     expiresInMinutes: z.number().int().min(1).max(MAX_INVITE_MINUTES).nullable(),
     allowAgents: z.boolean().default(false),
     showTrace: z.boolean().default(true),
+    /** 允许对方只读查看工作区文件与改动（默认开） */
+    showFiles: z.boolean().default(true),
     /** 允许对方再邀请别人 */
     allowInvite: z.boolean().default(false),
   })

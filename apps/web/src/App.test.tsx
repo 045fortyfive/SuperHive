@@ -7553,18 +7553,12 @@ describe("App mention autocomplete", () => {
       roomId: "frontend",
     });
   });
-  it("工作区入口：显示未提交改动数，打开只读面板，房主可在房间设置里允许访客查看", async () => {
+  it("工作区入口：显示未提交改动数，打开只读面板；房间设置里不再有访客查看的开关（改成按每次邀请设）", async () => {
     const user = userEvent.setup();
     localStorage.setItem("superhive.username", "Alice");
     localStorage.setItem("superhive.notify-prompt-dismissed", "true");
     const original = globalThis.fetch;
-    const patches: unknown[] = [];
-    let guestsAllowed = false;
-    const general = () =>
-      roomSummary("general", {
-        workspace: "/Users/alice/hive",
-        ...(guestsAllowed ? { workspaceFilesGuests: true } : {}),
-      });
+    const general = () => roomSummary("general", { workspace: "/Users/alice/hive" });
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -7577,16 +7571,9 @@ describe("App mention autocomplete", () => {
             name: "hive",
             git: true,
             changeCount: 3,
-            guestsAllowed,
             canReveal: true,
             sources: [{ id: "workspace", kind: "workspace", label: "hive", branch: "main" }],
           });
-        if (url.endsWith("/api/rooms/general") && init?.method === "PATCH") {
-          const body = JSON.parse(String(init.body)) as { workspaceFilesGuests?: boolean };
-          patches.push(body);
-          guestsAllowed = Boolean(body.workspaceFilesGuests);
-          return jsonResponse({ room: general() });
-        }
         if (/\/api\/rooms(\?|$)/.test(url) && !init?.method)
           return jsonResponse({ rooms: [general(), roomSummary("frontend")] });
         return original(input, init);
@@ -7621,13 +7608,7 @@ describe("App mention autocomplete", () => {
 
     await user.click(screen.getByRole("button", { name: "管理房间 general" }));
     const dialog = screen.getByRole("dialog", { name: "房间设置 · # general" });
-    const allow = within(dialog).getByRole<HTMLInputElement>("checkbox", {
-      name: "允许访客查看工作区文件与改动",
-    });
-    expect(allow.checked).toBe(false);
-    await user.click(allow);
-    await user.click(within(dialog).getByRole("button", { name: "保存" }));
-    await waitFor(() => expect(patches).toEqual([{ name: "general", workspaceFilesGuests: true }]));
+    expect(within(dialog).queryByRole("checkbox", { name: /访客查看工作区/ })).toBeNull();
   });
 
   it("「进展」是和「代码」同一种大面板：侧栏图标、右侧「所有房间」都能打开，再点入口关上，和「代码」互斥，Esc 关上后焦点回到入口", async () => {
@@ -7734,72 +7715,97 @@ describe("App mention autocomplete", () => {
     expect(within(allRooms).getByRole("button", { name: /改配色/ })).toBeTruthy();
   });
 
-  it("访客只在房主允许后才看到工作区入口", async () => {
-    localStorage.setItem("superhive.notify-prompt-dismissed", "true");
-    const original = globalThis.fetch;
-    let allowed = false;
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input);
-        if (url.includes("/api/meta"))
-          return jsonResponse({
-            name: "SuperHive",
-            roomId: "general",
-            httpUrl: "http://localhost:8787",
-            wsUrl: "ws://localhost:8787/ws",
-            mcpUrl: "http://localhost:8787/mcp",
-          });
-        if (url.includes("/workspace"))
-          return jsonResponse({ configured: true, git: true, changeCount: 1, sources: [] });
-        if (/\/api\/rooms(\?|$)/.test(url))
-          return jsonResponse({
-            rooms: [
-              roomSummary("general", {
-                workspace: "/Users/alice/hive",
-                ...(allowed ? { workspaceFilesGuests: true } : {}),
-              }),
-            ],
-          });
-        return original(input, init);
-      }),
-    );
-    const guest = {
-      role: "guest",
-      token: "hvs_guest",
-      username: "bob",
-      roomId: "general",
-      expiresAt: null,
-      allowAgents: false,
-      showTrace: true,
-    } as unknown as GuestAccess;
-    render(<App guest={guest} />);
-    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
-    const socket = FakeWebSocket.instances[0]!;
-    act(() => socket.open());
-    const self = participant("00000000-0000-4000-8000-000000000002", "bob", "human");
-    act(() =>
-      socket.serverEvent({
-        type: "room.snapshot",
-        self,
-        participants: [self],
-        messages: [],
-        latestSeq: 0,
-      }),
-    );
-    await screen.findByRole("heading", { name: "general" });
-    expect(screen.queryByRole("button", { name: /工作区文件与改动/ })).toBeNull();
-    allowed = true;
-    act(() =>
-      socket.serverEvent({
-        type: "rooms.changed",
-        room: roomSummary("general", {
-          workspace: "/Users/alice/hive",
-          workspaceFilesGuests: true,
+  describe("访客的工作区入口", () => {
+    /** 访客 bob 进 general；guest 是兑换时拿到的会话，room 是房间摘要里多给的字段 */
+    async function renderGuest(guestExtra: Record<string, unknown>, roomExtra = {}) {
+      localStorage.setItem("superhive.notify-prompt-dismissed", "true");
+      const original = globalThis.fetch;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          if (url.includes("/api/meta"))
+            return jsonResponse({
+              name: "SuperHive",
+              roomId: "general",
+              httpUrl: "http://localhost:8787",
+              wsUrl: "ws://localhost:8787/ws",
+              mcpUrl: "http://localhost:8787/mcp",
+            });
+          if (url.includes("/workspace"))
+            return jsonResponse({ configured: true, git: true, changeCount: 1, sources: [] });
+          if (/\/api\/rooms(\?|$)/.test(url))
+            return jsonResponse({
+              rooms: [roomSummary("general", { workspace: "/Users/alice/hive", ...roomExtra })],
+            });
+          return original(input, init);
         }),
-      }),
-    );
-    expect(await screen.findByRole("button", { name: /工作区文件与改动/ })).toBeTruthy();
+      );
+      const guest = {
+        role: "guest",
+        token: "hvs_guest",
+        username: "bob",
+        roomId: "general",
+        sessionId: "00000000-0000-4000-8000-0000000000b1",
+        expiresAt: null,
+        allowAgents: false,
+        showTrace: true,
+        ...guestExtra,
+      } as unknown as GuestAccess;
+      render(<App guest={guest} />);
+      await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+      const socket = FakeWebSocket.instances[0]!;
+      act(() => socket.open());
+      const self = participant("00000000-0000-4000-8000-000000000002", "bob", "human");
+      act(() =>
+        socket.serverEvent({
+          type: "room.snapshot",
+          self,
+          participants: [self],
+          messages: [],
+          latestSeq: 0,
+        }),
+      );
+      await screen.findByRole("heading", { name: "general" });
+      /** 房主在成员菜单里改了他：Server 推来他自己那一行 */
+      const setShowFiles = (showFiles: boolean) =>
+        act(() =>
+          socket.serverEvent({
+            type: "presence.changed",
+            participant: {
+              ...self,
+              access: {
+                kind: "guest",
+                sessionId: "00000000-0000-4000-8000-0000000000b1",
+                expiresAt: null,
+                showFiles,
+              },
+            },
+          }),
+        );
+      return { setShowFiles };
+    }
+
+    it("按这次邀请的开关：关着看不到；房主在成员菜单里让他看就出现，收回就消失", async () => {
+      const { setShowFiles } = await renderGuest({ showFiles: false });
+      expect(screen.queryByRole("button", { name: /工作区文件与改动/ })).toBeNull();
+      setShowFiles(true);
+      expect(await screen.findByRole("button", { name: /工作区文件与改动/ })).toBeTruthy();
+      setShowFiles(false);
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: /工作区文件与改动/ })).toBeNull(),
+      );
+    });
+
+    it("房间摘要里老的 workspaceFilesGuests 不覆盖邀请上的开关", async () => {
+      await renderGuest({ showFiles: false }, { workspaceFilesGuests: true });
+      expect(screen.queryByRole("button", { name: /工作区文件与改动/ })).toBeNull();
+    });
+
+    it("对方是老版本 Server（会话里没有 showFiles）：按房间设置里原来的开关", async () => {
+      await renderGuest({}, { workspaceFilesGuests: true });
+      expect(await screen.findByRole("button", { name: /工作区文件与改动/ })).toBeTruthy();
+    });
   });
 
   it("桌面端关着局域网时不发 127.0.0.1 的邀请链接和远程命令，按钮直达设置开关；打开后换成新地址", async () => {

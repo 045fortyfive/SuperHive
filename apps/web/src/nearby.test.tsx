@@ -303,6 +303,7 @@ describe("NearbyInviteSection", () => {
         minutes={60}
         allowAgents
         showTrace={false}
+        showFiles={false}
         inviter="rd-mini"
         invites={[]}
         onSent={onSent}
@@ -320,6 +321,7 @@ describe("NearbyInviteSection", () => {
         expiresInMinutes: 60,
         allowAgents: true,
         showTrace: false,
+        showFiles: false,
         allowInvite: false,
         inviter: "rd-mini",
       },
@@ -1274,6 +1276,11 @@ describe("申请加入：房主的卡片", () => {
         }) as HTMLInputElement
       ).checked,
     ).toBe(true);
+    // 能不能看工作区文件：和邀请面板一样默认打开（rd-mini #1134）
+    const files = screen.getByRole("checkbox", {
+      name: /允许对方查看工作区文件和改动/,
+    }) as HTMLInputElement;
+    expect(files.checked).toBe(true);
     await user.click(screen.getByRole("checkbox", { name: "# 前端组" }));
     await user.click(screen.getByRole("button", { name: "批准" }));
     expect(onApprove).toHaveBeenCalledWith(knock, {
@@ -1281,8 +1288,28 @@ describe("申请加入：房主的卡片", () => {
       expiresInMinutes: 24 * 60,
       allowAgents: true,
       showTrace: true,
+      showFiles: true,
       allowInvite: false,
     });
+  });
+
+  it("批准前取消「允许对方查看工作区文件和改动」：批准时带上关", async () => {
+    const user = userEvent.setup();
+    const onApprove = vi.fn(async () => undefined);
+    render(
+      <NearbyOfferCards
+        offers={[]}
+        onResolve={vi.fn()}
+        knocks={[knock]}
+        rooms={rooms}
+        currentRoomId="design"
+        onApprove={onApprove}
+        onReject={vi.fn()}
+      />,
+    );
+    await user.click(screen.getByRole("checkbox", { name: /允许对方查看工作区文件和改动/ }));
+    await user.click(screen.getByRole("button", { name: "批准" }));
+    expect(onApprove).toHaveBeenCalledWith(knock, expect.objectContaining({ showFiles: false }));
   });
 
   it("卡片比房间列表先到：列表来了以后照样默认勾当前房间", () => {

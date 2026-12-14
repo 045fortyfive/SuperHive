@@ -960,6 +960,7 @@ describe("定向邀请（发给附近的人）", () => {
       expiresAt: new Date(now + 24 * 60 * 60_000).toISOString(),
       allowAgents: false,
       showTrace: true,
+      showFiles: true,
       maxUses: 1,
       redeemBefore: new Date(now + 30 * 60_000).toISOString(),
       sentTo: { id: "b".repeat(32), name: "小王的 MacBook" },
@@ -1005,6 +1006,7 @@ describe("定向邀请（发给附近的人）", () => {
       expiresAt: null,
       allowAgents: false,
       showTrace: true,
+      showFiles: true,
     });
     expect(invite.maxUses).toBeUndefined();
     expect(invite.redeemBefore).toBeUndefined();

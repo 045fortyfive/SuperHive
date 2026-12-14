@@ -921,7 +921,7 @@ function NearbyPanel({
 /* ---------- 邀请面板：发给附近的人 ---------- */
 
 /**
- * 有效期、能不能带 Agent、能不能看执行过程用面板里已经选好的。sent 是这个房间发过的定向邀请（邀请列表里来的），
+ * 有效期、能不能带 Agent、能不能看执行过程和工作区文件用面板里已经选好的。sent 是这个房间发过的定向邀请（邀请列表里来的），
  * 每一行的「等对方加入」「已加入」按它判断
  */
 export function NearbyInviteSection({
@@ -931,6 +931,7 @@ export function NearbyInviteSection({
   minutes,
   allowAgents,
   showTrace,
+  showFiles = true,
   allowInvite,
   inviter,
   invites,
@@ -943,6 +944,8 @@ export function NearbyInviteSection({
   minutes: number | null | undefined;
   allowAgents: boolean;
   showTrace: boolean;
+  /** 允许对方查看工作区文件和改动（不给按开） */
+  showFiles?: boolean;
   /** 允许对方再邀请别人（不给按关） */
   allowInvite?: boolean;
   /** 发邀请的人（房主在页面上用的名字），对方卡片上写「xx 邀请你」 */
@@ -977,6 +980,7 @@ export function NearbyInviteSection({
         expiresInMinutes: minutes,
         allowAgents,
         showTrace,
+        showFiles,
         allowInvite: allowInvite ?? false,
         ...(inviter ? { inviter } : {}),
       });
@@ -1474,6 +1478,8 @@ function NearbyKnockCard({
   const selected = picked ?? (fallback ? [fallback.id] : []);
   const [allowAgents, setAllowAgents] = useState(knock.wantAgents);
   const [allowInvite, setAllowInvite] = useState(false);
+  // 和邀请面板一样默认打开
+  const [showFiles, setShowFiles] = useState(true);
   const [minutes, setMinutes] = useState<number | null | undefined>(24 * 60);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -1493,6 +1499,7 @@ function NearbyKnockCard({
         expiresInMinutes: minutes,
         allowAgents,
         showTrace: true,
+        showFiles,
         allowInvite,
       });
     } catch (reason) {
@@ -1550,6 +1557,15 @@ function NearbyKnockCard({
         {knock.wantAgents
           ? t("允许对方直接让房间里的 Agent 干活（对方想带上自己的 Agent）")
           : t("允许对方直接让房间里的 Agent 干活")}
+      </label>
+      <label className="nearby-knock-check">
+        <Checkbox
+          checked={showFiles}
+          disabled={busy}
+          onChange={(event) => setShowFiles(event.target.checked)}
+        />
+        {/* 只读；疑似密钥文件的内容只有房主能看（邀请面板里那个开关的说明写全了） */}
+        {t("允许对方查看工作区文件和改动（只读）")}
       </label>
       <label className="nearby-knock-check">
         <Checkbox

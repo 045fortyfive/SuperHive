@@ -52,8 +52,8 @@ export const workspaceOverviewSchema = z.object({
   /** 工作区未提交改动的文件数（头部入口上的数字）；不是仓库就没有 */
   changeCount: z.number().int().nonnegative().optional(),
   sources: z.array(workspaceSourceInfoSchema),
-  /** 房主是否允许访客查看；只有房主能改 */
-  guestsAllowed: z.boolean(),
+  /** 老版本 Server 才有（房间设置里的「允许访客查看」）；现在按每次邀请设，新 Server 不再发 */
+  guestsAllowed: z.boolean().optional(),
   /** 当前请求者能否揭示密钥文件内容（只有房主） */
   canReveal: z.boolean(),
 });

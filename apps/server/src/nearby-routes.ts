@@ -76,6 +76,7 @@ export function registerNearbyRoutes(
       expiresInMinutes: number | null;
       allowAgents: boolean;
       showTrace: boolean;
+      showFiles: boolean;
       allowInvite: boolean;
       maxUses: number;
       redeemBefore: string;

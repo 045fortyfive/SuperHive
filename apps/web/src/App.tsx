@@ -82,7 +82,7 @@ import { agentTaskAttention, agentTasks, isRunningTask, nextAgentTaskIndex } fro
 import { agentAvatarKey } from "./avatar";
 import { copyTextToClipboard } from "./clipboard";
 import type { GuestAccess } from "./access-gate";
-import { fetchAccess, guestRoomsOf, setGuestAgentPaused } from "./access-api";
+import { fetchAccess, guestRoomsOf, setGuestAgentPaused, setGuestShowFiles } from "./access-api";
 import { GuestAgentDialog, InviteDialog } from "./invite-dialog";
 import { NearbyOfferCards, useNearbyOffers } from "./nearby";
 import { JoinRemoteHost, openJoinDialog } from "./join-remote";
@@ -471,7 +471,6 @@ export function App({
   const [roomDialogName, setRoomDialogName] = useState("");
   const [roomDialogWorkspace, setRoomDialogWorkspace] = useState("");
   const [roomDialogLead, setRoomDialogLead] = useState("");
-  const [roomDialogGuestFiles, setRoomDialogGuestFiles] = useState(false);
   const [roomDialogError, setRoomDialogError] = useState<string>();
   const [roomDialogBusy, setRoomDialogBusy] = useState(false);
   const [worktreeNotices, setWorktreeNotices] = useState<
@@ -828,13 +827,26 @@ export function App({
   const desktopTerminal = useDesktopTerminal();
   const share = useShareSelection({ messages, currentRoomId, currentRoomName });
 
-  /** 访客在这个房间的期限：成员列表里自己那一行是最新的，没有就用会话里的 */
-  const guestExpiresAt = currentGuest
-    ? (participants.find(
+  /** 访客在这个房间自己那一行（成员列表里的）：期限、能不能看工作区文件以它为准，房主改了马上跟着变 */
+  const guestSelfAccess = currentGuest
+    ? participants.find(
         (participant) =>
           participant.username.toLocaleLowerCase() === currentGuest.username.toLocaleLowerCase(),
-      )?.access?.expiresAt ?? currentGuest.expiresAt)
+      )?.access
+    : undefined;
+  /** 访客在这个房间的期限：成员列表里自己那一行是最新的，没有就用会话里的 */
+  const guestExpiresAt = currentGuest
+    ? (guestSelfAccess?.expiresAt ?? currentGuest.expiresAt)
     : null;
+  /**
+   * 访客能不能看这个房间的工作区文件：按每次邀请设（成员列表里自己那一行最新，其次是会话里的）；
+   * 对方是老版本 Server、两处都没有时，按房间设置里原来的「允许访客查看」
+   */
+  const guestShowFiles = currentGuest
+    ? (guestSelfAccess?.showFiles ??
+      currentGuest.showFiles ??
+      Boolean(currentRoom?.workspaceFilesGuests))
+    : false;
   /**
    * 访客点了「带入我的 Agent」：嵌在别人的桌面端里、桌面端接着这件事时交给它，由它弹一个面板选本机 Agent
    * 一步带进来；浏览器里、老版本桌面端里弹这一页自己的对话框（生成接入命令）
@@ -854,15 +866,14 @@ export function App({
     setGuestAgentDialogOpen(true);
   }, [currentGuest, bringAgentToDesktop, currentRoomId, currentRoom?.name, guestExpiresAt]);
 
-  /* 工作区面板（文件与 git 变更，只读）：房主总能打开；访客要房主在房间设置里允许，服务端同样校验 */
+  /* 工作区面板（文件与 git 变更，只读）：房主总能打开；访客要邀请时允许了（房主可单独收回），服务端同样校验 */
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const [workspaceCounts, setWorkspaceCounts] = useState<ReadonlyMap<string, number>>(new Map());
   const workspaceButtonRef = useRef<HTMLButtonElement>(null);
   /** 从任务卡片、成员菜单「看改动」打开时要切到的 Agent；nonce 让同一个 Agent 再点一次也生效 */
   const [workspaceFocus, setWorkspaceFocus] = useState<WorkspaceFocus>();
   const canViewWorkspace =
-    Boolean(authToken) &&
-    (isOwner || Boolean(currentRoom?.workspaceFilesGuests && currentRoomWorkspace));
+    Boolean(authToken) && (isOwner || Boolean(guestShowFiles && currentRoomWorkspace));
   useEffect(() => {
     if (telemetryReady && workspaceOpen && canViewWorkspace) reportTelemetryFeature("code_panel");
   }, [telemetryReady, workspaceOpen, canViewWorkspace]);
@@ -1560,9 +1571,6 @@ export function App({
       setRoomDialogName(dialog.mode === "manage" ? dialog.room.name : "");
       setRoomDialogWorkspace(dialog.mode === "manage" ? (dialog.room.workspace ?? "") : "");
       setRoomDialogLead(dialog.mode === "manage" ? leadChoiceOf(dialog.room) : "");
-      setRoomDialogGuestFiles(
-        dialog.mode === "manage" && Boolean(dialog.room.workspaceFilesGuests),
-      );
       setRoomDialog(dialog);
     },
     [],
@@ -3173,7 +3181,7 @@ export function App({
       });
     const live = agent && agent.status !== "stopped" && agent.status !== "crashed";
     const removed = removedAgentFor(participant);
-    // 房主管理访客（凭邀请进来的人、访客带的 Agent、远端 Agent）：续期、也让他进别的房间、暂停、移出，放最后
+    // 房主管理访客（凭邀请进来的人、访客带的 Agent、远端 Agent）：续期、也让他进别的房间、看不看工作区文件、暂停、移出，放最后
     const guestItems =
       isOwner && authToken && participant.access
         ? guestMemberMenuItems({
@@ -3190,6 +3198,12 @@ export function App({
               ).catch((reason: unknown) => {
                 setError(reason instanceof Error ? reason.message : String(reason));
               }),
+            onShowFiles: (allowed) =>
+              void setGuestShowFiles(base, authToken, participant.access!.sessionId, allowed).catch(
+                (reason: unknown) => {
+                  setError(reason instanceof Error ? reason.message : String(reason));
+                },
+              ),
           })
         : [];
     // 设 / 取消主 Agent 放最上面（rd #13883）：整个菜单里唯一改房间设置的项，不用在任务、反馈里找；
@@ -3360,9 +3374,6 @@ export function App({
         name,
         ...(workspace !== (room.workspace ?? "") ? { workspace: workspace || null } : {}),
         ...leadPatchOf(room, roomDialogLead),
-        ...(roomDialogGuestFiles !== Boolean(room.workspaceFilesGuests)
-          ? { workspaceFilesGuests: roomDialogGuestFiles }
-          : {}),
       });
       upsertRoom(updated);
       closeRoomDialog();
@@ -4235,6 +4246,7 @@ export function App({
                   expiresAt: guestExpiresAt,
                   allowAgents: currentGuest.allowAgents,
                   showTrace: currentGuest.showTrace !== false,
+                  showFiles: guestShowFiles,
                 }
               : undefined
           }
@@ -4520,7 +4532,6 @@ export function App({
           roomDialogBusy={roomDialogBusy}
           roomDialogCloseRef={roomDialogCloseRef}
           roomDialogError={roomDialogError}
-          roomDialogGuestFiles={roomDialogGuestFiles}
           roomDialogId={roomDialogId}
           roomDialogLead={roomDialogLead}
           roomDialogName={roomDialogName}
@@ -4531,7 +4542,6 @@ export function App({
           setClearWhiteboard={setClearWhiteboard}
           setDeleteConfirmOpen={setDeleteConfirmOpen}
           setRoomArchived={setRoomArchived}
-          setRoomDialogGuestFiles={setRoomDialogGuestFiles}
           setRoomDialogId={setRoomDialogId}
           setRoomDialogLead={setRoomDialogLead}
           setRoomDialogName={setRoomDialogName}

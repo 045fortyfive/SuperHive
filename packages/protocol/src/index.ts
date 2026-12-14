@@ -133,6 +133,11 @@ export const participantAccessSchema = z.object({
   remote: z.boolean().optional(),
   /** 凭别的访客发的链接进来的：发链接的那位的名字；那位被移出、到期或链接被撤销时他一起断开 */
   inviterName: z.string().optional(),
+  /**
+   * 凭邀请进来的人能不能只读查看工作区文件与 git 变更（按每次邀请设，房主可在成员菜单里单独改）。
+   * 访客带的 Agent、飞书群访客、远端 Agent 和老版本 Server 没有这个字段
+   */
+  showFiles: z.boolean().optional(),
 });
 
 /** Agent 在某个房间实际的工作目录：加入房间时上报，成员列表据此显示、提示工作区变更是否已生效 */
@@ -1549,7 +1554,10 @@ export const roomSummarySchema = z.object({
    * manual=房主手动设的或手动取消的（自动逻辑不再改它）。没有这个字段且没有 leadAgent 时，下一个加入的 Agent 会自动成为主 Agent
    */
   leadMode: z.enum(["auto", "manual"]).optional(),
-  /** 房主允许访客只读查看工作区文件与 git 变更；默认关（没有这个字段） */
+  /**
+   * 老版本 Server 才有：房主在房间设置里允许访客只读查看工作区文件与 git 变更。
+   * 现在按每次邀请设（访客会话上的 showFiles），新 Server 不再发这个字段；网页只在对方 Server 没给 showFiles 时看它
+   */
   workspaceFilesGuests: z.boolean().optional(),
   onlineCount: z.number().int().nonnegative(),
   latestSeq: z.number().int().nonnegative(),
@@ -1930,8 +1938,6 @@ export const updateRoomRequestSchema = z.object({
   leadAgent: z.string().trim().min(1).max(32).nullable().optional(),
   /** 改回「自动」：交给服务端挑（在线的本机 Agent 优先），之后被删除或移出时自动顺延；不能和 leadAgent 一起给 */
   leadMode: z.literal("auto").optional(),
-  /** 允许访客只读查看工作区文件与 git 变更 */
-  workspaceFilesGuests: z.boolean().optional(),
 });
 
 export const onboardingStateSchema = z.enum(["pending", "done"]);
@@ -2031,6 +2037,8 @@ export const inviteSchema = z.object({
   allowAgents: z.boolean(),
   /** 访客能看到 Agent 的执行过程（命令、文件路径、中途说的话）；关掉时只看精简状态 */
   showTrace: z.boolean().default(true),
+  /** 凭它进来的人能只读查看工作区文件与 git 变更；老版本 Server 没有（那时按房间设置） */
+  showFiles: z.boolean().optional(),
   /** 有效期内不限次数：已凭它加入的人数 */
   uses: z.number().int().nonnegative(),
   revokedAt: z.string().datetime().optional(),
@@ -2263,6 +2271,8 @@ export const createInviteRequestSchema = z.object({
   expiresInMinutes: inviteDurationSchema,
   allowAgents: z.boolean().default(false),
   showTrace: z.boolean().default(true),
+  /** 允许对方只读查看工作区文件与 git 变更（默认开，和邀请弹窗一致） */
+  showFiles: z.boolean().default(true),
   /** 允许对方再邀请别人（默认关）：只有房主发的邀请能打开 */
   allowInvite: z.boolean().default(false),
 });
@@ -2287,8 +2297,11 @@ export const addGuestRoomRequestSchema = z.object({
   expiresInMinutes: inviteDurationSchema,
   allowAgents: z.boolean().default(false),
   showTrace: z.boolean().default(true),
+  showFiles: z.boolean().default(true),
   allowInvite: z.boolean().default(false),
 });
+/** PATCH /api/guests/:sessionId（房主，成员菜单）：单独改一位访客在这个房间能不能看工作区文件 */
+export const updateGuestRequestSchema = z.object({ showFiles: z.boolean() }).strict();
 
 /** 访客在一个房间里的访问：期限和权限按房间各管各的 */
 export const guestRoomAccessSchema = z.object({
@@ -2297,6 +2310,8 @@ export const guestRoomAccessSchema = z.object({
   expiresAt: z.string().datetime().nullable(),
   allowAgents: z.boolean(),
   showTrace: z.boolean().default(true),
+  /** 能只读查看这个房间的工作区文件与 git 变更；老版本 Server 没有（那时看房间的 workspaceFilesGuests） */
+  showFiles: z.boolean().optional(),
   /** 能在这个房间发邀请链接（房主允许再邀请别人）；老版本 Server 没有，按不能算 */
   allowInvite: z.boolean().optional(),
 });
@@ -2327,6 +2342,7 @@ export const accessResponseSchema = z.discriminatedUnion("role", [
     expiresAt: z.string().datetime().nullable(),
     allowAgents: z.boolean(),
     showTrace: z.boolean().default(true),
+    showFiles: z.boolean().optional(),
     allowInvite: z.boolean().optional(),
     /** 现在能进的所有房间（老版本 Server 没有：只能进上面那一个） */
     rooms: z.array(guestRoomAccessSchema).optional(),

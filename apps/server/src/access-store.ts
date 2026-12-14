@@ -9,7 +9,7 @@ import { HiveError } from "./database.js";
  * - 邀请：房主创建，带统一截止时间（null 为永久）；有效期内谁拿到链接都能用，每人各得一个会话。
  *   邀请到期、被续期或被撤销时，凭它进来的所有人一起生效。
  * - 访客会话（access_sessions 的一行）：一个人或一个 Agent 在一个房间里的访问，期限、能不能调 Agent、
- *   能不能看执行过程都记在这一行上。房主续期、移出、撤销邀请都按行来。
+ *   能不能看执行过程、能不能看工作区文件都记在这一行上。房主续期、移出、撤销邀请都按行来。
  * - 访客身份（guest_identities）：凭邀请进来的人只有一份身份、一个令牌、一个名字，可以有好几个房间，
  *   每个房间一行。已经是访客的人再兑换别的房间的邀请，是给这份身份加一行，不再另发令牌。
  * - 访客带入的 Agent、飞书群里的访客、房主接入的远端 Agent 没有身份，令牌就在那一行上，只能进那一个房间。
@@ -40,6 +40,8 @@ export type AccessSession = {
   allowAgents: boolean;
   /** 能看到 Agent 执行过程（命令、文件路径、中途说的话）；关掉时只看精简状态 */
   showTrace: boolean;
+  /** 能只读查看这个房间的工作区文件与 git 变更（按每次邀请设，房主可在成员菜单里单独改） */
+  showFiles: boolean;
   /** 房主允许他再邀请别人（只有凭邀请进来的人本人才会是 true；实际能不能发看 ResolvedSession.allowInvite） */
   allowInvite: boolean;
   /** 房主接入的远端 Agent（agent-tunnels.ts）：没有带它进来的访客，令牌由 Hive 经隧道交给远端 */
@@ -54,6 +56,8 @@ export type ResolvedSession = {
   expiresAt: string | null;
   allowAgents: boolean;
   showTrace: boolean;
+  /** 能看工作区文件：访客本人看自己这一行，他带入的 Agent 跟着他 */
+  showFiles: boolean;
   /** 能在这个房间发邀请链接：房主打开了开关的访客本人，且他自己不是凭别的访客发的链接进来的 */
   allowInvite: boolean;
   /**
@@ -110,6 +114,7 @@ type InviteRow = {
   expires_at: string | null;
   allow_agents: number;
   show_trace: number;
+  show_files: number;
   revoked_at: string | null;
   uses?: number;
   max_uses?: number | null;
@@ -137,6 +142,7 @@ type SessionRow = {
   expires_at: string | null;
   allow_agents: number;
   show_trace: number;
+  show_files: number;
   created_at: string;
   revoked_at: string | null;
   paused_at?: string | null;
@@ -168,6 +174,7 @@ function mapInvite(row: InviteRow): Invite {
     expiresAt: row.expires_at,
     allowAgents: row.allow_agents === 1,
     showTrace: row.show_trace === 1,
+    showFiles: row.show_files === 1,
     uses: row.uses ?? 0,
     ...(row.revoked_at ? { revokedAt: row.revoked_at } : {}),
     ...(row.max_uses ? { maxUses: row.max_uses } : {}),
@@ -240,6 +247,7 @@ function mapSession(row: SessionRow): AccessSession {
     expiresAt: row.expires_at,
     allowAgents: row.allow_agents === 1,
     showTrace: row.show_trace === 1,
+    showFiles: row.show_files === 1,
     allowInvite: row.allow_invite === 1,
     ...(row.origin === "tunnel" ? { remote: true as const } : {}),
   };
@@ -255,6 +263,7 @@ type NewSession = {
   expiresAt: string | null;
   allowAgents: boolean;
   showTrace: boolean;
+  showFiles: boolean;
   allowInvite?: boolean;
   origin?: "tunnel";
 };
@@ -337,6 +346,27 @@ export class AccessStore {
         }
       }
       db.exec("CREATE INDEX IF NOT EXISTS invites_created_by ON invites(created_by)");
+      // 能不能看工作区文件改成按每次邀请设（rd-mini #1134）：原来按房间设（rooms.workspace_files_guests，默认关）。
+      // 已有的邀请和访客会话取所在房间当时的值，原来看不到的照样看不到；只有新发的邀请默认打开
+      const sessionFiles = !sessionColumns.some((column) => column.name === "show_files");
+      const inviteFiles = !columns.some((column) => column.name === "show_files");
+      if (sessionFiles || inviteFiles) {
+        const roomColumns = db.pragma("table_info(rooms)") as Array<{ name: string }>;
+        const roomValue = roomColumns.some((column) => column.name === "workspace_files_guests")
+          ? (table: string) =>
+              `COALESCE((SELECT r.workspace_files_guests FROM rooms r WHERE r.id = ${table}.room_id), 0)`
+          : () => "0";
+        db.transaction(() => {
+          for (const [table, missing] of [
+            ["invites", inviteFiles],
+            ["access_sessions", sessionFiles],
+          ] as const) {
+            if (!missing) continue;
+            db.exec(`ALTER TABLE ${table} ADD COLUMN show_files INTEGER NOT NULL DEFAULT 0`);
+            db.exec(`UPDATE ${table} SET show_files = ${roomValue(table)} <> 0`);
+          }
+        })();
+      }
     };
     db.exec(`
       CREATE TABLE IF NOT EXISTS invites (
@@ -388,6 +418,7 @@ export class AccessStore {
     expiresAt: string | null;
     allowAgents: boolean;
     showTrace: boolean;
+    showFiles: boolean;
     /** 定向邀请（发给附近的人）：只能用几次、要在什么时候之前兑换、发给了谁 */
     maxUses?: number;
     redeemBefore?: string;
@@ -410,9 +441,9 @@ export class AccessStore {
       .prepare(
         `INSERT INTO invites(
           id, room_id, token_hash, token, created_at, expires_at, allow_agents, show_trace,
-          max_uses, redeem_before, sent_to_id, sent_to_name, also_room_ids, for_username,
-          allow_invite, created_by
-        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          show_files, max_uses, redeem_before, sent_to_id, sent_to_name, also_room_ids,
+          for_username, allow_invite, created_by
+        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -423,6 +454,7 @@ export class AccessStore {
         input.expiresAt,
         input.allowAgents ? 1 : 0,
         input.showTrace ? 1 : 0,
+        input.showFiles ? 1 : 0,
         input.maxUses ?? null,
         input.redeemBefore ?? null,
         input.sentTo?.id ?? null,
@@ -625,6 +657,7 @@ export class AccessStore {
         expiresAt: row.expires_at,
         allowAgents: row.allow_agents === 1,
         showTrace: row.show_trace === 1,
+        showFiles: row.show_files === 1,
         // 访客发的链接进来的人不能再邀请别人（只往下传一层）
         allowInvite: row.allow_invite === 1 && !row.created_by,
       };
@@ -698,6 +731,7 @@ export class AccessStore {
       expiresAt: string | null;
       allowAgents: boolean;
       showTrace: boolean;
+      showFiles: boolean;
       allowInvite?: boolean;
     },
     now: number,
@@ -731,6 +765,7 @@ export class AccessStore {
         expiresAt: input.expiresAt,
         allowAgents: input.allowAgents,
         showTrace: input.showTrace,
+        showFiles: input.showFiles,
         allowInvite: input.allowInvite ?? false,
       }).session;
     })();
@@ -769,12 +804,13 @@ export class AccessStore {
       expiresAt: null,
       allowAgents: sponsor.allowAgents,
       showTrace: sponsor.showTrace,
+      showFiles: sponsor.showFiles,
     });
   }
 
   /**
    * 飞书群成员的访客会话：没有邀请、不限期，令牌不交给任何人（这个人只能经群里的机器人发言）。
-   * 群里的批准由机器人这一侧做，进了房间就不再二次拦 Agent（allowAgents）；执行过程不给看
+   * 群里的批准由机器人这一侧做，进了房间就不再二次拦 Agent（allowAgents）；执行过程、工作区文件不给看
    */
   createExternalSession(roomId: string, username: string): AccessSession {
     return this.insertSession({
@@ -784,6 +820,7 @@ export class AccessStore {
       expiresAt: null,
       allowAgents: true,
       showTrace: false,
+      showFiles: false,
     }).session;
   }
 
@@ -803,6 +840,7 @@ export class AccessStore {
       expiresAt: null,
       allowAgents: true,
       showTrace: false,
+      showFiles: false,
       origin: "tunnel",
     });
   }
@@ -818,8 +856,9 @@ export class AccessStore {
       .prepare(
         `INSERT INTO access_sessions(
           id, room_id, token_hash, kind, username, username_key, sponsor_id, invite_id,
-          expires_at, allow_agents, show_trace, created_at, origin, identity_id, allow_invite
-        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          expires_at, allow_agents, show_trace, show_files, created_at, origin, identity_id,
+          allow_invite
+        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -833,6 +872,7 @@ export class AccessStore {
         input.expiresAt,
         input.allowAgents ? 1 : 0,
         input.showTrace ? 1 : 0,
+        input.showFiles ? 1 : 0,
         new Date().toISOString(),
         input.origin ?? null,
         input.identityId ?? null,
@@ -880,6 +920,7 @@ export class AccessStore {
       expiresAt,
       allowAgents: owner.allowAgents,
       showTrace: owner.showTrace,
+      showFiles: owner.showFiles,
       allowInvite:
         session.kind === "human" && Boolean(session.identityId) && session.allowInvite && !inviter,
       ...(inviter
@@ -1056,6 +1097,24 @@ export class AccessStore {
     const session = this.getSession(sessionId);
     if (!session) throw new HiveError("SESSION_NOT_FOUND", serverText("error.guest.notFound"));
     return session;
+  }
+
+  /**
+   * 房主单独改一位访客在这个房间能不能看工作区文件（成员菜单）。只对凭邀请进来的人本人：
+   * 他带入的 Agent 跟着他（resolve 里按他算），飞书群访客、远端 Agent 不用网页、一律不给
+   */
+  setShowFiles(sessionId: string, allowed: boolean): AccessSession {
+    const session = this.getSession(sessionId);
+    if (!session) throw new HiveError("SESSION_NOT_FOUND", serverText("error.guest.notFound"));
+    if (session.kind !== "human" || !session.identityId) {
+      throw new HiveError("GUEST_NOT_PERSON", serverText("error.guest.filesPersonOnly"));
+    }
+    if (session.revokedAt)
+      throw new HiveError("SESSION_REVOKED", serverText("error.guest.removed"));
+    this.db
+      .prepare("UPDATE access_sessions SET show_files = ? WHERE id = ?")
+      .run(allowed ? 1 : 0, sessionId);
+    return this.getSession(sessionId)!;
   }
 
   /** 暂停或恢复访客带入的 Agent；只有 Agent 会话能暂停（访客本人用续期和移除管理） */

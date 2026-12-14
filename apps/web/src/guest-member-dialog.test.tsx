@@ -67,6 +67,8 @@ function stubGuests(calls: Call[], options: { alsoIn?: string[]; fail?: string }
     expiresAt: null,
     allowAgents,
     showTrace: true,
+    // 大厅里房主没让他看工作区文件：「也让他进」照这个房间的带过去
+    showFiles: roomId !== "general",
     state: "active",
   });
   vi.stubGlobal(
@@ -120,6 +122,36 @@ describe("guestMemberMenuItems 成员右键菜单里管理访客的几项", () =
 
   it("凭邀请进来的人：续期、也让他进别的房间、移出房间", () => {
     expect(labels(guest())).toEqual(["续期…", "也让他进别的房间…", "移出房间…（红）"]);
+  });
+
+  it("凭邀请进来的人：单独让他看 / 不让他看工作区文件和改动，直接执行；到期、老版本 Server、Agent 没有这一项", () => {
+    const onShowFiles = vi.fn();
+    const items = (participant: Participant) =>
+      guestMemberMenuItems({
+        participant,
+        now: Date.now(),
+        canAddRoom: true,
+        onOpen: () => undefined,
+        onPause: () => undefined,
+        onShowFiles,
+      });
+    const names = (participant: Participant) =>
+      items(participant).map((item) => (item === "separator" ? "—" : item.label));
+    expect(names(guest({ showFiles: true }))).toEqual([
+      "续期…",
+      "也让他进别的房间…",
+      "不让他看工作区文件和改动",
+      "移出房间…",
+    ]);
+    (items(guest({ showFiles: true }))[2] as { onSelect: () => void }).onSelect();
+    expect(onShowFiles).toHaveBeenLastCalledWith(false);
+    expect(names(guest({ showFiles: false }))[2]).toBe("让他看工作区文件和改动");
+    (items(guest({ showFiles: false }))[2] as { onSelect: () => void }).onSelect();
+    expect(onShowFiles).toHaveBeenLastCalledWith(true);
+    expect(names(guest({ showFiles: true, ended: true }))).toEqual(["续期…"]);
+    // 老版本 Server 没给 showFiles（那时按房间设置）：不放
+    expect(names(guest())).toEqual(["续期…", "也让他进别的房间…", "移出房间…"]);
+    expect(names(guestAgent({ showFiles: true }))).toEqual(["暂停这个 Agent", "移出房间…"]);
   });
 
   it("只有这一个房间：不放「也让他进别的房间…」（点了也选不了）", () => {
@@ -282,6 +314,7 @@ describe("GuestMemberDialog 右键菜单打开的对话框", () => {
         expiresInMinutes: 24 * 60,
         allowAgents: true,
         showTrace: true,
+        showFiles: false,
         allowInvite: false,
       },
     });

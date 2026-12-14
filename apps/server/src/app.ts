@@ -58,6 +58,7 @@ import {
   createGuestAgentRequestSchema,
   guestHandoffRedeemRequestSchema,
   addGuestRoomRequestSchema,
+  updateGuestRequestSchema,
   createInviteRequestSchema,
   redeemInviteRequestSchema,
   renewAccessRequestSchema,
@@ -2663,6 +2664,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         ...(resolved.state === "expired" || resolved.state === "revoked" ? { ended: true } : {}),
         ...(resolved.state === "revoked" ? { revoked: true } : {}),
         ...(resolved.state === "paused" ? { paused: true } : {}),
+        // 凭邀请进来的人本人：房主的成员菜单据此给「让他看 / 不让他看工作区文件」，他自己的页面据此开关「代码」面板
+        ...(resolved.session.kind === "human" && resolved.session.identityId
+          ? { showFiles: resolved.showFiles }
+          : {}),
       },
     };
   }
@@ -2863,6 +2868,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       expiresAt: resolved.expiresAt,
       allowAgents: resolved.allowAgents,
       showTrace: resolved.showTrace,
+      showFiles: resolved.showFiles,
       allowInvite: resolved.allowInvite,
     };
   }
@@ -2877,6 +2883,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         expiresAt: grant.expiresAt,
         allowAgents: grant.allowAgents,
         showTrace: grant.showTrace,
+        showFiles: grant.showFiles,
         allowInvite: grant.allowInvite,
       })),
     };
@@ -8655,6 +8662,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
             expiresAt: invite.expiresAt,
             allowAgents: invite.allowAgents,
             showTrace: invite.showTrace,
+            showFiles: invite.showFiles === true,
             allowInvite: invite.allowInvite === true,
           },
           clock(),
@@ -8727,7 +8735,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
 
   /**
    * 发邀请：房主，或者房主允许再邀请别人的访客（只能发自己在的房间）。
-   * 访客发的：有效期不超过他自己在这个房间的，他自己不能直接让 Agent 干活、不能看执行过程的也给不出去，
+   * 访客发的：有效期不超过他自己在这个房间的，他自己不能直接让 Agent 干活、不能看执行过程、不能看工作区文件的也给不出去，
    * 凭它进来的人不能再邀请别人；附近的人那一块只有房主有，这里不管
    */
   app.post<{ Params: { roomId: string } }>("/api/rooms/:roomId/invites", async (request, reply) => {
@@ -8757,6 +8765,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
             expiresAt: earlierDeadline(expiresAt, grant.expiresAt),
             allowAgents: body.data.allowAgents && grant.allowAgents,
             showTrace: body.data.showTrace && grant.showTrace,
+            showFiles: body.data.showFiles && grant.showFiles,
             createdBy: grant.session.id,
           }
         : {
@@ -8764,6 +8773,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
             expiresAt,
             allowAgents: body.data.allowAgents,
             showTrace: body.data.showTrace,
+            showFiles: body.data.showFiles,
             allowInvite: body.data.allowInvite,
           },
     );
@@ -8876,6 +8886,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         expiresAt: expiresAtFrom(input.expiresInMinutes, clock()),
         allowAgents: input.allowAgents,
         showTrace: input.showTrace,
+        showFiles: input.showFiles,
         allowInvite: input.allowInvite,
         maxUses: input.maxUses,
         redeemBefore: input.redeemBefore,
@@ -8981,6 +8992,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           expiresAt: grant.expiresAt,
           allowAgents: grant.allowAgents,
           showTrace: grant.showTrace,
+          showFiles: grant.showFiles,
           allowInvite: grant.allowInvite,
           state: grant.state,
         })),
@@ -9011,6 +9023,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
             expiresAt: expiresAtFrom(body.data.expiresInMinutes, clock()),
             allowAgents: body.data.allowAgents,
             showTrace: body.data.showTrace,
+            showFiles: body.data.showFiles,
             allowInvite: body.data.allowInvite,
           },
           clock(),
@@ -9031,6 +9044,30 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       }
     },
   );
+
+  /**
+   * 房主单独改一位访客在这个房间能不能看工作区文件（成员菜单「让他看 / 不让他看工作区文件和改动」）。
+   * 只改这一个房间的这一行；他带进来的 Agent 跟着他。服务端每次请求都按库里现在的值查，关掉后已签发的临时链接也一起失效
+   */
+  app.patch<{ Params: { sessionId: string } }>("/api/guests/:sessionId", async (request, reply) => {
+    if (!adminOnly(request, reply)) return reply;
+    const body = updateGuestRequestSchema.safeParse(request.body);
+    if (!body.success)
+      return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
+    try {
+      const session = access.setShowFiles(request.params.sessionId, body.data.showFiles);
+      // 成员列表里他那一行跟着变：房主的菜单换文案，他自己的页面开关「代码」面板
+      refreshAccessPresence(access.familyOf(session.id));
+      return { session: sessionView(access.resolve(session, clock())) };
+    } catch (error) {
+      if (error instanceof HiveError) {
+        return reply
+          .code(error.code === "SESSION_NOT_FOUND" ? 404 : 409)
+          .send(hiveErrorBody(error));
+      }
+      throw error;
+    }
+  });
 
   /**
    * 房主暂停 / 恢复访客带进来的 Agent：暂停时立即断开，它在对方电脑上的进程照常隔几秒重连、
@@ -10725,6 +10762,11 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       const session = access.getSession(viewer.id);
       return session ? access.resolve(session, clock()).state === "active" : false;
     },
+    // 访客能不能看工作区文件按他在这个房间那一行（Agent 跟着带它的人）；每次请求都按库里现在的值查
+    guestAllowed: (viewer) => {
+      const session = viewer.id ? access.getSession(viewer.id) : undefined;
+      return session ? access.resolve(session, clock()).showFiles : false;
+    },
     now: clock,
     // 只看 HEAD 是否已在目标分支里（一次 merge-base，毫秒级）。不走 worktrees.list：那套要扫未跟踪/忽略文件、
     // 逐个做 squash 等价判断，17 个任务线要一两分钟，面板会一直「加载中」。没改过、也没领先提交的另由调用方算已合入
@@ -11020,8 +11062,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         body.data.archived === undefined &&
         body.data.workspace === undefined &&
         body.data.leadAgent === undefined &&
-        body.data.leadMode === undefined &&
-        body.data.workspaceFilesGuests === undefined)
+        body.data.leadMode === undefined)
     ) {
       return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
     }
