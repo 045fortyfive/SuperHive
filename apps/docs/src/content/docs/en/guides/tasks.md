@@ -45,7 +45,7 @@ The built-in Bee, your own pi, Claude Code, Codex, OpenCode, omp, Gemini CLI, ag
 
 - **Chips above the input**: a row of chips sits right above the message input and lists the agents that are working, waiting for your answer, or waiting for your call. It doesn't scroll with the messages, so you can click a chip from anywhere to jump to that agent's Activity or question. The chips take one line; the ones that don't fit go into a "+N" at the end, which lists the rest and how long each has been running. Agents waiting for your answer or your call come first and never go into "+N".
 - **Activity card**: it hangs under the message the agent is working on and folds into one line above the reply once the reply arrives. Between steps, when one step is done and the next hasn't started, the title says "Thinking" and the last line of the timeline counts the seconds; the time marked "total" next to the title is for the whole turn.
-- **Member list**: a running agent shows how long this turn has been going next to its name. Clicking it jumps first to anything waiting for your answer, approval, or call; otherwise it jumps to the turn it's running.
+- **Member list**: a running agent shows how long this turn has been going next to its name. Clicking it jumps first to anything waiting for your answer, approval, or call; otherwise it jumps to the turn it's running. Only its tasks in the current room count: each room gets its own copy of a local agent, so when the agent with the same name is busy in another room, the one here is still idle, shows no timer, and clicking it @-mentions it. Tasks across all rooms are under "Agent tasks" on the left.
 
 When an agent is busy, new messages queue by default. Supported runtimes can take a "Steer" between tool calls:
 

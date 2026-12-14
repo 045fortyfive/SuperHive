@@ -701,20 +701,18 @@ function memberPersonaLabel(participant: Participant): ReactNode {
   );
 }
 
+/** 成员列表里这个 Agent 在当前房间手上的事（别的房间同名 Agent 的不算） */
 export type AgentTaskSummary = {
   count: number;
   seq: number | undefined;
-  roomName: string | undefined;
   /** 停下在等人处理：「等你回答」「等你放行」「等你决定」，点了先跳过去 */
   attention?: string | undefined;
   /** 正在执行的那一轮从什么时候开始 */
   runningSince?: string | undefined;
 };
 
-function memberTaskHint({ count, seq, roomName, attention }: AgentTaskSummary) {
-  const where = [roomName && `#${roomName}`, seq !== undefined && `#${seq}`]
-    .filter(Boolean)
-    .join(" ");
+function memberTaskHint({ count, seq, attention }: AgentTaskSummary) {
+  const where = seq !== undefined ? `#${seq}` : "";
   const doing = attention
     ? where
       ? `${attention} ${where}`

@@ -6016,10 +6016,11 @@ describe("App mention autocomplete", () => {
     );
   });
 
-  it("jumps to the room where a busy agent is working when its task is elsewhere", async () => {
+  it("only counts the agent's tasks in this room: a namesake busy in another room stays idle here", async () => {
     const user = userEvent.setup();
     localStorage.setItem("superhive.username", "Alice");
     localStorage.setItem("superhive.notify-prompt-dismissed", "true");
+    const now = new Date().toISOString();
     const elsewhere: ChatMessage = {
       id: "00000000-0000-4000-8000-000000000301",
       roomId: "frontend",
@@ -6031,23 +6032,45 @@ describe("App mention autocomplete", () => {
       mentions: ["helper"],
       traceId: "00000000-0000-4000-8000-000000000303",
       hopCount: 0,
-      createdAt: new Date().toISOString(),
+      createdAt: now,
     };
-    crossRoom.invocationMessages = [elsewhere];
+    const here: ChatMessage = {
+      ...elsewhere,
+      id: "00000000-0000-4000-8000-000000000311",
+      roomId: "general",
+      seq: 7,
+      content: "@worker 跑一下测试",
+      mentions: ["worker"],
+    };
+    const call = (
+      id: string,
+      message: ChatMessage,
+      agentName: string,
+      extra: Partial<Invocation> = {},
+    ): Invocation => ({
+      id,
+      roomId: message.roomId,
+      messageId: message.id,
+      agentId: "00000000-0000-4000-8000-000000000305",
+      agentName,
+      requesterName: "Bob",
+      requesterType: "human",
+      status: "running",
+      attempts: 1,
+      startedAt: now,
+      createdAt: now,
+      updatedAt: now,
+      ...extra,
+    });
+    crossRoom.invocationMessages = [elsewhere, here];
     crossRoom.invocations = [
-      {
-        id: "00000000-0000-4000-8000-000000000304",
-        roomId: "frontend",
-        messageId: elsewhere.id,
-        agentId: "00000000-0000-4000-8000-000000000305",
-        agentName: "helper",
-        requesterName: "Bob",
-        requesterType: "human",
-        status: "running",
-        attempts: 1,
-        createdAt: elsewhere.createdAt,
-        updatedAt: elsewhere.createdAt,
-      },
+      // 别的房间那个同名 helper 在跑、在等人回答：都是那边的事
+      call("00000000-0000-4000-8000-000000000304", elsewhere, "helper"),
+      call("00000000-0000-4000-8000-000000000306", elsewhere, "helper", {
+        status: "waiting_human",
+      }),
+      // 当前房间的 worker 在跑（只在跨房间的在办列表里，快照里没带）：照旧算
+      call("00000000-0000-4000-8000-000000000312", here, "worker"),
     ];
     render(<App />);
     await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
@@ -6055,47 +6078,67 @@ describe("App mention autocomplete", () => {
     act(() => socket.open());
     const self = participant("00000000-0000-4000-8000-000000000001", "Alice", "human");
     const helper = participant("00000000-0000-4000-8000-000000000002", "helper", "agent");
+    const worker = participant("00000000-0000-4000-8000-000000000003", "worker", "agent");
     act(() =>
       socket.serverEvent({
         type: "room.snapshot",
         self,
-        participants: [self, helper],
-        messages: [],
-        latestSeq: 0,
+        participants: [self, helper, worker],
+        messages: [here],
+        latestSeq: 7,
       }),
     );
-    const row = await waitFor(() => {
-      const element = document.querySelector<HTMLElement>(".member-list .member.has-task");
-      expect(element).toBeTruthy();
-      return element!;
-    });
-    expect(document.getElementById(row.getAttribute("aria-describedby")!)?.textContent).toBe(
-      "正在处理 #frontend #42 · 点击跳过去",
-    );
+    const memberRow = (name: string) =>
+      [...document.querySelectorAll<HTMLElement>(".member-list .member")].find(
+        (row) => row.querySelector("strong")?.firstChild?.textContent === name,
+      )!;
+    // 跨房间的在办列表到了：当前房间的 worker 计时，点它会跳过去
+    await waitFor(() => expect(memberRow("worker").classList.contains("has-task")).toBe(true));
+    expect(memberRow("worker").querySelector(".member-elapsed")).toBeTruthy();
+    // helper 只在别的房间有事：这里不计时、不画忙碌的点，提示里也不提别的房间
+    const row = memberRow("helper");
+    expect(row.classList.contains("has-task")).toBe(false);
+    expect(row.querySelector(".member-elapsed")).toBeNull();
+    expect(row.querySelector(".status-dot.busy")).toBeNull();
+    expect(row.getAttribute("aria-describedby")).toBeNull();
+    // 点它照空闲的样子 @ 它，不切到别的房间
+    const composer = screen.getByRole("textbox", { name: "消息" }) as HTMLTextAreaElement;
     await user.click(row);
-    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(2));
-    act(() => FakeWebSocket.instances[1]!.open());
-    expect(JSON.parse(FakeWebSocket.instances[1]!.sent[0]!)).toMatchObject({
-      type: "participant.join",
-      roomId: "frontend",
+    expect(composer.value).toContain("@helper");
+    expect(FakeWebSocket.instances).toHaveLength(1);
+
+    // 当前房间的 helper 也接了一件：只算这一件，别的房间那两条不算进条数、也不往前排
+    const ask: ChatMessage = {
+      ...here,
+      id: "00000000-0000-4000-8000-000000000321",
+      seq: 8,
+      content: "@helper 看下这个报错",
+      mentions: ["helper"],
+    };
+    const mine = call("00000000-0000-4000-8000-000000000322", ask, "helper", {
+      agentId: helper.id,
     });
-    act(() =>
-      FakeWebSocket.instances[1]!.serverEvent({
-        type: "room.snapshot",
-        self: { ...self, roomId: "frontend" },
-        participants: [{ ...self, roomId: "frontend" }],
-        messages: [elsewhere],
-        latestSeq: 42,
-      }),
+    act(() => {
+      socket.serverEvent({ type: "message.created", message: ask });
+      socket.serverEvent({ type: "invocation.updated", invocation: mine });
+    });
+    await waitFor(() => expect(memberRow("helper").classList.contains("has-task")).toBe(true));
+    const busyRow = memberRow("helper");
+    expect(document.getElementById(busyRow.getAttribute("aria-describedby")!)?.textContent).toBe(
+      "正在处理 #8 · 点击跳过去",
     );
+    expect(busyRow.querySelector(".member-elapsed")).toBeTruthy();
+    // 点它跳到这个房间里那张执行过程卡，不切房间
+    await user.click(busyRow);
     await waitFor(() =>
       expect(
         document
           .querySelector(".message-list")!
-          .shadowRoot!.querySelector(`[data-message-id="${elsewhere.id}"]`)
-          ?.classList.contains("highlighted"),
-      ).toBe(true),
+          .shadowRoot!.querySelector(`.jump-flash[data-invocation-id="${mine.id}"]`),
+      ).toBeTruthy(),
     );
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(screen.queryByText(/@helper 在办的第/)).toBeNull();
   });
 
   it("offers send-and-insert only when the draft mentions an agent that is running", async () => {
