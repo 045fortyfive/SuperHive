@@ -1486,6 +1486,20 @@ export function App({
     },
     [showLocalRoom, switchRoomInPlace],
   );
+  /**
+   * 开别人房间的对方页面（侧栏左键、右键菜单、提醒退回去的、「在对方页面打开」都走这里）：
+   * 桌面端放到右边时本机界面那一层先收起，不和对方页面叠在一起、也不留着它的实时连接；
+   * 浏览器是开新标签页，这边照旧
+   */
+  const desktopRemote = remote.remote;
+  const openRemotePage = remote.openRoom;
+  const openRemoteRoom = useCallback(
+    (entry: RemoteGuestRoom) => {
+      if (desktopRemote) setNativeRemote(undefined);
+      openRemotePage(entry);
+    },
+    [desktopRemote, openRemotePage],
+  );
   /** 能用本机界面看别人的房间：本机页面上的房主（/remote 只认房主凭据） */
   const canOpenNativeRemote = nativeAllowed;
   /** 用本机界面打开别人的房间：桌面端右边嵌着的对方页面先收起来 */
@@ -1608,6 +1622,13 @@ export function App({
   // 不然它们一直盖在那一块上，桌面端只好一直藏着对方的页面
   const remoteShownOrigin =
     remoteShown?.origin ?? (nativeRemote ? `native:${nativeRemote.key}` : undefined);
+  // 桌面端从别处把对方页面放到了右边（它自己的菜单、通知、链接）：本机界面那一层也收起，右边只放一样
+  const remoteShownKey = remoteShown
+    ? `${remoteShown.origin}#${remoteShown.roomId ?? ""}`
+    : undefined;
+  useEffect(() => {
+    if (remoteShownKey) setNativeRemote(undefined);
+  }, [remoteShownKey]);
   useEffect(() => {
     if (!remoteShownOrigin) return;
     setWorkspaceOpen(false);
@@ -2458,7 +2479,7 @@ export function App({
           : [
               {
                 label: t("在新标签页打开"),
-                onSelect: () => remote.openRoom(entry),
+                onSelect: () => openRemoteRoom(entry),
               },
             ]),
         // 第一步只能看：点这一行照旧开对方页面，这里多一种本机界面的开法
@@ -2514,7 +2535,7 @@ export function App({
       });
       return;
     }
-    if (entry) remote.openRoom(entry);
+    if (entry) openRemoteRoom(entry);
   }
 
   /**
@@ -3081,8 +3102,7 @@ export function App({
       return;
     }
     // 桌面端：对方页面嵌在右边（或切到它的窗口），本机界面这一层收起来；浏览器在新标签页打开，这边照旧
-    if (remote.remote) setNativeRemote(undefined);
-    remote.openRoom(entry);
+    openRemoteRoom(entry);
   };
   const remoteFrameApi = remote.remote?.frame ? remote.remote : undefined;
   const remoteFrameEntry = remoteShown
@@ -3199,12 +3219,15 @@ export function App({
           roomReorder={roomReorder}
           roomStatusOf={roomStatusOf}
           roomsCloseRef={roomsCloseRef}
-          remote={
-            // 用本机界面开着的别人的房间：侧栏那一行照样亮起来
-            nativeRemote && nativeEntry
-              ? { ...remote, shown: { origin: nativeEntry.origin, roomId: nativeEntry.room.id } }
-              : remote
-          }
+          remote={{
+            ...remote,
+            // 左键点别人的房间：桌面端放到右边时本机界面那一层先收起
+            openRoom: openRemoteRoom,
+            // 用本机界面开着的别人的房间：侧栏那一行照样亮起来（右边正放着对方页面时亮那一行）
+            ...(nativeRemote && nativeEntry && !remoteShown
+              ? { shown: { origin: nativeEntry.origin, roomId: nativeEntry.room.id } }
+              : {}),
+          }}
           openRemoteJoins={openRemoteJoinsSettings}
           openRemoteRoomMenu={openRemoteRoomMenu}
           openRemoteAgentMenu={openRemoteAgentMenu}

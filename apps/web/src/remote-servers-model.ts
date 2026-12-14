@@ -126,8 +126,7 @@ function hiveStale(server: GuestServer, now: number): RemoteStaleKind | undefine
   return Number.isFinite(at) && now - at < HIVE_FRESH_MS ? undefined : "closed";
 }
 
-/** 本机 Hive 记的编号和档位（编号是空串的是本机 Hive 太旧，不给） */
-/** 本机 Hive 记着的那台的编号、档位（「用本机界面打开」看它们） */
+/** 本机 Hive 记的编号和档位，「用本机界面打开」看它们（编号是空串的是本机 Hive 太旧，不给） */
 export function hiveRemote(server: GuestServer): Pick<RemoteGuestRoom, "remoteKey" | "remoteTier"> {
   return {
     ...(server.key ? { remoteKey: server.key } : {}),
