@@ -220,3 +220,60 @@ describe("合在一轮里处理的几条消息", () => {
     expect(onCancel).toHaveBeenCalledWith(mine);
   });
 });
+
+describe("结果未知以后的「停止」", () => {
+  const unknown = (reason: NonNullable<Invocation["detailText"]>) =>
+    make(1, {
+      status: "timed_out",
+      finishedAt: at,
+      detail: "已停止 Agent 这一轮，但无法确认工具子进程都已停下",
+      detailText: { key: "invocation.stopUnconfirmedTools", params: { reason } },
+    });
+
+  it("Agent 回过「这一轮早已结束」后不再给停止，只留忽略（#1202）", () => {
+    const onDismiss = vi.fn();
+    const view = render(
+      <InvocationChips
+        {...props}
+        isOwner
+        invocations={[
+          unknown({ key: "bridge.uncertain", params: { reason: "停下后又接着处理排队的消息" } }),
+        ]}
+        onCancel={vi.fn()}
+        onDismiss={onDismiss}
+      />,
+    );
+    // 还没问过 Agent：不知道它停没停，照旧能停
+    expect(screen.getByRole("button", { name: "停止 @worker" })).toBeTruthy();
+    view.rerender(
+      <InvocationChips
+        {...props}
+        isOwner
+        invocations={[unknown({ key: "bridge.alreadyEnded" })]}
+        onCancel={vi.fn()}
+        onDismiss={onDismiss}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "停止 @worker" })).toBeNull();
+    expect(screen.getByRole("button", { name: "忽略 @worker 的这次调用" })).toBeTruthy();
+  });
+
+  it("服务端自己判的超时（不知道 Agent 还在不在跑）照旧给停止", () => {
+    render(
+      <InvocationChips
+        {...props}
+        isOwner
+        invocations={[
+          make(1, {
+            status: "timed_out",
+            detail: "长时间没有进度",
+            detailText: { key: "invocation.stale" },
+          }),
+        ]}
+        onCancel={vi.fn()}
+        onDismiss={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "停止 @worker" })).toBeTruthy();
+  });
+});

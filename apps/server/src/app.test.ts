@@ -9,6 +9,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import {
   LIMITS,
+  agentConfirmedEnded,
   type ChatMessage,
   type FeedbackDiagnostics,
   type Invocation,
@@ -1563,6 +1564,76 @@ describe("invocation lifecycle, budgets, whiteboard and inbox", () => {
     alice.send({ type: "invocation.retry", invocationId: queued.id });
     const error = await alice.next((event) => event.type === "error");
     expect(error.type === "error" && error.code).toBe("INVOCATION_NOT_RETRYABLE");
+  });
+
+  it("stops forwarding a stop once the agent confirmed the turn already ended (#1202)", async () => {
+    const { join } = await startRoom();
+    const { peer: alice } = await join("Alice", "human");
+    const { peer: agent } = await join("helper", "agent");
+    alice.send({ type: "message.send", clientMessageId: "ended", content: "@helper work" });
+    const mention = await agent.next((event) => event.type === "agent.mentioned");
+    const messageId = mention.type === "agent.mentioned" ? mention.message.id : "";
+    const queued = invocationOf(await alice.next((event) => event.type === "invocation.updated"));
+    agent.send({ type: "invocation.report", messageId, status: "running" });
+    await alice.next(
+      (event) => event.type === "invocation.updated" && event.invocation.status === "running",
+    );
+    alice.send({ type: "invocation.cancel", invocationId: queued.id });
+    await agent.next((event) => event.type === "agent.cancel");
+    // 停下时只能报结果未知：Agent 还没被问过「还在跑吗」，照旧能再停
+    agent.send({
+      type: "invocation.report",
+      messageId,
+      status: "uncertain",
+      detail: "停下后又接着处理排队的消息",
+      detailText: { key: "bridge.uncertain", params: { reason: "停下后又接着处理排队的消息" } },
+    });
+    expect(
+      agentConfirmedEnded(
+        invocationOf(
+          await alice.next(
+            (event) =>
+              event.type === "invocation.updated" && event.invocation.status === "timed_out",
+          ),
+        ),
+      ),
+    ).toBe(false);
+    alice.send({ type: "invocation.cancel", invocationId: queued.id });
+    await alice.next(
+      (event) => event.type === "invocation.updated" && event.invocation.status === "cancelling",
+    );
+    await agent.next((event) => event.type === "agent.cancel");
+    // Agent 回「这一轮早已结束，没有在跑的回合」
+    agent.send({
+      type: "invocation.report",
+      messageId,
+      status: "uncertain",
+      detail: "这一轮在 Agent 这边早已结束",
+      detailText: { key: "bridge.alreadyEnded" },
+    });
+    const ended = invocationOf(
+      await alice.next(
+        (event) => event.type === "invocation.updated" && event.invocation.status === "timed_out",
+      ),
+    );
+    expect(agentConfirmedEnded(ended)).toBe(true);
+    // 再点停止：不再改成停止中，也不再转给 Agent
+    alice.drain((event) => event.type === "invocation.updated");
+    agent.drain((event) => event.type === "agent.cancel");
+    alice.send({ type: "invocation.cancel", invocationId: queued.id });
+    await expect(alice.next((event) => event.type === "invocation.updated", 200)).rejects.toThrow();
+    await expect(agent.next((event) => event.type === "agent.cancel", 200)).rejects.toThrow();
+    // 「忽略」照旧能用
+    alice.send({ type: "invocation.dismiss", invocationIds: [queued.id] });
+    expect(
+      invocationOf(
+        await alice.next(
+          (event) =>
+            event.type === "invocation.updated" &&
+            event.invocation.resolution?.kind === "dismissed",
+        ),
+      ),
+    ).toMatchObject({ status: "timed_out" });
   });
 
   it("lets an agent resume its own interrupted call, but not one the human dismissed", async () => {

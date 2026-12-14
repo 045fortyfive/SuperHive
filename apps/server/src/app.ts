@@ -12,6 +12,7 @@ import {
   todoUpdateSchema,
   renderServerText,
   isResumableUnknown,
+  agentConfirmedEnded,
   isAgentOutdated,
   type AgentCodeVersion,
   type AgentWorkspace,
@@ -6772,6 +6773,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     reason: ServerText | undefined,
     together: string[] | undefined,
   ): void {
+    // Agent 上次已经回过「这一轮早已结束」：没有可停的，不再改成停止中、也不再转给它，
+    // 否则每点一次都在「停止中」和「结果未知」之间来回跳（老网页、别的入口还可能发来）
+    if (agentConfirmedEnded(invocation)) return;
     const target = onlineAgent(invocation.roomId, invocation.agentName);
     if (invocation.status !== "cancelling") {
       emitInvocation(

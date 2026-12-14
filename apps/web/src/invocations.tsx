@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { InvocationDetails } from "./invocation-details";
 import { invocationFailureHelp } from "./failure-help";
 import {
+  agentConfirmedEnded,
   explainInvocationState,
   type ChatMessage,
   type Invocation,
@@ -174,6 +175,9 @@ export function guestCanStopTurn(
 
 export function canCancelInvocation(invocation: Invocation): boolean {
   if (invocation.resolution) return false;
+  // Agent 已经回过「这一轮早已结束」：没有可停的了，只留「忽略」等原来就有的操作。
+  // 服务端自己判的结果未知（不知道 Agent 还在不在跑）照旧能停
+  if (agentConfirmedEnded(invocation)) return false;
   return (
     invocation.status === "queued" ||
     invocation.status === "running" ||

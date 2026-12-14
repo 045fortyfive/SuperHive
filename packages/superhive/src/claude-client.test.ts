@@ -311,13 +311,18 @@ describe("ClaudeCodeResponder", () => {
     expect(killed).toBe(false);
   });
 
-  /** 假的 Claude CLI：记下写进标准输入的每一行，测试里按需吐出 stream-json 事件 */
-  function fakeClaude() {
+  /**
+   * 假的 Claude CLI：记下写进标准输入的每一行，测试里按需吐出 stream-json 事件。
+   * exitOnKill=false 时被结束后先不退出：还能接着吐出它死前写出的输出，由测试调 exit() 收尾
+   */
+  function fakeClaude({ exitOnKill = true }: { exitOnKill?: boolean } = {}) {
     const fake = {
       written: [] as Record<string, unknown>[],
       killed: false,
       ended: false,
+      readAfterAbort: false,
       emit: (() => undefined) as (line: object) => void,
+      exit: () => undefined as void,
       requests: (subtype: string) =>
         fake.written.filter(
           (line) =>
@@ -329,10 +334,12 @@ describe("ClaudeCodeResponder", () => {
     };
     const runner: CommandRunner = (_command, _args, options) =>
       new Promise((_resolve, reject) => {
+        fake.readAfterAbort = options.readAfterAbort === true;
         fake.emit = (line) => options.onStdout?.(`${JSON.stringify(line)}\n`);
+        fake.exit = () => reject(new AgentCancelledError());
         options.signal?.addEventListener("abort", () => {
           fake.killed = true;
-          reject(new AgentCancelledError());
+          if (exitOnKill) fake.exit();
         });
         fake.written.push(JSON.parse(String(options.input)));
         options.onStdin?.({
@@ -410,6 +417,8 @@ describe("ClaudeCodeResponder", () => {
     const reply = responder.reply({ instructions: "r", prompt: "做事", signal: stop.signal });
     await tick();
     fake.emit({ type: "system", subtype: "status", status: "requesting" });
+    // 第一轮模型已经在回应：停之前可能做过事
+    fake.emit({ type: "stream_event", event: { type: "message_start", message: { id: "m1" } } });
     const first = responder.steer("补充一");
     const second = responder.steer("补充二");
     const [a, b] = fake.steers().map((line) => line.uuid);
@@ -473,6 +482,167 @@ describe("ClaudeCodeResponder", () => {
     fake.emit({ type: "stream_event", event: { type: "message_start", message: { id: "m2" } } });
     expect(fake.killed).toBe(true);
     await expect(reply).rejects.toBeInstanceOf(AgentExecutionUncertainError);
+  });
+
+  /** 停下：发出中断，Claude 确认（这时没有在跑的一轮，不会有结果） */
+  function stopBeforeStart(fake: ReturnType<typeof fakeClaude>["fake"], stop: AbortController) {
+    stop.abort();
+    const [interrupt] = fake.requests("interrupt");
+    fake.emit({
+      type: "control_response",
+      response: {
+        subtype: "success",
+        request_id: interrupt!.request_id,
+        response: { still_queued: [], cancelled: [] },
+      },
+    });
+  }
+
+  it.each([
+    ["takes the queued prompt", (uuid: string) => ({ type: "user", isReplay: true, uuid })],
+    [
+      "starts the queued prompt",
+      (uuid: string) => ({
+        type: "command_lifecycle",
+        command_uuid: uuid,
+        state: "started",
+      }),
+    ],
+    [
+      "sends the first model request",
+      () => ({
+        type: "system",
+        subtype: "status",
+        status: "requesting",
+      }),
+    ],
+  ])(
+    "counts a stop as clean when Claude had not started yet and only then %s",
+    async (_name, next) => {
+      // 接回一个很久没用的会话时被停下：Claude 确认停下时还没开始这一轮，之后才去处理排队的提示（#1202）
+      const { fake, runner } = fakeClaude();
+      const usage: { requests: number }[] = [];
+      const responder = new ClaudeCodeResponder({
+        command: "claude",
+        cwd: "/w",
+        hive,
+        runner,
+        interruptTimeoutMs: 60_000,
+      });
+      const stop = new AbortController();
+      const reply = responder.reply({
+        instructions: "r",
+        prompt: "claude1 正常吗?",
+        threadId: "old-session",
+        signal: stop.signal,
+        onUsage: (value) => usage.push(value),
+      });
+      await tick();
+      stopBeforeStart(fake, stop);
+      expect(fake.killed).toBe(false);
+      fake.emit(next(String(fake.written[0]!.uuid)));
+      // 照旧立即结束进程，不让它接着跑
+      expect(fake.killed).toBe(true);
+      // 模型没回应过、也没调用过工具：什么都没做，按「已停止」报，可以直接重试
+      await expect(reply).rejects.toBeInstanceOf(AgentCancelledError);
+      await expect(reply).rejects.not.toBeInstanceOf(AgentExecutionUncertainError);
+      expect(usage.at(-1)).toMatchObject({ requests: 0 });
+    },
+  );
+
+  it("keeps a stop uncertain when Claude carried on after a turn that had called a tool", async () => {
+    const { fake, runner } = fakeClaude();
+    const responder = new ClaudeCodeResponder({
+      command: "claude",
+      cwd: "/w",
+      hive,
+      runner,
+      interruptTimeoutMs: 60_000,
+    });
+    const stop = new AbortController();
+    const reply = responder.reply({ instructions: "r", prompt: "做事", signal: stop.signal });
+    await tick();
+    fake.emit({
+      type: "assistant",
+      message: {
+        id: "m1",
+        content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "make" } }],
+      },
+    });
+    stopBeforeStart(fake, stop);
+    fake.emit({ type: "user", isReplay: true, uuid: String(fake.written[0]!.uuid) });
+    expect(fake.killed).toBe(true);
+    await expect(reply).rejects.toThrow(/又接着处理排队的消息/);
+    await expect(reply).rejects.toBeInstanceOf(AgentExecutionUncertainError);
+  });
+
+  it("reads what Claude wrote before it died, without acting on it, and stays uncertain if the model had answered", async () => {
+    // 结束进程和它写出输出之间有先后：死前写出的照样读完，看到模型回应或工具调用就不能算什么都没做
+    const { fake, runner } = fakeClaude({ exitOnKill: false });
+    const events: unknown[] = [];
+    const traces: unknown[] = [];
+    const responder = new ClaudeCodeResponder({
+      command: "claude",
+      cwd: "/w",
+      hive,
+      runner,
+      interruptTimeoutMs: 60_000,
+    });
+    const stop = new AbortController();
+    const reply = responder.reply({
+      instructions: "r",
+      prompt: "做事",
+      signal: stop.signal,
+      onRuntimeEvent: (event) => events.push(event),
+      onTrace: (step) => traces.push(step),
+    });
+    await tick();
+    stopBeforeStart(fake, stop);
+    fake.emit({ type: "user", isReplay: true, uuid: String(fake.written[0]!.uuid) });
+    expect(fake.killed).toBe(true);
+    expect(fake.readAfterAbort).toBe(true);
+    const seen = { events: events.length, traces: traces.length };
+    fake.emit({ type: "stream_event", event: { type: "message_start", message: { id: "m2" } } });
+    fake.emit({
+      type: "stream_event",
+      event: {
+        type: "content_block_start",
+        index: 0,
+        content_block: { type: "tool_use", id: "t2", name: "Bash", input: {} },
+      },
+    });
+    fake.emit({
+      type: "assistant",
+      message: {
+        id: "m2",
+        content: [{ type: "tool_use", id: "t2", name: "Bash", input: { command: "rm x" } }],
+      },
+    });
+    // 只记下来，不再往外报进度和执行过程
+    expect({ events: events.length, traces: traces.length }).toEqual(seen);
+    fake.exit();
+    await expect(reply).rejects.toBeInstanceOf(AgentExecutionUncertainError);
+  });
+
+  it("still counts a stop as clean when Claude only replays the prompt before it dies", async () => {
+    const { fake, runner } = fakeClaude({ exitOnKill: false });
+    const responder = new ClaudeCodeResponder({
+      command: "claude",
+      cwd: "/w",
+      hive,
+      runner,
+      interruptTimeoutMs: 60_000,
+    });
+    const stop = new AbortController();
+    const reply = responder.reply({ instructions: "r", prompt: "做事", signal: stop.signal });
+    await tick();
+    stopBeforeStart(fake, stop);
+    const uuid = String(fake.written[0]!.uuid);
+    fake.emit({ type: "user", isReplay: true, uuid });
+    // 死前只来得及写出「开始请求」：请求发出去了，但模型还没回应
+    fake.emit({ type: "system", subtype: "status", status: "requesting" });
+    fake.exit();
+    await expect(reply).rejects.toBeInstanceOf(AgentCancelledError);
   });
 
   it("withdraws a still-queued steer by uuid when the CLI ignores cancel_queued", async () => {

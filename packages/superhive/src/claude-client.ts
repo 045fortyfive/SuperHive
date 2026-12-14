@@ -563,15 +563,29 @@ export class ClaudeCodeResponder implements AgentResponder {
       Boolean(
         input.signal?.aborted && interrupt.settled && !interrupt.resumed && !interrupt.forced,
       );
+    /**
+     * Claude 确认停下后又动起来、被我们结束了进程，但这一轮从头到尾模型没回应过、也没调用过工具：什么都还没做，
+     * 按干净停下算（典型的是刚接回一个很久没用的会话、还没开始干活就被停下，排队的提示随后才被取走）。
+     * 为什么能确定没有副作用：工具要等模型把调用的参数完整发完才会开始跑，而 tool_use 块在参数之前就写进了 stream
+     * （分段输出的 content_block_start；没有分段输出时整条 assistant 消息也在执行工具之前写出），模型的回应又以
+     * message_start 开头；进程被结束后，它死前写出的输出照样读完（readAfterAbort + observeOnly）。
+     * 所以这些都没看到，就不可能有工具在跑。看到过任何一样的照旧按结果未知
+     */
+    const nothingDone = () => interrupt.resumed && !stream.toolStarted && !stream.modelOutput;
     const clearStopTimers = () => {
       if (killTimer) clearTimeout(killTimer);
       if (exitTimer) clearTimeout(exitTimer);
+    };
+    // 进程被结束后照样读完它死前写出的输出（readAfterAbort），但只看不做：见下面 nothingDone
+    const take = (chunk: string) => {
+      if (kill.signal.aborted) stream.observeOnly();
+      stream.push(chunk);
     };
     let warm: WarmClaude;
     if (reuse) {
       warm = previous;
       turn.stdin = warm.stdin!;
-      warm.route = (chunk) => stream.push(chunk);
+      warm.route = take;
       warm.stdin!.write(userLine(input.prompt, randomUUID()));
     } else {
       if (input.threadId) args.push("--resume", input.threadId);
@@ -579,7 +593,7 @@ export class ClaudeCodeResponder implements AgentResponder {
       const spawnArgs = args.map((arg) => (arg === MCP_CONFIG_PLACEHOLDER ? mcp.file : arg));
       const created: WarmClaude = {
         key,
-        route: (chunk) => stream.push(chunk),
+        route: take,
         exit: Promise.resolve({ stdout: "", stderr: "" }),
         exited: false,
         kill,
@@ -593,6 +607,7 @@ export class ClaudeCodeResponder implements AgentResponder {
           turn.stdin = stdin;
         },
         signal: kill.signal,
+        readAfterAbort: true,
       });
       const ended = () => {
         created.exited = true;
@@ -613,7 +628,7 @@ export class ClaudeCodeResponder implements AgentResponder {
       clearStopTimers();
       input.signal?.removeEventListener("abort", onAbort);
       // 中断后 Claude 以非零码退出是正常的：已经确认停下
-      if (stoppedCleanly()) throw new AgentCancelledError();
+      if (stoppedCleanly() || nothingDone()) throw new AgentCancelledError();
       if (interrupt.resumed) {
         throw new AgentExecutionUncertainError(
           "停下后 Claude Code 又接着处理排队的消息，已结束它的进程；这期间可能已做了部分操作，结果未知。",
@@ -676,7 +691,9 @@ export class ClaudeCodeResponder implements AgentResponder {
       throw new AgentCancelledError();
     }
     if (interrupt.resumed) {
+      // 先读完剩下的输出再判断有没有做过事
       reportUsage();
+      if (nothingDone()) throw new AgentCancelledError();
       throw new AgentExecutionUncertainError(
         "停下后 Claude Code 又接着处理排队的消息，已结束它的进程；这期间可能已做了部分操作，结果未知。",
       );

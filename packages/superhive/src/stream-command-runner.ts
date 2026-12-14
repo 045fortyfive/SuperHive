@@ -35,7 +35,8 @@ export const streamCommandRunner: CommandRunner = (command, args, options) =>
           : new Error("运行进程无法启动或已中断。");
     });
     child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-      if (failure || options.signal?.aborted) return;
+      // 停止后默认丢掉；readAfterAbort 时照样交出去直到进程关闭（中止时 Node 在 child 上报的 AbortError 不算处理失败）
+      if (options.signal?.aborted ? !options.readAfterAbort : failure) return;
       try {
         options.onStdout?.(chunk);
       } catch {

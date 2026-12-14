@@ -234,6 +234,53 @@ export class ClaudeStream {
   /** 这一轮已经开始调用工具：会话坏了也不能自动重跑 */
   toolStarted = false;
 
+  /** 模型已经开始回应过（收到过 message_start、内容块或 assistant 消息）：可能接着就要调用工具 */
+  modelOutput = false;
+
+  /** 进程已经被结束：之后读到的是它死前写出的输出，只记事实，不再触发任何回调 */
+  private observing = false;
+
+  /**
+   * 进程被结束后改为只看不做：照样读完它死前写出的输出，只记有没有调用工具、模型有没有回应和用量（钱已经花了），
+   * 不再上报进度、执行过程，也不再驱动引导和停止的处理——这一轮已经在收尾
+   */
+  observeOnly(): void {
+    this.observing = true;
+  }
+
+  private observe(event: ObjectValue): void {
+    const sawTool = (value: unknown) => {
+      const type = object(value)?.type;
+      // 有工具结果说明工具已经跑过，即使调用那一行没读到
+      if (type === "tool_use" || type === "tool_result") this.toolStarted = true;
+    };
+    const blocks = (message: ObjectValue | undefined): unknown[] =>
+      Array.isArray(message?.content) ? message.content : [];
+    if (event.type === "assistant" && !event.error) {
+      this.modelOutput = true;
+      const message = object(event.message);
+      this.account(message, message?.id);
+      blocks(message).forEach(sawTool);
+    } else if (event.type === "user" && event.isReplay !== true) {
+      blocks(object(event.message)).forEach(sawTool);
+    } else if (event.type === "stream_event") {
+      const stream = object(event.event);
+      if (stream?.type === "message_start") {
+        this.modelOutput = true;
+        const message = object(stream.message);
+        if (typeof message?.id === "string") this.currentMessageId = message.id;
+        this.account(message, message?.id);
+      } else if (stream?.type === "message_delta") {
+        const buckets = anthropicBuckets(stream.usage);
+        if (this.currentMessageId && buckets)
+          this.accounting.request(this.currentMessageId, buckets);
+      } else if (stream?.type === "content_block_start") {
+        this.modelOutput = true;
+        sawTool(stream.content_block);
+      }
+    }
+  }
+
   private block(value: unknown): void {
     const block = object(value);
     if (block?.type === "tool_use") {
@@ -259,6 +306,10 @@ export class ClaudeStream {
     }
     const event = object(value);
     if (!event) return;
+    if (this.observing) {
+      this.observe(event);
+      return;
+    }
     if (event.type === "result" || (event.type === undefined && typeof event.result === "string")) {
       this.result = {
         ...(typeof event.result === "string" ? { result: event.result } : {}),
@@ -357,6 +408,7 @@ export class ClaudeStream {
       return;
     }
     if (event.type === "assistant" && !event.error) {
+      this.modelOutput = true;
       this.errorCategory = undefined;
       this.recovered();
       const message = object(event.message);
@@ -381,6 +433,7 @@ export class ClaudeStream {
       if (stream?.type === "message_start") {
         const message = object(stream.message);
         if (typeof message?.id === "string") this.currentMessageId = message.id;
+        this.modelOutput = true;
         // 上一条消息里没等到结束的思考块，到这里一并收尾
         for (const id of this.thinking.values()) this.thinkingTrace.end(id);
         this.thinking.clear();
@@ -393,6 +446,7 @@ export class ClaudeStream {
         if (this.currentMessageId && buckets)
           this.accounting.request(this.currentMessageId, buckets);
       } else if (stream?.type === "content_block_start") {
+        this.modelOutput = true;
         this.block(stream.content_block);
         const index = integer(stream.index, 0, 10_000);
         const type = object(stream.content_block)?.type;

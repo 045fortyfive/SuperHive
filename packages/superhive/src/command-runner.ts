@@ -17,6 +17,11 @@ export type CommandRunner = (
      * 只有流式 runner 支持；不支持的 runner 忽略它，照常写完 input 就关闭。
      */
     onStdin?: (stdin: { write: (text: string) => void; end: () => void }) => void;
+    /**
+     * 停止（signal 中止）后照样把进程退出前写出的 stdout 交给 onStdout，直到进程关闭：调用方据此核对它被结束前
+     * 到底做到了哪一步。不给时中止后的输出直接丢掉。只有流式 runner 支持
+     */
+    readAfterAbort?: boolean;
   },
 ) => Promise<CommandResult>;
 
