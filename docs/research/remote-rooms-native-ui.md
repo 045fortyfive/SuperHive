@@ -287,7 +287,7 @@
     }
   }
   ```
-  `version` 是 Hive 的版本号，现在藏在 `feedback.version` 里，而且不一定有，这次挪到最外面一层。`hiveId` 和附近的 SuperHive 在 mDNS 里报的是同一个。`federation.v` 是两台 Hive 之间约定的大版本，只有改了不兼容的地方才加一。`features` 是能力清单。
+  `version` 是 Hive 的版本号，现在藏在 `feedback.version` 里，而且不一定有，这次挪到最外面一层。`hiveId` 和附近的 SuperHive 在 mDNS 里报的是同一个，只给带着有效凭证（房主、访客令牌）来问的：附近的 SuperHive 靠「同名同 ID」认出是不是同一台，这个 ID 平时只在局域网里、开着「让附近的人看到我」时才广播，不能让随便谁都拿到。本机 Hive 问的时候带上访客令牌。`federation.v` 是两台 Hive 之间约定的大版本，只有改了不兼容的地方才加一。`features` 是能力清单。
 - 本机 Hive 每次连上这台服务器问一次，记在内存里，另外每 10 分钟再问一次。
 - 每个房间实际支持什么，再加上 `room.snapshot.features` 和 `/api/access` 里这个房间的权限，三样合起来交给网页。
 
@@ -635,7 +635,7 @@ D 抽 RoomWorkspace（2 天，不等块 0）─▶ E 只读界面和入口（2.5
 ### 块 A：对方那边（约一天半）
 
 - **做什么**：
-  - `GET /api/meta`（`app.ts` 8533–8563 行）回 `version`、`hiveId`、`federation: { v: 1, features: ["read", "presence.background"] }`。谁来问都给，这几样不是秘密。
+  - `GET /api/meta`（`app.ts` 8533–8563 行）回 `version`、`hiveId`、`federation: { v: 1, features: ["read", "presence.background"] }`。`version`、`federation` 谁来问都给，这两样不是秘密；`hiveId` 只给带着有效凭证来问的，原因见「版本兼容」。
   - `participant.join` 带 `background: true`（处理在 `app.ts` 11269–11456 行）：
     - 只认人（`participantType: "human"`），Agent 带了照旧当普通连接；
     - 连接上记一个 `background` 标记，不进 `onlineByName`（1176 行），不 `setStatus` 成在线，不发 `presence.changed`，不因为它去发 `room.activity`；断开时（`disconnect`，1373 行）也不碰在线状态；
