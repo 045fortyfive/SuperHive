@@ -4051,8 +4051,13 @@ export class ImHub {
   }
 
   private setTarget(connection: StoredConnection, agent: string | undefined): void {
-    if (agent) this.deps.store.kvSet(connection.id, `target:${connection.roomId}`, agent);
-    else this.deps.store.kvDelete(connection.id, `target:${connection.roomId}`);
+    if (!agent) {
+      this.deps.store.kvDelete(connection.id, `target:${connection.roomId}`);
+      return;
+    }
+    this.deps.store.kvSet(connection.id, `target:${connection.roomId}`, agent);
+    // 选了这个房间的对象就是要和它说话：智能分配粘在别的房间时，没写去处的消息接下来也先进这里（和 switchRoom 一样）
+    this.rememberRoom(connection, connection.roomId);
   }
 
   /** 回复的是哪张卡片：Agent 的回复 / 提到你 → 它；进度卡片 → 这次派到的 Agent；提醒卡片 → 那个 Agent */
@@ -4834,7 +4839,7 @@ export class ImHub {
 
   /**
    * 发出、更新卡片前把底部那行换成现在的：对话对象、房间换过之后再碰到这张卡片（进度更新、改成已处理、点「继续问它」）
-   * 就不会还写着原来的人。卡片的 Agent 已经是对话对象时，「继续问它」收进「…」最前面（存着的卡片不动，换走了照旧是按钮）
+   * 就不会还写着原来的人。卡片的 Agent 已经是对话对象时，「继续问它」收进「…」，排在次要操作前面（别的房间的卡片上「切到 #房间 继续」仍在它前面；存着的卡片不动，换走了照旧是按钮）
    */
   private withFooter(connection: StoredConnection, rich: ImRich): ImRich {
     if (!rich.footerOf || !rich.footer) return rich;

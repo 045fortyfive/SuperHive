@@ -631,6 +631,41 @@ describe("飞书私聊免切房间", () => {
     expect(fake.sent.some((item) => item.rich?.title === "已自动发到「zwork」")).toBe(false);
   });
 
+  it("粘在别的房间时，在当前房间的卡片上点「继续问它」：之后直接打字发给它，卡片底部和提示对得上", async () => {
+    const { fake, rd, agents, posted } = await setup({ cards: true });
+    // 飞书里 @ 了只在 zwork 的 rd-codex：消息进 zwork，之后没写去处的先进 zwork（粘住）
+    fake.emit({ text: "@rd-codex 查下订单接口" });
+    await posted("zwork", "@rd-codex 查下订单接口");
+    await agents.codex.next((event) => event.type === "agent.mentioned");
+    // general 里 helper 回复房主从网页派的活，推到私聊
+    rd.general!.send({
+      type: "message.send",
+      clientMessageId: "web-1",
+      content: "@helper 看下构建",
+    });
+    const mentioned = await agents.helper.next((event) => event.type === "agent.mentioned");
+    const trigger = (mentioned as { message: ChatMessage }).message;
+    agents.helper.send({ type: "invocation.report", messageId: trigger.id, status: "running" });
+    agents.helper.send({
+      type: "message.send",
+      clientMessageId: "helper-reply",
+      content: "构建慢是缓存没命中",
+      parentMessageId: trigger.id,
+    });
+    const card = await until(() =>
+      fake.sent.find((item) => item.rich?.body?.includes("构建慢是缓存没命中")),
+    );
+    expect(card.rich!.footer).toBe("直接打字会发到 zwork，没选对话对象");
+
+    // 点「继续问它」：选定的是 general 里的 helper，粘住也跟着回到 general
+    expect(fake.click(card, { do: "follow", agent: "helper" })).toMatchObject({
+      toast: { type: "success", text: "之后直接打字就发给 helper" },
+      rich: { footer: "直接打字就是接着问它" },
+    });
+    fake.emit({ text: "再看一下错误日志吧" });
+    await posted("general", "@helper 再看一下错误日志吧");
+  });
+
   it("改投：撤回原房间那条（停掉任务），原样发到选的房间", async () => {
     const { fake, rd, agents, posted } = await setup({
       cards: true,
