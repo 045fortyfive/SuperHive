@@ -953,6 +953,10 @@ function MailUnread({
   };
 
   const count = state.kind === "ready" ? state.count : undefined;
+  // 收件箱被邮箱服务器重建过（重新数出来的 UIDVALIDITY 变了）：没做完的那次已经接不上了（服务端也不再记得），
+  // 不再给「接着标 / 接着撤销」，按新数的给「全部标为已读」
+  const pending =
+    partial && count && count.validity !== partial.result.validity ? undefined : partial;
   const last = count?.lastMark;
   const lastParams = last && {
     0: shortTime(last.at, timeOptions),
@@ -981,7 +985,7 @@ function MailUnread({
           // 没标完时只给「接着标」：照原来数的那些接着改，不另起一次（那样会把之后到的新邮件也算进去）
           count &&
           count.unread > 0 &&
-          !partial && (
+          !pending && (
             <Button
               size="sm"
               loading={busy === "mark"}
@@ -993,7 +997,7 @@ function MailUnread({
           )
         )}
       </div>
-      {last && !partial && (
+      {last && !pending && (
         <div className="mail-unread-row mail-unread-last">
           <span>
             {last.undoStopped
@@ -1019,16 +1023,16 @@ function MailUnread({
           </Button>
         </div>
       )}
-      {partial?.kind === "mark" && (
+      {pending?.kind === "mark" && (
         <div className="im-problem warning" role="status">
           <strong>
             {t("没标完：{0} 封里标好了 {1} 封", {
-              0: partial.result.total.toLocaleString(),
-              1: partial.result.done.toLocaleString(),
+              0: pending.result.total.toLocaleString(),
+              1: pending.result.done.toLocaleString(),
             })}
           </strong>
           <p>
-            {serverString(partial.result.error, t("邮箱服务器没改成。"))}
+            {serverString(pending.result.error, t("邮箱服务器没改成。"))}
             <br />
             {t("点「接着标」只改剩下的，标好的不会重复改。")}
           </p>
@@ -1038,23 +1042,23 @@ function MailUnread({
               variant="primary"
               loading={busy === "mark"}
               disabled={Boolean(busy)}
-              onClick={() => void markAllAgain(partial.count)}
+              onClick={() => void markAllAgain(pending.count)}
             >
               {t("接着标")}
             </Button>
           </div>
         </div>
       )}
-      {partial?.kind === "undo" && (
+      {pending?.kind === "undo" && (
         <div className="im-problem warning" role="status">
           <strong>
             {t("没撤完：{0} 封里改回了 {1} 封", {
-              0: partial.result.total.toLocaleString(),
-              1: partial.result.done.toLocaleString(),
+              0: pending.result.total.toLocaleString(),
+              1: pending.result.done.toLocaleString(),
             })}
           </strong>
           <p>
-            {serverString(partial.result.error, t("邮箱服务器没改成。"))}
+            {serverString(pending.result.error, t("邮箱服务器没改成。"))}
             <br />
             {t("点「接着撤销」只改回剩下的，改回了的不会重复改。")}
           </p>

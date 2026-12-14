@@ -1784,6 +1784,7 @@ describe("邮箱连接器接进房间", () => {
       clientMessageId: "allow-noop",
     });
     const nothing = await receipt("没有要改的");
+    expect(nothing.message.content).toContain("✅ bot@qq.com：没有要改的，这 60 封已经是这个状态");
     expect(nothing.message.content).not.toContain("撤销这次");
 
     // 申请时记下了 UIDVALIDITY：批准前收件箱重建过，就不改（id 指的已经是别的信）
@@ -1801,6 +1802,34 @@ describe("邮箱连接器接进房间", () => {
     expect(server.storeCommands).toHaveLength(stores);
     expect(mails.slice(150).some((item) => item.seen)).toBe(false);
     await client.close();
+  });
+
+  it("委派给别的 Agent 分头改也绕不过 50 封：同一个人发起，A 直接改 30 封，再 hive_invoke 给 B 改 30 封，B 要批", async () => {
+    const { server, join, mcp, running, connect } = await start();
+    const rd = await join("rd", "human");
+    const helper = await join("helper", "agent");
+    const worker = await join("worker", "agent");
+    await connect();
+    const mails = Array.from({ length: 60 }, (_, index) =>
+      server.deliver({ from: `s${index}@example.com`, subject: `#${index}` }),
+    );
+    const ids = (from: number, to: number) => mails.slice(from, to).map((item) => String(item.uid));
+    rd.send({ type: "message.send", clientMessageId: "ask", content: "@helper 标 60 封" });
+    await running(helper, "标 60 封");
+    const a = await mcp("helper");
+    expect((await call(a, "hive_mail_mark", { ids: ids(0, 30) })).structuredContent).toMatchObject({
+      status: "done",
+      done: 30,
+    });
+    const invoked = await call(a, "hive_invoke", { agent: "worker", task: "把剩下 30 封标成已读" });
+    expect(invoked.isError).toBeFalsy();
+    await running(worker, "剩下 30 封");
+    const b = await mcp("worker");
+    const second = await call(b, "hive_mail_mark", { ids: ids(30, 60) });
+    expect(second.structuredContent).toMatchObject({ status: "waiting_approval", total: 30 });
+    expect(mails.slice(30).some((item) => item.seen)).toBe(false);
+    await a.close();
+    await b.close();
   });
 
   it("清空房间时挂着的代发申请作废：到期、发信途中清空都不会让 Server 崩", async () => {

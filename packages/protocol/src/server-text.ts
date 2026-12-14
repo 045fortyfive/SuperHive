@@ -2877,7 +2877,7 @@ export const serverTexts = {
     },
   },
   "mail.markNoop": {
-    zh: "✅ {mailbox}：没有要改的：这 {count} 封已经是这个状态，或者已经不在收件箱里了（{action}）。",
+    zh: "✅ {mailbox}：没有要改的，这 {count} 封已经是这个状态，或者已经不在收件箱里了（{action}）。",
     en: {
       one: "✅ {mailbox}: nothing to change. The {count} email is already in that state or no longer in the inbox ({action}).",
       other:

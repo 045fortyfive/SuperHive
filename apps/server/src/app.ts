@@ -4686,8 +4686,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
    *   整箱的按申请时数到的那些算（只到当时最大的那封），批准前才到的新邮件不会被一起标掉。
    */
   /**
-   * 每个任务（按触发它的那条消息算）里 Agent 已经直接改掉的封数：拆成好几次、每次 50 封以内，
-   * 累计超过 50 封后面的照样要房主批准。只在内存里，留最近的几百个任务
+   * 同一个任务（按整条委派链最上面那条消息算）里 Agent 已经直接改掉的封数：拆成好几次、每次 50 封以内，
+   * 或者委派给别的 Agent 分头改，累计超过 50 封后面的照样要房主批准。只在内存里，留最近的几百个任务
    */
   const mailDirectMarks = new Map<string, number>();
   function addDirectMarks(taskId: string, delta: number): void {
@@ -4700,7 +4700,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   }
 
   async function markMailForAgent(agent: Participant, input: AgentMailMark) {
-    const { parent } = mailTask(agent);
+    const { parent, invocation } = mailTask(agent);
+    // 每次 hive_invoke 都有一条新的触发消息：按整条委派链最上面那条算，委派出去分头改也是同一个任务
+    const taskId = [invocation, ...database.invocationAncestors(invocation.id)].at(-1)!.messageId;
     const mailbox = mailHub.pick(agent.roomId, input.mailbox);
     const picked = [input.ids !== undefined, input.all === true, input.undo === true].filter(
       Boolean,
@@ -4725,14 +4727,14 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       }
       const seen = input.seen ?? true;
       // 同一个任务里直接改的累计算：先占上这次的封数（并发调用也绕不过），做完按实际改了的算
-      if ((mailDirectMarks.get(parent.id) ?? 0) + uids.length <= MAIL_MARK_DIRECT_MAX) {
-        addDirectMarks(parent.id, uids.length);
+      if ((mailDirectMarks.get(taskId) ?? 0) + uids.length <= MAIL_MARK_DIRECT_MAX) {
+        addDirectMarks(taskId, uids.length);
         try {
           const result = await direct({ seen, uids }, "markIds");
-          addDirectMarks(parent.id, result.done - uids.length);
+          addDirectMarks(taskId, result.done - uids.length);
           return result;
         } catch (error) {
-          addDirectMarks(parent.id, -uids.length);
+          addDirectMarks(taskId, -uids.length);
           throw error;
         }
       }

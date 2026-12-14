@@ -669,6 +669,71 @@ describe("连接器", () => {
     );
   });
 
+  it("整箱标已读断了以后收件箱被重建过：「接着标」报 410，重新数到新的 UIDVALIDITY 就收起黄框，按新数的标", async () => {
+    let validity = "7";
+    let unread = 12;
+    let step = 0;
+    const calls = mockServer((route) => {
+      if (route.url === "/api/mail") return { body: { enabled: true, mailboxes: [qq] } };
+      if (route.url.endsWith("/unread"))
+        return { body: { validity, unread, upTo: validity === "7" ? 500 : 40 } };
+      if (route.url.endsWith("/mark")) {
+        step += 1;
+        if (step === 1) {
+          unread = 7;
+          return {
+            body: {
+              mailbox: qq.address,
+              validity: "7",
+              seen: true,
+              total: 12,
+              done: 5,
+              error: { key: "error.mail.markRefused" },
+            },
+          };
+        }
+        if (step === 2) {
+          // 邮箱服务器把收件箱重建了：id 全变了
+          validity = "8";
+          unread = 9;
+          return {
+            status: 410,
+            body: { error: "收件箱刚被邮箱服务器重建过", code: "MAIL_MESSAGE_MOVED" },
+          };
+        }
+        unread = 0;
+        return {
+          body: { mailbox: qq.address, validity, seen: true, total: 9, done: 9, unread: 0 },
+        };
+      }
+      return { body: {} };
+    });
+    renderDialog();
+    fireEvent.click(await screen.findByRole("tab", { name: /已连接/ }));
+    const card = within(await screen.findByRole("list", { name: "已连接的连接器" })).getByRole(
+      "listitem",
+    );
+    fireEvent.click(await within(card).findByRole("button", { name: "全部标为已读" }));
+    fireEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", { name: "全部标为已读" }),
+    );
+    fireEvent.click(await within(card).findByRole("button", { name: "接着标" }));
+    // 重新数到 validity 8：黄框收起，不再给「接着标」，按新数的给「全部标为已读」
+    expect(await within(card).findByText("收件箱有 9 封未读")).toBeTruthy();
+    expect(within(card).queryByRole("button", { name: "接着标" })).toBeNull();
+    expect(within(card).queryByText(/没标完/)).toBeNull();
+    fireEvent.click(within(card).getByRole("button", { name: "全部标为已读" }));
+    fireEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", { name: "全部标为已读" }),
+    );
+    expect(await within(card).findByText("收件箱没有未读")).toBeTruthy();
+    expect(calls.filter((call) => call.url.endsWith("/mark")).map((call) => call.body)).toEqual([
+      { all: true, upTo: 500, validity: "7" },
+      { all: true, upTo: 500, validity: "7" },
+      { all: true, upTo: 40, validity: "8" },
+    ]);
+  });
+
   it("数不出未读时写明原因，给「重新数」；不显示「全部标为已读」", async () => {
     let fail = true;
     mockServer((route) => {
