@@ -70,4 +70,31 @@ describe("streamCommandRunner", () => {
     );
     await expect(run).rejects.toBeInstanceOf(AgentCancelledError);
   });
+  // Windows 上结束进程不经过信号处理，子进程来不及再写
+  it.skipIf(process.platform === "win32")(
+    "drops output after cancellation unless the caller asks to read until the process closes",
+    async () => {
+      const script =
+        "process.on('SIGTERM',()=>process.stdout.write('|last-words',()=>process.exit(0)));" +
+        "process.stdout.write('ready');setInterval(()=>{},1000)";
+      const read = async (readAfterAbort: boolean) => {
+        const controller = new AbortController();
+        let text = "";
+        const run = streamCommandRunner(process.execPath, ["-e", script], {
+          cwd: process.cwd(),
+          signal: controller.signal,
+          readAfterAbort,
+          onStdout: (chunk) => {
+            text += chunk;
+            if (chunk.includes("ready")) controller.abort();
+          },
+        });
+        // 照样以停止收尾
+        await expect(run).rejects.toBeInstanceOf(AgentCancelledError);
+        return text;
+      };
+      expect(await read(false)).toBe("ready");
+      expect(await read(true)).toBe("ready|last-words");
+    },
+  );
 });

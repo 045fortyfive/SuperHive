@@ -26,6 +26,23 @@ export function isResumableUnknown(invocation: {
 }
 
 /**
+ * Agent 已经确认这一轮不在跑：结果未知后人又点了停止，Bridge 回「这一轮早已结束，没有在跑的回合」（bridge.alreadyEnded）。
+ * 再停也没有可停的，网页不再给「停止」，服务端也不再把它改成停止中、转给 Agent。
+ * 停止中收到时，这个原因包在 invocation.stopUnconfirmedTools（撤回时是 recalledStopUnconfirmed）的 reason 里。
+ * 服务端自己判的结果未知（等不到进度、等不到停止确认）不算：那时不知道 Agent 还在不在跑，照旧能停。
+ * 服务端和网页共用这一份
+ */
+export function agentConfirmedEnded(invocation: {
+  status: string;
+  detailText?: { key: string; params?: Record<string, unknown> | undefined } | undefined;
+}): boolean {
+  if (invocation.status !== "timed_out") return false;
+  const text = invocation.detailText;
+  const reason = text?.params?.reason as { key?: unknown } | undefined;
+  return text?.key === "bridge.alreadyEnded" || reason?.key === "bridge.alreadyEnded";
+}
+
+/**
  * 失败统一分三类，网页据此在「重试 / 继续 / 换个模型重试」下写明点了会怎样：
  * - transient：暂时忙、还没开始执行（Bridge 已自动退避重试过），重试安全
  * - uncertain：可能已经执行过（中途中断、执行完没能复核），交人核对后「继续」或「忽略」

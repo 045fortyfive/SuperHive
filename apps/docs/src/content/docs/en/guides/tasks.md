@@ -68,11 +68,15 @@ The stop button ends **this one task**. It does not undo files, commits, network
 | Claude Code                                                                               | First asks the runtime to interrupt the current turn and tools; if not confirmed within about 5 seconds, ends the process and marks the outcome unknown |
 | GitHub Copilot, OpenClaw                                                                  | Ends the corresponding child process; you still need to check whether an external operation completed                                                   |
 
+If Claude Code confirms the stop but then picks up queued messages on its own, the Bridge ends its process right away. If the turn hadn't started any work yet (the model never answered and no tool was called), for example because it was stopped while still reopening a long-idle session, it still shows Stopped and you can simply retry; if it had already done work, the outcome is marked unknown.
+
 When an agent batches several messages into one turn, stopping applies to **the turn**: click "Stop this turn" under any of them and they all stop together. Guests can only stop tasks they started; if the turn also includes messages other people sent, the button is unavailable and hovering it explains why, so the owner has to stop it.
 
 Running and queued rows in "Agent tasks" also have a "Stop" button, so you can stop a task in another room without switching to it; who can stop it is the same as inside the room. A queued task the agent hasn't acknowledged yet is cancelled right away and won't run; one the agent has already received is stopped like a running task and waits for its confirmation.
 
 If the Server goes a long time without a stop confirmation, it also moves the task to Outcome unknown rather than showing Stopping forever. A late result may update the record afterward; until then, don't assume there were no side effects.
+
+A task with Outcome unknown still shows "Stop", because at that point it isn't certain whether the agent is still running. Once you click it and the agent answers that the turn already ended, "Stop" goes away and only "Dismiss" and the other existing actions remain.
 
 ### What unsending covers
 

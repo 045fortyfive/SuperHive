@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { failureClass, type FailureClass } from "./invocation-decision.js";
+import { agentConfirmedEnded, failureClass, type FailureClass } from "./invocation-decision.js";
 import { serverTexts } from "./server-text.js";
 
 const cases: Array<
@@ -51,5 +51,53 @@ describe("failureClass", () => {
 
   it("only classifies keys the server knows how to render", () => {
     for (const [, key] of cases) expect(serverTexts).toHaveProperty([key]);
+  });
+});
+
+describe("agentConfirmedEnded", () => {
+  const timedOut = (detailText: { key: string; params?: Record<string, unknown> }) => ({
+    status: "timed_out",
+    detailText,
+  });
+
+  it("is true once the agent answered a stop with 「这一轮早已结束」", () => {
+    // 停止中收到：包在 stopUnconfirmedTools 的 reason 里（库里存的就是这样）
+    expect(
+      agentConfirmedEnded(
+        timedOut({
+          key: "invocation.stopUnconfirmedTools",
+          params: { reason: { key: "bridge.alreadyEnded" } },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      agentConfirmedEnded(
+        timedOut({
+          key: "invocation.recalledStopUnconfirmed",
+          params: { reason: { key: "bridge.alreadyEnded" } },
+        }),
+      ),
+    ).toBe(true);
+    expect(agentConfirmedEnded(timedOut({ key: "bridge.alreadyEnded" }))).toBe(true);
+  });
+
+  it("stays false while nobody knows whether the agent is still running", () => {
+    // 服务端自己判的超时、等不到停止确认
+    expect(agentConfirmedEnded(timedOut({ key: "invocation.stale" }))).toBe(false);
+    expect(agentConfirmedEnded(timedOut({ key: "invocation.stopUnconfirmed" }))).toBe(false);
+    // Agent 报的结果未知，但还没被问过、没确认过「没有在跑」
+    expect(
+      agentConfirmedEnded(
+        timedOut({
+          key: "invocation.stopUnconfirmedTools",
+          params: { reason: { key: "bridge.uncertain", params: { reason: "x" } } },
+        }),
+      ),
+    ).toBe(false);
+    expect(agentConfirmedEnded({ status: "timed_out" })).toBe(false);
+    // 已经重试、回到执行中的，不看旧说明
+    expect(
+      agentConfirmedEnded({ status: "running", detailText: { key: "bridge.alreadyEnded" } }),
+    ).toBe(false);
   });
 });
