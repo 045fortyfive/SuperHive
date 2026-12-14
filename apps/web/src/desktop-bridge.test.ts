@@ -303,6 +303,27 @@ describe("sanitizeJoinView / sanitizeJoinResult", () => {
     );
   });
 
+  it("owner sign-in link: keeps the current guest name only when it fits", () => {
+    expect(
+      sanitizeJoinView({ origin, identity: { kind: "ownerLogin", previous: { username: "mac" } } }),
+    ).toMatchObject({ identity: { kind: "ownerLogin", previous: { username: "mac" } } });
+    expect(
+      sanitizeJoinView({ origin, identity: { kind: "ownerLogin", previous: { username: "a b" } } }),
+    ).toMatchObject({ identity: { kind: "ownerLogin" } });
+    expect(
+      sanitizeJoinView({ origin, identity: { kind: "ownerLogin", previous: { username: "a b" } } })
+        ?.identity,
+    ).not.toHaveProperty("previous");
+    expect(sanitizeJoinResult({ status: "failed", code: "LOGIN_INVALID" }, origin)).toEqual({
+      status: "failed",
+      code: "LOGIN_INVALID",
+    });
+    expect(sanitizeJoinResult({ status: "failed", code: "GUEST_NAME" }, origin)).toEqual({
+      status: "failed",
+      code: "GUEST_NAME",
+    });
+  });
+
   it("only opens addresses on that server and only passes agent credentials for it", () => {
     const identity = { kind: "guest", username: "alice", roomId: "kx001", expiresAt: null };
     expect(

@@ -272,6 +272,8 @@ export type DesktopJoinIdentity =
     }
   | { kind: "guest"; username: string; roomId: string; expiresAt: string | null }
   | { kind: "owner" }
+  /** 链接是那台 Hive 的房主登录链接：点了以后换成房主设备；previous 是现在在那边的访客名字 */
+  | { kind: "ownerLogin"; previous?: { username: string } }
   | { kind: "none" }
   | { kind: "unknown"; reason: "unreachable" | "legacy" };
 
@@ -286,6 +288,8 @@ export type DesktopJoinErrorCode =
   | "UNSUPPORTED"
   | "STORAGE"
   | "NOT_IN_ROOM"
+  | "LOGIN_INVALID"
+  | "GUEST_NAME"
   | "FAILED";
 
 export type DesktopJoinError = { code: DesktopJoinErrorCode; message?: string };
@@ -545,6 +549,8 @@ const JOIN_ERROR_CODES: readonly DesktopJoinErrorCode[] = [
   "UNSUPPORTED",
   "STORAGE",
   "NOT_IN_ROOM",
+  "LOGIN_INVALID",
+  "GUEST_NAME",
   "FAILED",
 ];
 
@@ -585,6 +591,15 @@ function joinIdentity(value: unknown): DesktopJoinIdentity | undefined {
     case "owner":
     case "none":
       return { kind: identity.kind };
+    case "ownerLogin": {
+      const previous = plain(identity.previous);
+      return {
+        kind: "ownerLogin",
+        ...(previous && typeof previous.username === "string" && JOIN_NAME.test(previous.username)
+          ? { previous: { username: previous.username } }
+          : {}),
+      };
+    }
     case "unknown":
       return identity.reason === "unreachable" || identity.reason === "legacy"
         ? { kind: "unknown", reason: identity.reason }

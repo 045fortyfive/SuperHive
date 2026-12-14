@@ -11,6 +11,9 @@
  *   不往外传。
  * - 对方是老版本（没有查邀请的接口、回的不像 Hive）、跳到了别的地址、连不上时不硬来：面板照旧打开链接，
  *   由对方页面问名字。
+ * - 粘贴的是那台 Hive 的房主登录链接（`/?login=<票>`，「在其他设备登录」里生成）：点了以后在主进程里拿票换一个
+ *   房主设备会话，存进对方页面用的存储，换掉原来的访客身份。票只 POST 给链接里那台服务器（不跟着跳转），
+ *   不放进任何页面的地址，也不记进打开过的服务器列表；查链接时不用票（只能用一次）。
  *
  * 不碰 Electron：网络请求和读写对方存储由 main.ts 传进来，方便单测。
  */
@@ -35,6 +38,8 @@ const ROOM_ID = /^[A-Za-z0-9_-]{1,64}$/;
 /** 房间里的名字：和对方服务器的规则一致（字母、数字、_ . -，最多 32 个字） */
 const NAME = /^[\p{L}\p{N}_.-]{1,32}$/u;
 const TOKEN = /^[A-Za-z0-9_-]{8,256}$/;
+/** 房主登录票：扫码的是 hop_ 加一段 base64url，飞书卡片的是 hoi_ 加「载荷.签名」 */
+const LOGIN_TICKET = /^[A-Za-z0-9_.-]{8,1024}$/;
 const MESSAGE_MAX = 300;
 
 /** 对方服务器的一次请求；连不上、超时、跳到别的地址时抛错 */
@@ -47,8 +52,8 @@ export type RemoteFetch = (
 export type RemoteStorage = {
   /** 读不了（连不上、跳到了别处）返回 undefined；没有的键不出现 */
   read(origin: string, keys: readonly string[]): Promise<Record<string, string> | undefined>;
-  /** 写不了返回 false */
-  write(origin: string, entries: Record<string, string>): Promise<boolean>;
+  /** 写不了返回 false；值是 null 的键删掉 */
+  write(origin: string, entries: Record<string, string | null>): Promise<boolean>;
 };
 
 export type RemoteJoinDeps = {
@@ -58,23 +63,40 @@ export type RemoteJoinDeps = {
   isLocal?: (origin: string) => boolean;
   /** 以前打开过、对方页面汇报过的 Hive 名字 */
   serverName?: (origin: string) => string | undefined;
-  /** 换了一个新的访客身份存进去了：开着的对方页面要重新载入才认 */
+  /** 换了一个新的访客身份（或换成了房主设备）存进去了：开着的对方页面要重新载入才认 */
   onIdentityChanged?: (origin: string) => void;
+  /** 用房主登录链接登录时报给对方的设备名（对方「已登录的设备」里显示） */
+  deviceName?: string;
 };
 
-/** 链接里能用的几样：规范化后的地址、# 后面的房间、邀请令牌 */
-export type JoinLink = { origin: string; url: string; roomId?: string; invite?: string };
+/** 链接里能用的几样：规范化后的地址、# 后面的房间、邀请令牌、房主登录票（`?login=`） */
+export type JoinLink = {
+  origin: string;
+  url: string;
+  roomId?: string;
+  invite?: string;
+  login?: string;
+};
 
 export function parseJoinLink(input: string): JoinLink | undefined {
   const target = normalizeRemoteUrl(input);
   if (!target) return undefined;
-  const [room = "", query = ""] = new URL(target.url).hash.replace(/^#/, "").split("?", 2);
+  const parsed = new URL(target.url);
+  const [room = "", query = ""] = parsed.hash.replace(/^#/, "").split("?", 2);
   const invite = new URLSearchParams(query).get("invite") ?? "";
+  const login = parsed.searchParams.get("login") ?? "";
   return {
     ...target,
     ...(ROOM_ID.test(room) ? { roomId: room } : {}),
     ...(TOKEN.test(invite) ? { invite } : {}),
+    ...(LOGIN_TICKET.test(login) ? { login } : {}),
   };
+}
+
+/** 用房主登录链接登录时报给对方的设备名：和对方网页自己登录时一样是「系统 · 程序」 */
+export function clientDeviceName(platform: NodeJS.Platform): string {
+  const os = platform === "darwin" ? "Mac" : platform === "win32" ? "Windows" : "Linux";
+  return `${os} · SuperHive`;
 }
 
 /** 名字合不合对方的规则（前后空白不算） */
@@ -247,6 +269,9 @@ const KNOWN_CODES: readonly JoinErrorCode[] = [
   "GUEST_ONLY",
 ];
 
+/** 对方说房主登录票不能用（401 无效、429 试错太多次） */
+const LOGIN_REFUSED = ["OWNER_LOGIN_INVALID", "OWNER_LOGIN_RATE_LIMITED"];
+
 /** 对方回的错误：认得的 code 原样给，别的算 FAILED，带上对方的说明 */
 function remoteError(status: number, body: Record<string, unknown> | undefined): JoinError {
   const code = KNOWN_CODES.find((known) => known === body?.code);
@@ -287,8 +312,16 @@ export async function inspectJoin(
   const lastName = validJoinName(storedName) ? storedName : undefined;
   const session = await currentSession(deps, link.origin, stored);
   if (failed(session)) return view({ kind: "unknown", reason: session.failure });
+  // 已经是房主：登录链接用不着，票留着不用
   if (session.kind === "owner") return view({ kind: "owner" });
   const guest = session.kind === "guest" ? session : undefined;
+  // 房主登录链接：这里只说会怎样，不用票（只能用一次，点了才用）
+  if (link.login) {
+    return view(
+      { kind: "ownerLogin", ...(guest ? { previous: { username: guest.username } } : {}) },
+      lastName,
+    );
+  }
   const asGuest = (current: GuestSession) =>
     view(
       {
@@ -363,6 +396,45 @@ async function createGuestAgent(
   return { agent: { server: origin, roomId, name: username, token } };
 }
 
+/**
+ * 用房主登录链接里的票换一个房主设备会话，存进对方页面的存储：房主设备令牌和名字写进去，访客身份删掉。
+ * 名字不能是现在这个访客身份的名字：对方按名字认人，用它进去还算访客。成功回 undefined
+ */
+async function ownerLogin(
+  deps: RemoteJoinDeps,
+  origin: string,
+  ticket: string,
+  name: string | undefined,
+  guest: GuestSession | undefined,
+): Promise<Extract<JoinRunResult, { status: "failed" }> | undefined> {
+  const username = name?.trim();
+  if (!validJoinName(username)) return { status: "failed", code: "INVALID_NAME" };
+  if (guest && sameName(guest.username, username)) return { status: "failed", code: "GUEST_NAME" };
+  const result = await call(deps, `${origin}/api/owner-login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ticket, deviceName: deps.deviceName ?? "SuperHive" }),
+  });
+  if (failed(result)) return { status: "failed", ...failureError(result) };
+  const { status, body } = result;
+  if (status !== 200) {
+    if (typeof body?.code === "string" && LOGIN_REFUSED.includes(body.code)) {
+      const text = message(body.error);
+      return { status: "failed", code: "LOGIN_INVALID", ...(text ? { message: text } : {}) };
+    }
+    return { status: "failed", ...remoteError(status, body) };
+  }
+  const token = body?.token;
+  if (typeof token !== "string" || !TOKEN.test(token)) return { status: "failed", code: "FAILED" };
+  // 票已经用掉了：存不进去先再试一次
+  const entries = { [OWNER_TOKEN_KEY]: token, [USERNAME_KEY]: username, [GUEST_TOKEN_KEY]: null };
+  const saved =
+    (await deps.storage.write(origin, entries)) || (await deps.storage.write(origin, entries));
+  if (!saved) return { status: "failed", code: "STORAGE" };
+  deps.onIdentityChanged?.(origin);
+  return undefined;
+}
+
 /** 面板里点了「加入」 */
 export async function runJoin(
   deps: RemoteJoinDeps,
@@ -384,6 +456,10 @@ export async function runJoin(
   if (failed(session)) return { status: "failed", ...failureError(session) };
   if (session.kind === "owner") return ownerResult();
   let guest = session.kind === "guest" ? (session as GuestSession) : undefined;
+  if (link.login) {
+    const failure = await ownerLogin(deps, link.origin, link.login, request.username, guest);
+    return failure ?? ownerResult();
+  }
   // 链接里的房间这个身份本来就能进：就进那个房间（对方说的默认房间可能是别的）
   if (guest && link.roomId && canEnter(guest, link.roomId))
     guest = { ...guest, roomId: link.roomId };
@@ -476,10 +552,14 @@ export function readStorageScript(origin: string, keys: readonly string[]): stri
 })()`;
 }
 
-export function writeStorageScript(origin: string, entries: Record<string, string>): string {
+/** 值是 null 的键删掉 */
+export function writeStorageScript(origin: string, entries: Record<string, string | null>): string {
   return `(() => {
   if (location.origin !== ${JSON.stringify(origin)}) return false;
-  for (const [key, value] of Object.entries(${JSON.stringify(entries)})) localStorage.setItem(key, value);
+  for (const [key, value] of Object.entries(${JSON.stringify(entries)})) {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  }
   return true;
 })()`;
 }

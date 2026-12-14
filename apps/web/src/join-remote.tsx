@@ -4,6 +4,8 @@
  * - 粘贴邀请链接：新版桌面端在同一个面板里查清是哪台服务器、哪个房间、什么时候到期，填好名字、
  *   可以顺手带上本机 Agent，点一次「加入」就进去，对方页面上不用再填名字（见 apps/desktop/src/remote-join.ts）。
  *   老版本桌面端、对方是老版本 Hive、连不上时照旧打开链接，由对方页面问名字；浏览器里开新标签页；
+ * - 粘贴房主登录链接（自己那台 Hive「在其他设备登录」里复制的 `/?login=`）：桌面端拿票换成房主设备，
+ *   换掉这台电脑在那边原来的访客身份，再打开；名字不能用当访客时的那个（对方按名字认人，用它还算访客）；
  * - 粘贴接入命令或 superhive://agent-join：选一个本机 Agent，由本机 Hive 在后台把它带进去；
  * - 嵌在主窗口右边的别人的房间里点「带入我的 Agent」（桌面端转来，见 BringAgentDialog）：一个面板选本机 Agent、
  *   名字默认就用它的，点「带进去」由桌面端拿你在那边的访客身份要一个接入凭证，再交给本机 Hive 带进去；
@@ -325,6 +327,15 @@ function joinErrorText(error: DesktopJoinError, host: string, username: string):
         "已经用 {0} 加入了，但身份没能存进对方的页面。点「打开链接」，在对方页面上换一个名字加入。",
         { 0: username },
       );
+    case "LOGIN_INVALID":
+      return t(
+        "这个登录链接用不了了：它 5 分钟内有效，只能用一次。请在运行 Hive 的那台电脑上点左下角头像 →「在其他设备登录」→「显示登录二维码」，复制新的链接再粘贴。",
+      );
+    case "GUEST_NAME":
+      return t(
+        "{0} 是你在 {1} 上当访客时的名字，用它进去还算访客。换一个，比如你在运行 Hive 的那台电脑上用的名字。",
+        { 0: username, 1: host },
+      );
     default:
       // 只有对方服务器给的原话会带 message：标明是谁说的，别当成本机的提示
       return error.message
@@ -399,7 +410,12 @@ function PasteDialog({
   const view = inspection?.status === "ready" ? inspection.view : undefined;
   const identity = view?.identity;
   const canJoinWithName = identity?.kind === "invite" && identity.state === "valid";
-  const joinable = canJoinWithName || identity?.kind === "guest";
+  /** 房主登录链接：点了换成房主设备，也要填名字 */
+  const ownerLogin = identity?.kind === "ownerLogin" ? identity : undefined;
+  /** 在那边当访客时的名字：房主登录不能再用它（对方按名字认人，用它进去还算访客） */
+  const guestName = ownerLogin?.previous?.username;
+  const asksName = canJoinWithName || ownerLogin !== undefined;
+  const joinable = canJoinWithName || identity?.kind === "guest" || ownerLogin !== undefined;
   const previous = identity?.kind === "invite" ? identity.previous : undefined;
   const storageFailed = roomTarget !== undefined && storageFailedUrl === roomTarget.url;
   const boundName = approved && roomTarget?.url === approved.url ? approved.name : undefined;
@@ -408,19 +424,29 @@ function PasteDialog({
   // 跟着 view 在同一帧算出来：要是等 effect 再填，查完的第一帧名字是空的、输入框展开，下一帧又收起，
   // 从链接唤起时放进去的焦点就跟着掉到 body（rd-mini-bee review）
   const [typedName, setTypedName] = useState<string>();
+  const isGuestName = (value: string | null | undefined) =>
+    Boolean(guestName && value?.trim().toLocaleLowerCase() === guestName.toLocaleLowerCase());
   const defaultName = view
-    ? (view.lastName ??
-      localStorage.getItem(storedUsernameKey) ??
-      localStorage.getItem(storedRemoteJoinNameKey) ??
-      "")
+    ? ownerLogin
+      ? // 房主登录：当访客时的名字不拿来当默认
+        ([
+          view.lastName,
+          localStorage.getItem(storedUsernameKey),
+          localStorage.getItem(storedRemoteJoinNameKey),
+        ].find((value): value is string => Boolean(value) && !isGuestName(value)) ?? "")
+      : (view.lastName ??
+        localStorage.getItem(storedUsernameKey) ??
+        localStorage.getItem(storedRemoteJoinNameKey) ??
+        "")
     : "";
   const name = typedName ?? defaultName;
+  const nameIsGuest = ownerLogin !== undefined && isGuestName(name);
   /**
    * 名字默认不出输入框，只写「用 xx 加入」和「改名」：现成的名字能用就不用再确认一遍。
    * 点了「改名」、名字不合规、对方说名字被占了才展开输入框
    */
   const [editingName, setEditingName] = useState(false);
-  const nameReady = AGENT_NAME.test(name.trim());
+  const nameReady = AGENT_NAME.test(name.trim()) && !nameIsGuest;
   const showNameInput = boundName === undefined && (editingName || !nameReady);
   const focusName = useRef(false);
   useEffect(() => {
@@ -433,8 +459,9 @@ function PasteDialog({
     setEditingName(true);
   };
 
-  // 带 Agent：本机 Hive 能管 Agent、有能选的才给
-  const canBring = local.enabled === true && local.canManage && joinable;
+  // 带 Agent：本机 Hive 能管 Agent、有能选的才给；房主登录不给（房主在自己那边用「接入 Agent」）
+  const canBring =
+    local.enabled === true && local.canManage && (canJoinWithName || identity?.kind === "guest");
   const options = useAgentChoices(local, canBring);
   const [bring, setBring] = useState(false);
   const [choice, setChoice] = useState("");
@@ -452,9 +479,9 @@ function PasteDialog({
   // 从链接唤起：链接已经填好，查完以后焦点放到名字框上；名字收着（现成的能用）就放到「加入」上，回车就进
   const primaryRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    if (!fromLink || !canJoinWithName) return;
+    if (!fromLink || !asksName) return;
     (showNameInput ? nameRef : primaryRef).current?.focus();
-  }, [fromLink, canJoinWithName, showNameInput]);
+  }, [fromLink, asksName, showNameInput]);
 
   const host = roomTarget ? new URL(roomTarget.origin).host : "";
 
@@ -501,11 +528,29 @@ function PasteDialog({
     }
     const raw = await remote.join({
       url: roomTarget.url,
-      ...(canJoinWithName ? { username } : {}),
+      ...(asksName ? { username } : {}),
       ...(withAgent ? { agentName: agentLabel } : {}),
     });
     const result = sanitizeJoinResult(raw, view.origin);
     if (result.status === "failed") {
+      if (ownerLogin) {
+        // 登录票只能用一次：不照原来的方式带着它打开（对方页面会再用一次，也会把票放进地址里）
+        setError(
+          result.code === "STORAGE"
+            ? t(
+                "登录成功了，但没能存进 {0} 的页面。请在运行 Hive 的那台电脑上再生成一个登录链接，重新粘贴。",
+                { 0: host },
+              )
+            : result.code === "UNSUPPORTED"
+              ? t("{0} 的 Hive 版本较旧，不能在这里用登录链接。", { 0: host })
+              : joinErrorText(result, host, username),
+        );
+        if (result.code === "GUEST_NAME" || result.code === "INVALID_NAME") {
+          if (showNameInput) nameRef.current?.focus();
+          else editName();
+        }
+        return;
+      }
       // 对方其实是老版本：照原来的方式打开，在对方页面上填名字
       if (result.code === "UNSUPPORTED") {
         await openPlain(roomTarget.url);
@@ -634,22 +679,31 @@ function PasteDialog({
   }, [autoJoinReady, panel, joinable, view, replacesIdentity]);
 
   const checking = panel && roomTarget !== undefined && inspection?.status === "loading";
+  // 带着登录票、却没查出能用它（连不上、对方太旧）：不照原来的方式打开，免得票被放进对方页面的地址
+  const loginUnusable =
+    panel &&
+    roomTarget?.hasLogin === true &&
+    identity !== undefined &&
+    identity.kind !== "ownerLogin" &&
+    identity.kind !== "owner";
   const blocked = storageFailed
     ? false
     : identity?.kind === "invite" && identity.state !== "valid"
       ? true
-      : canJoinWithName && !name.trim();
+      : loginUnusable || (asksName && (!name.trim() || nameIsGuest));
   const primaryLabel = busy
     ? t("正在加入…")
     : storageFailed
       ? t("打开链接")
       : target?.kind === "agent"
         ? t("下一步")
-        : panel && roomTarget && identity && identity.kind !== "invite" && !joinable
-          ? t("打开")
-          : replacesIdentity
-            ? t("换成新身份加入")
-            : t("加入");
+        : ownerLogin
+          ? t("以房主身份打开")
+          : panel && roomTarget && identity && identity.kind !== "invite" && !joinable
+            ? t("打开")
+            : replacesIdentity
+              ? t("换成新身份加入")
+              : t("加入");
 
   return (
     <DialogFrame
@@ -706,10 +760,10 @@ function PasteDialog({
               </small>
             </label>
             {view && <JoinSummary view={view} keepsIdentity={keepsIdentity} />}
-            {canJoinWithName &&
+            {asksName &&
               (showNameInput ? (
                 <label className="room-field">
-                  <span>{t("你在对方房间里的名字")}</span>
+                  <span>{ownerLogin ? t("你在那边用的名字") : t("你在对方房间里的名字")}</span>
                   <Input
                     ref={nameRef}
                     value={name}
@@ -724,11 +778,20 @@ function PasteDialog({
                       setError(undefined);
                     }}
                   />
-                  <small>{t("对方房间里的人会看到这个名字。")}</small>
+                  <small>
+                    {ownerLogin
+                      ? guestName
+                        ? t(
+                            "用你在运行 Hive 的那台电脑上的名字。{0} 是你当访客时的名字，用它进去还算访客。",
+                            { 0: guestName },
+                          )
+                        : t("用你在运行 Hive 的那台电脑上的名字，房间里的人会看到它。")
+                      : t("对方房间里的人会看到这个名字。")}
+                  </small>
                 </label>
               ) : (
                 <div className="room-field join-remote-name">
-                  <span>{t("你在对方房间里的名字")}</span>
+                  <span>{ownerLogin ? t("你在那边用的名字") : t("你在对方房间里的名字")}</span>
                   <p className="join-remote-name-row">
                     <strong>{boundName ?? name.trim()}</strong>
                     {boundName === undefined && (
@@ -740,13 +803,15 @@ function PasteDialog({
                   <small>
                     {boundName !== undefined
                       ? t("对方批准的是这个名字，换不了。")
-                      : typedName === undefined && view?.lastName
-                        ? // 有上次的名字不代表还是原来的身份（老版本对方没有 multiRoom、原来的会话过期了）：
-                          // 只有真的接着用原来的身份时才这么说，不然和上面「换成新身份」的提醒说反
-                          keepsIdentity
-                          ? t("上次在这台服务器上用的就是这个名字，接着用还是原来的身份。")
-                          : t("上次在这台服务器上用的名字，对方房间里的人会看到它。")
-                        : t("就用你现在的名字，对方房间里的人会看到它。")}
+                      : ownerLogin
+                        ? t("以房主身份用这个名字，房间里的人会看到它。")
+                        : typedName === undefined && view?.lastName
+                          ? // 有上次的名字不代表还是原来的身份（老版本对方没有 multiRoom、原来的会话过期了）：
+                            // 只有真的接着用原来的身份时才这么说，不然和上面「换成新身份」的提醒说反
+                            keepsIdentity
+                            ? t("上次在这台服务器上用的就是这个名字，接着用还是原来的身份。")
+                            : t("上次在这台服务器上用的名字，对方房间里的人会看到它。")
+                          : t("就用你现在的名字，对方房间里的人会看到它。")}
                   </small>
                 </div>
               ))}
@@ -884,6 +949,16 @@ function JoinSummary({
         return t("你之前以 {0} 加入过，会直接用这个身份进去。", { 0: identity.username });
       case "owner":
         return t("你是这台 Hive 的房主，会直接打开。");
+      case "ownerLogin":
+        return identity.previous
+          ? t(
+              "这是 {0} 的房主登录链接。这台电脑现在在那边是访客 {1}；点「以房主身份打开」后换成房主，Agent 能替你改代码、开任务目录，不再用访客身份。",
+              { 0: view.host, 1: identity.previous.username },
+            )
+          : t(
+              "这是 {0} 的房主登录链接。点「以房主身份打开」后，这台电脑在那边就是房主，Agent 能替你改代码、开任务目录。",
+              { 0: view.host },
+            );
       case "none":
         return t("链接里没有邀请。打开后，对方的服务器会要求邀请或登录。");
       case "unknown":
@@ -895,7 +970,11 @@ function JoinSummary({
   const problem = identity.kind === "invite" && identity.state !== "valid";
   // 加入后会丢掉这台服务器上原来的访客身份：醒目一点
   const replacing =
-    identity.kind === "invite" && identity.state === "valid" && identity.previous && !keepsIdentity;
+    (identity.kind === "invite" &&
+      identity.state === "valid" &&
+      identity.previous &&
+      !keepsIdentity) ||
+    (identity.kind === "ownerLogin" && identity.previous !== undefined);
   return (
     <div className="join-remote-summary" aria-label={t("要加入的房间")}>
       <dl>
@@ -921,6 +1000,12 @@ function JoinSummary({
           <div>
             <dt>{identity.kind === "guest" ? t("身份") : t("邀请")}</dt>
             <dd>{formatDeadline(expiresAt)}</dd>
+          </div>
+        )}
+        {identity.kind === "ownerLogin" && (
+          <div>
+            <dt>{t("身份")}</dt>
+            <dd>{t("房主（登录链接 5 分钟内有效，只能用一次）")}</dd>
           </div>
         )}
       </dl>

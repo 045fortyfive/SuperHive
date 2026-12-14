@@ -9,10 +9,22 @@ describe("parseJoinInput", () => {
       origin: "http://192.168.1.8:8787",
       roomId: "kx001",
       hasInvite: true,
+      hasLogin: false,
     });
     expect(parseJoinInput("https://hive.example.com")).toMatchObject({
       kind: "room",
       hasInvite: false,
+      hasLogin: false,
+    });
+  });
+
+  it("房主登录链接（在其他设备登录）：认出带着登录票", () => {
+    expect(parseJoinInput("http://192.168.1.8:8787/?login=hop_abcdefgh")).toEqual({
+      kind: "room",
+      url: "http://192.168.1.8:8787/?login=hop_abcdefgh",
+      origin: "http://192.168.1.8:8787",
+      hasInvite: false,
+      hasLogin: true,
     });
   });
 

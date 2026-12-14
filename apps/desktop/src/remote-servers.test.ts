@@ -9,6 +9,7 @@ import {
   loadRemoteServers,
   normalizeRemoteUrl,
   parseDeepLink,
+  rememberedUrl,
   remoteWindowTitle,
   saveRemoteServers,
   setRemoteNotify,
@@ -128,6 +129,27 @@ describe("服务器列表", () => {
     expect(loadRemoteServers(file).find((item) => item.origin === a.origin)?.notify).toBe(false);
     const on = setRemoteNotify(next, a.origin, true);
     expect(on.find((item) => item.origin === a.origin)).not.toHaveProperty("notify");
+  });
+
+  it("只能用一次的票（房主登录 ?login=、设房主密码 ?setup=）不记进列表，别的照旧", () => {
+    expect(rememberedUrl("http://a:8787/?login=hop_secret123#r1")).toBe("http://a:8787/#r1");
+    expect(rememberedUrl("http://a:8787/?setup=hos_secret123&x=1")).toBe("http://a:8787/?x=1");
+    expect(rememberedUrl("http://a:8787/#r1?invite=hvi_1")).toBe("http://a:8787/#r1?invite=hvi_1");
+    const list = upsertRemoteServer(
+      [],
+      { origin: "http://a:8787", url: "http://a:8787/?login=hop_secret123" },
+      new Date("2026-11-26T00:00:00Z"),
+    );
+    expect(list[0]!.url).toBe("http://a:8787/");
+    dir = mkdtempSync(path.join(tmpdir(), "remote-servers-"));
+    const file = path.join(dir, "remote-servers.json");
+    writeFileSync(
+      file,
+      JSON.stringify({
+        servers: [{ origin: "http://a:8787", url: "http://a:8787/?login=hop_old1234#r1" }],
+      }),
+    );
+    expect(loadRemoteServers(file)[0]!.url).toBe("http://a:8787/#r1");
   });
 
   it("读写文件，丢掉格式不对的条目", () => {
