@@ -46,6 +46,13 @@ describe("resumeCommand", () => {
     expect(resumeCommand({ provider: "kiro", sessionId: "7a8b9c0d-2222", cwd: "/r" })).toBe(
       "cd /r && kiro-cli chat --resume-id 7a8b9c0d-2222",
     );
+    // 用户自己装的 pi；"pi" 是内置 Bee 的旧名字，Bee 的会话在 Hive 自己的目录里，终端里的 pi 接不上
+    expect(resumeCommand({ provider: "picli", sessionId: "0b9f4c2e-3333", cwd: "/r" })).toBe(
+      "cd /r && pi --session 0b9f4c2e-3333",
+    );
+    expect(
+      resumeCommand({ provider: "pi", sessionId: "0b9f4c2e-3333", cwd: "/r" }),
+    ).toBeUndefined();
     // dsh 没有能接着会话的终端界面
     expect(
       resumeCommand({ provider: "dsh", sessionId: "08775853-621f", cwd: "/r" }),

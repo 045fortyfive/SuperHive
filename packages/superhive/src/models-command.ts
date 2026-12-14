@@ -29,6 +29,7 @@ import {
 } from "./codex-models.js";
 import { geminiHomeEnv, hasGeminiApiKey } from "./gemini-client.js";
 import { PI_EFFORTS } from "./pi-client.js";
+import { listPiCliModels } from "./pi-cli-client.js";
 import { listPiModels, type PiModelsOptions } from "./pi-models.js";
 import { adoptLegacyBeeHome, canonicalProvider } from "./pi-runtime.js";
 import { superhiveHome } from "./home-dir.js";
@@ -39,7 +40,7 @@ import { noSelfUpdateEnv } from "./cli-self-update.js";
 const usage = `
 用法：
   hive models --provider codex|claude|copilot|opencode|omp|openclaw|gemini|agy|grok|qoder|qodercn|kimi|dsh|
-                         qwen|codebuddy|kiro|bee
+                         qwen|codebuddy|kiro|picli|bee
               [--command PATH] [--cwd DIR] [--json]
 
 列出这个 Agent CLI 能用的模型，供网页上选择模型、「换个模型重试」使用。
@@ -55,7 +56,9 @@ claude 按它实际生效的接口地址和密钥（--cwd 是 Agent 的工作目
 只列具体模型（opusplan 在最后）；用账号登录（没有 key）或拉取失败时给出常用别名。网页上都能手填。
 bee（内置）用随包的模型表：默认服务商的在前，再列其它配好 key 的服务商，写成 服务商/模型；
 自定义地址请求它的 /models。
-同时列出能选的思考强度（claude、codex、copilot、omp、grok、kimi、dsh、bee 支持；codex、omp、grok、bee 按模型列出）。
+picli（你自己装的 pi）起一个不存会话、不连 MCP 的 pi --mode rpc，问它能用的模型（照你 ~/.pi 里配的 key、models.json
+和扩展登记的服务商），写成 服务商/模型，你在 pi 里的默认模型排最前。
+同时列出能选的思考强度（claude、codex、copilot、omp、grok、kimi、dsh、picli、bee 支持；codex、omp、grok、picli、bee 按模型列出）。
 `;
 
 export type ModelProvider =
@@ -75,6 +78,7 @@ export type ModelProvider =
   | "qwen"
   | "codebuddy"
   | "kiro"
+  | "picli"
   | "bee";
 
 export type ModelEntry = {
@@ -123,6 +127,7 @@ export type AcpListedProvider =
 
 /** 命令名和运行时 ID 不一样的（Server 没传命令时用） */
 const DEFAULT_COMMANDS: Partial<Record<ModelProvider, string>> = {
+  picli: "pi",
   qoder: "qodercli",
   qodercn: "qoderclicn",
   kiro: "kiro-cli",
@@ -164,6 +169,7 @@ export const RUNTIME_EFFORTS: Partial<Record<ModelProvider, string[]>> = {
   grok: ["low", "medium", "high", "xhigh"],
   kimi: ["off", "low", "medium", "high", "max"],
   dsh: ["off", "low", "high", "max"],
+  picli: [...PI_EFFORTS],
   bee: [...PI_EFFORTS],
 };
 
@@ -852,6 +858,8 @@ export async function listModels(options: {
   codexConfig?: (options: CodexConfigOptions) => CodexConfig;
   /** 内置 Bee 的数据目录、加载方式（测试注入） */
   bee?: PiModelsOptions;
+  /** 问用户自己装的 pi 能用哪些模型（测试注入） */
+  listPiCli?: (command: string, cwd: string) => Promise<ModelEntry[]>;
 }): Promise<ModelList> {
   const { provider } = options;
   const command = options.command ?? DEFAULT_COMMANDS[provider] ?? provider;
@@ -867,6 +875,16 @@ export async function listModels(options: {
     // 自定义地址要请求它的 /models：和 Claude 一样走环境里的代理
     proxyFetch(options);
     return listPiModels({ ...options.bee, ...(options.fetch ? { fetch: options.fetch } : {}) });
+  }
+  if (provider === "picli") {
+    try {
+      const models = await (
+        options.listPiCli ?? ((cmd, cwd) => listPiCliModels({ command: cmd, cwd }))
+      )(command, options.cwd ?? os.homedir());
+      return { provider, source: "runtime", models, efforts };
+    } catch (error) {
+      return { provider, source: "preset", models: [], efforts, error: errorText(error) };
+    }
   }
   if (preset)
     return { provider, source: "preset", models: withDefault(preset, fallback()), efforts };
@@ -1178,6 +1196,7 @@ const PROVIDERS: readonly ModelProvider[] = [
   "qwen",
   "codebuddy",
   "kiro",
+  "picli",
   "bee",
 ];
 

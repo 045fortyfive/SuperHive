@@ -5,7 +5,7 @@ import { runtimeAvatar, type AgentAvatar } from "@superhive/protocol";
  * Agent 头像里的图标：运行时 CLI 的标识（和 provider 同名）和模型厂商的标识。图形来自 LobeHub Icons
  * （MIT，@lobehub/icons-static-svg 1.101.0；小米 MiMo 取自 1.106.0 的 xiaomimimo.svg，只用其中「MiMo」
  * 字样；CodeBuddy、Kiro 取自 1.107.0 的 codebuddy-color、kiro-color）；omp 取自其官网 omp.sh 的标识；
- * 内置的 Bee 是 SuperHive 自己画的。Codex、Copilot、OpenCode、OpenAI、Grok、MiMo 是单色标识，用
+ * 内置的 Bee 是 SuperHive 自己画的，用户自己装的 pi（picli）是单色的 π 字。Codex、Copilot、OpenCode、OpenAI、Grok、MiMo 是单色标识，用
  * currentColor 跟随明暗主题；Kimi 的字母部分也跟随主题、圆点保留品牌蓝；Qoder 左半边跟随主题、右半边保留品牌绿；Claude Code、Claude、OpenClaw、omp、
  * Gemini CLI、agy、CodeBuddy、Kiro、智谱、DeepSeek、千问、MiniMax 保留品牌色（agy 的彩色版是十几层模糊滤镜，这里用单色轮廓配
  * 品牌渐变）。
@@ -247,6 +247,31 @@ const logos: Record<ProviderLogoName, LogoDefinition> = {
           stroke="currentColor"
           strokeWidth="1.1"
           strokeLinecap="round"
+        />
+      </>
+    ),
+  },
+  // 用户自己装的 pi（picli）：单色的 π 放在圆角方框里，跟随明暗主题；和 omp 的渐变 π 区分开
+  picli: {
+    viewBox: "0 0 24 24",
+    fill: "none",
+    render: () => (
+      <>
+        <rect
+          x="1.5"
+          y="1.5"
+          width="21"
+          height="21"
+          rx="5"
+          stroke="currentColor"
+          strokeWidth="1.6"
+        />
+        <path
+          d="M6 8.2h12M9.4 8.2v8.6M14.6 8.2v6.9c0 1.1.6 1.7 1.6 1.7"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
         />
       </>
     ),

@@ -1,6 +1,6 @@
 ---
 title: "Add agents: runtimes, startup, and sessions"
-description: Add an agent from the web app, compare the built-in Bee and sixteen CLI runtimes, start 1–5 at once locally or join remotely, and choose MCP servers and room sessions.
+description: Add an agent from the web app, compare the built-in Bee and seventeen CLI runtimes, start 1–5 at once locally or join remotely, and choose MCP servers and room sessions.
 ---
 
 ## What agents are for
@@ -11,26 +11,27 @@ Haven't opened a room yet? Start with the [Quickstart](/en/start/quickstart/). P
 
 ## Choose a runtime
 
-| Agent in the web app | Provider in commands | Prepare on the agent's computer            | Typical use                                                                  |
-| -------------------- | -------------------- | ------------------------------------------ | ---------------------------------------------------------------------------- |
-| Bee (built-in)       | `bee`                | Nothing to install; add a model API key    | Works right after installing Hive, with the model of your choice (BYOK)      |
-| Codex                | `codex`              | Install and sign in to Codex CLI           | Code analysis, implementation, debugging                                     |
-| Claude Code          | `claude`             | Install and sign in to Claude Code CLI     | Code analysis, implementation, and tool collaboration                        |
-| GitHub Copilot       | `copilot`            | Install and sign in to Copilot CLI         | Development in the GitHub ecosystem                                          |
-| OpenCode             | `opencode`           | Install OpenCode and configure a model     | Use your own configured models and tools                                     |
-| omp                  | `omp`                | Install oh-my-pi and configure a model     | Terminal tools and models of your choice; note folder permission differences |
-| OpenClaw             | `openclaw`           | Configure a Gateway or embedded agent      | Use existing agents and tool policies                                        |
-| Gemini CLI           | `gemini`             | Install Gemini CLI and set an API key      | Gemini models, or other models through a proxy                               |
-| Antigravity          | `agy`                | Install agy and sign in with Google        | Google's next-generation terminal agent                                      |
-| Grok Build           | `grok`               | Install grok and run `grok login`          | xAI's terminal agent with Grok models                                        |
-| Qoder CLI            | `qoder`              | Install qodercli, run `qodercli login`     | Qoder, international edition (qoder.com account)                             |
-| Qoder CLI (China)    | `qodercn`            | Install qoderclicn, run `qoderclicn login` | Qoder, China edition (qoder.cn account)                                      |
-| Kimi Code            | `kimi`               | Install kimi; sign in or add your own key  | Moonshot's terminal agent; can also use other providers' models              |
-| DeepSeek Harness     | `dsh`                | Install dsh and add a model API key        | DeepSeek's terminal agent; no sign-in                                        |
-| Qwen Code            | `qwen`               | Install qwen; set up a provider in `/auth` | Alibaba's terminal agent; works with any provider's API key                  |
-| CodeBuddy            | `codebuddy`          | Install codebuddy; `/login` inside it      | Tencent's terminal agent (CodeBuddy account)                                 |
-| Kiro CLI             | `kiro`               | Install kiro-cli, run `kiro-cli login`     | AWS's terminal agent (Kiro account)                                          |
-| Echo (command join)  | `echo`               | No model CLI needed                        | Verify networking, identity, and the message path; no real tasks             |
+| Agent in the web app  | Provider in commands | Prepare on the agent's computer            | Typical use                                                                  |
+| --------------------- | -------------------- | ------------------------------------------ | ---------------------------------------------------------------------------- |
+| Bee (built-in)        | `bee`                | Nothing to install; add a model API key    | Works right after installing Hive, with the model of your choice (BYOK)      |
+| pi (your own install) | `picli`              | Install pi; sign in or add a key in pi     | Uses the models, extensions, skills and packages in your `~/.pi`             |
+| Codex                 | `codex`              | Install and sign in to Codex CLI           | Code analysis, implementation, debugging                                     |
+| Claude Code           | `claude`             | Install and sign in to Claude Code CLI     | Code analysis, implementation, and tool collaboration                        |
+| GitHub Copilot        | `copilot`            | Install and sign in to Copilot CLI         | Development in the GitHub ecosystem                                          |
+| OpenCode              | `opencode`           | Install OpenCode and configure a model     | Use your own configured models and tools                                     |
+| omp                   | `omp`                | Install oh-my-pi and configure a model     | Terminal tools and models of your choice; note folder permission differences |
+| OpenClaw              | `openclaw`           | Configure a Gateway or embedded agent      | Use existing agents and tool policies                                        |
+| Gemini CLI            | `gemini`             | Install Gemini CLI and set an API key      | Gemini models, or other models through a proxy                               |
+| Antigravity           | `agy`                | Install agy and sign in with Google        | Google's next-generation terminal agent                                      |
+| Grok Build            | `grok`               | Install grok and run `grok login`          | xAI's terminal agent with Grok models                                        |
+| Qoder CLI             | `qoder`              | Install qodercli, run `qodercli login`     | Qoder, international edition (qoder.com account)                             |
+| Qoder CLI (China)     | `qodercn`            | Install qoderclicn, run `qoderclicn login` | Qoder, China edition (qoder.cn account)                                      |
+| Kimi Code             | `kimi`               | Install kimi; sign in or add your own key  | Moonshot's terminal agent; can also use other providers' models              |
+| DeepSeek Harness      | `dsh`                | Install dsh and add a model API key        | DeepSeek's terminal agent; no sign-in                                        |
+| Qwen Code             | `qwen`               | Install qwen; set up a provider in `/auth` | Alibaba's terminal agent; works with any provider's API key                  |
+| CodeBuddy             | `codebuddy`          | Install codebuddy; `/login` inside it      | Tencent's terminal agent (CodeBuddy account)                                 |
+| Kiro CLI              | `kiro`               | Install kiro-cli, run `kiro-cli login`     | AWS's terminal agent (Kiro account)                                          |
+| Echo (command join)   | `echo`               | No model CLI needed                        | Verify networking, identity, and the message path; no real tasks             |
 
 These are Hive's existing adapters. They don't mean every CLI version, model, account, or third-party plugin has been verified as compatible. The runtime must be installed on **the computer the agent actually runs on**; when joining by copied command, it doesn't need to be on the Server.
 
@@ -50,6 +51,26 @@ Bee is the coding agent that comes with Hive: both the npm `superhive` package a
 - **Subagents**: Bee doesn't start subagents of its own. To hand part of the work to another agent, delegate with Hive's `hive_invoke`; the result comes back as a subtask receipt.
 - **Network**: like its own command line, it refreshes the model table in the background when a session opens (working offline doesn't break anything) and installs missing extension packages. If variables such as `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` are set in the environment Hive was started in, those providers work even without a key in the web app.
 - **Permissions**: Read-only only gets the reading and searching tools, and every call to an extension's or MCP server's tool needs your approval; Workspace keeps file edits inside the working folder (anything outside asks you first), but bash commands are not restricted to the folder. See [Permission levels](/en/guides/permissions/).
+
+### Your own pi: the config and extensions in your ~/.pi
+
+Bee is built on [pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent), but it's a copy that ships with Hive and keeps its data in `~/.superhive/bee`, separate from the pi in your terminal. If you already use pi and have models, keys, extensions, skills, and packages set up in `~/.pi`, pick "pi" when adding the agent: Hive runs the `pi` command you installed, with the same setup as your terminal.
+
+|                     | Bee (built-in)                                            | pi (your own install)                                                                                                                                   |
+| ------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Where it comes from | Installed and upgraded with Hive, nothing else to install | The `pi` you installed (npm package `@earendil-works/pi-coding-agent`); Settings → Agent runtimes can also install and update it in one click           |
+| Version             | The one bundled with Hive                                 | Whatever you installed, 1.1.0 or newer                                                                                                                  |
+| Config              | `~/.superhive/bee`, key and model set in the web app      | Your `~/.pi/agent` (or `PI_CODING_AGENT_DIR` if set): models, `auth.json`, `settings.json`, extensions, skills, packages, `AGENTS.md`, prompt templates |
+| Set in the web app  | Provider, key, model, MCP, skills                         | Each agent's model and reasoning effort; everything else is set up in pi                                                                                |
+
+- **How it connects**: through pi's RPC mode (`pi --mode rpc`), tested with 1.10.0 and 1.1.0; 1.1.0 is the minimum, and pi itself needs Node 22.19 or newer. Older versions sit in the "Too old" group and can be picked once updated.
+- **Your ~/.pi stays untouched**: Hive's collaboration tools (`hive_message_send` and the rest) and the permission checks live in a small extension in Hive's own folder (`~/.superhive/picli/`), loaded with `pi -e` each time it starts and active only in that one pi process. Your `settings.json`, `mcp.json`, and `extensions/` aren't changed. The token for reaching Hive is passed in an environment variable that the extension deletes from the environment right after reading, so commands pi runs don't inherit it; when pi starts a new session and loads the extension again, it uses the copy kept in the pi process's memory. Deleting it only stops inheritance: as with the other runtimes (and Bridge's own token), programs running as the same system user can still see the environment the process started with (for example `ps eww` on macOS, `/proc/<pid>/environ` on Linux).
+- **Models and keys**: whatever you set up in pi. Without a model picked, pi's default is used (`defaultProvider` and `defaultModel` in `settings.json`); the model list in the web app comes from your pi (only models with a key set up). If pi has no usable model at all, the turn stops and the room is told to run `pi` in a terminal and sign in with `/login` or add an API key.
+- **Extensions, skills, packages**: everything you installed in pi loads as it does in your terminal. Pick lists, confirmations, and text inputs from extensions become questions in the room.
+- **Permissions**: the same three levels as Bee. Read-only only gets the reading and searching tools, and every call to an extension's or MCP server's tool needs your approval; Workspace keeps file edits inside the working folder (anything outside asks you first), but bash commands aren't restricted to the folder; Full access allows everything. Hive's own collaboration tools work at every level. Built-in tools that later pi versions add and Hive doesn't know need your approval on every call, except with Full access.
+- **Sessions**: pi's own session files are used, and the agent continues its session after a restart. To continue in a terminal: `pi --session <session ID>`. pi compacts long sessions itself, so like Bee it doesn't renew conversations by default.
+- **Standing instructions**: pi's RPC mode has no separate place for a system prompt, so Hive's rules are put in front of the first message of each new session.
+- **When Hive's tools are missing**: if you installed an extension that replaces pi's built-in MCP support, or `~/.pi/agent/mcp.json` (and in a trusted project, `.pi/mcp.json`) also has a server named `hive`, this agent can't use Hive's tools (reading attachments, the whiteboard, delegating and so on won't work). The member list marks its status with the reason; when a server of the same name in `mcp.json` took its place, the reason names that file, and renaming that server fixes it. That server's tools count as third-party tools (read-only asks you on every call) and aren't let through as Hive's. Its replies are still posted to the room by Hive.
 
 ### Gemini CLI and agy: sign-in and API keys
 
@@ -292,6 +313,7 @@ The model and reasoning effort are set per agent and apply from the next reply, 
 | Kimi Code        | The `thinking` option of the ACP session         | off, low to max, listed per model                              |
 | DeepSeek Harness | The `reasoning_effort` option of the ACP session | off, low, high, max                                            |
 | Bee (built-in)   | The session's thinking level                     | off to max per model; models that don't reason only have off   |
+| pi (your own)    | The session's thinking level                     | Same as Bee; "Follow CLI" reads pi's `defaultThinkingLevel`    |
 
 OpenCode, Gemini CLI, agy, Qoder CLI, Qwen Code, CodeBuddy, Kiro CLI and OpenClaw don't support it, so their settings don't show reasoning effort. When you switch models and the new one doesn't support the current level, it drops to the highest level the new model supports that isn't above the old one. If the chosen level isn't supported by the current model, the settings say so; omp runs that turn at its previous effort and the run status explains why. When retrying a failed task with "Retry with another model", you can change only the effort, or the model and the effort together, for that one retry. The effort each turn actually used appears under "Usage this turn" in the task details.
 
@@ -325,7 +347,7 @@ When you open the web app on the computer running Hive Server, "Settings" gains 
 
 - **Built-in Bee**: listed first as "Built-in", installed and upgraded with Hive, so it has no Update or Install button; while no key is set, its card opens the configuration right away.
 - **Installed agent CLIs**: lists each CLI's version, latest version, install location, and install method. Clicking "Update" or "Install" first shows the full command to be run; it runs only after you confirm. Different CLIs can update at the same time, up to 3 at once with the rest queued; the same CLI only runs one task at a time. A command that prints nothing for 3 minutes is treated as stuck and stopped, as is one that hasn't finished after 15 minutes. A failed item can show its full output and be retried on its own with "Try again".
-- **Too old**: a CLI older than the oldest version Hive can drive (currently Codex 0.105.0, Kimi Code 2.5.0, Qwen Code 0.16.0, CodeBuddy 2.121.0, Kiro CLI 3.1.0) says "X is version a. Hive needs b or newer" on its card and offers "Update" even when the newest version found is the one installed. In the add-agent dialog it sits in a "Too old" group and can't be picked until it's updated. Agents already running on such a CLI check the version every turn and explain in the room how to update instead of failing with a protocol error; after updating, the next turn works without restarting the agent.
+- **Too old**: a CLI older than the oldest version Hive can drive (currently Codex 0.105.0, Kimi Code 2.5.0, Qwen Code 0.16.0, CodeBuddy 2.121.0, Kiro CLI 3.1.0, pi 1.1.0) says "X is version a. Hive needs b or newer" on its card and offers "Update" even when the newest version found is the one installed. In the add-agent dialog it sits in a "Too old" group and can't be picked until it's updated. Agents already running on such a CLI check the version every turn and explain in the room how to update instead of failing with a protocol error; after updating, the next turn works without restarting the agent.
 - **Which copy gets updated**: the update follows how the CLI was installed, on Mac and Windows alike. Official installers use the CLI's own update command; npm installs (including nvm) are reinstalled in place with the npm from that same location; Homebrew, pnpm, bun, and Volta installs use that package manager. If Hive can't tell how a CLI was installed, it runs nothing and only offers a command you can copy into a terminal. On Windows a running CLI's files are locked, so if an update fails for that reason, Hive tells you to stop the agents using it and close terminals running it, then try again.
 - **How CLIs are found**: on macOS and Linux, Hive looks along your login shell's PATH and then in common install folders (with nvm, the default version first, then the rest from newest to oldest). The add-agent dialog, starting local agents, and taking agents into other people's rooms all use this same result, so a CLI shown as installed here is also found when you add an agent. A CLI whose command was found but whose `--version` fails is marked "won't run" with the path and reason, and can be reinstalled with "Reinstall". An install whose command finished but whose result won't run also counts as a failed install. If `ANTHROPIC_API_KEY` is set in the environment and no key is filled in under the runtime configuration, the Claude Code card warns that it will be billed to that API key.
 - **No version swaps mid-task**: when Hive starts Kimi Code, Grok Build, agy, CodeBuddy or Kiro CLI, it turns off their own auto-update, so updates go through "Update" here and a CLI isn't replaced halfway through a task. If you set those switches yourself in the environment, your values win. If you start Hive from a Claude Code or Codex terminal, that session's environment variables (`CLAUDECODE`, `CODEX_THREAD_ID` and so on) aren't passed to the agents Hive starts.

@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 /**
- * Agent 头像：内置图标的标识。前 12 个是运行时的标识（和 provider 同名，bee 是内置运行时），后面是模型厂商的标识；
+ * Agent 头像：内置图标的标识。前 13 个是运行时的标识（和 provider 同名，bee 是内置运行时，picli 是用户自己装的 pi），后面是模型厂商的标识；
  * grok 既是厂商 xAI 的标识，也是运行时 Grok Build（provider grok）的标识，kimi、qwen 同样也是运行时 Kimi Code
  * （provider kimi）、Qwen Code（provider qwen）的标识，都放在厂商那一段。没有自己图标的运行时（Qoder 国内版、DeepSeek Harness）见 runtimeAvatar。
  * 设置里选「自动」时不存（null），由 autoAgentAvatar 按模型认厂商；只能选内置图标，不能上传图片。
@@ -19,6 +19,7 @@ export const AGENT_AVATARS = [
   "codebuddy",
   "kiro",
   "bee",
+  "picli",
   "anthropic",
   "openai",
   "kimi",

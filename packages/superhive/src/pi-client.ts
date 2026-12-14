@@ -235,10 +235,12 @@ function piExpandPath(value: string): string {
  * - hive：Hive 自己的 MCP（pi 内置的 MCP 扩展连的、命名空间 mcp__hive 的那个服务）
  * - builtin：pi 内置工具本身（来源 builtin:<工具名>）
  * - dispatcher：pi 内置的 codemode、tool_search（只是转发，里面再调的工具照样一个个过 tool_call）
- * - third-party：其它一切，用户 mcp.json 里的 MCP 服务、扩展注册的工具（含顶替内置工具的）
- * 不知道来源时（单测、找不到这个工具）按名字推断
+ * - third-party：用户 mcp.json 里的 MCP 服务、扩展注册的工具（含顶替内置工具的）
+ * - unknown：来源是 pi 内置（builtin:<名字>）但不是上面认识的这些。pi 以后的版本新加的内置工具、内置扩展的工具，
+ *   不知道它会做什么：除了完全访问，每次都交人批。Bee 锁在随包的那一版不会遇到；接用户自己装的 pi（picli）时会
+ * 不知道来源时（单测、Bee 的会话里找不到这个工具）按名字推断；picli 拿不到来源时按 unknown（见 pi-cli-client.ts）
  */
-export type PiToolKind = "hive" | "builtin" | "dispatcher" | "third-party";
+export type PiToolKind = "hive" | "builtin" | "dispatcher" | "third-party" | "unknown";
 
 const HIVE_MCP_NAME = "hive";
 /** pi 给 MCP 服务的命名空间（pi-mcp 的 mcpNamespace：- 换成 _） */
@@ -260,16 +262,18 @@ export function piToolKind(tool: PiToolSource): PiToolKind {
     if (tool.name.startsWith(HIVE_TOOL_PREFIX)) return "hive";
     return PI_BUILTIN_TOOLS.includes(tool.name) ? "builtin" : "third-party";
   }
-  if (source === `${BUILTIN_PREFIX}mcp` && tool.namespace?.name === HIVE_NAMESPACE) return "hive";
+  if (source === `${BUILTIN_PREFIX}mcp`)
+    return tool.namespace?.name === HIVE_NAMESPACE ? "hive" : "third-party";
   if (source === `${BUILTIN_PREFIX}${tool.name}` && PI_BUILTIN_TOOLS.includes(tool.name))
     return "builtin";
   if (source === `${BUILTIN_PREFIX}codemode` || source === `${BUILTIN_PREFIX}tool-search`)
     return "dispatcher";
+  if (source.startsWith(BUILTIN_PREFIX)) return "unknown";
   return "third-party";
 }
 
-/** 第三方工具是哪来的，写在批准单和拒绝原因里 */
-function toolOrigin(tool: PiToolSource): string {
+/** 第三方（或不认识的）工具是哪来的，写在批准单和拒绝原因里 */
+export function piToolOrigin(tool: PiToolSource): string {
   const source = tool.sourceInfo?.path;
   if (tool.namespace?.name.startsWith("mcp__")) {
     const server = tool.namespace.aliases?.[0] ?? tool.namespace.name.slice("mcp__".length);
@@ -278,7 +282,25 @@ function toolOrigin(tool: PiToolSource): string {
   if (source === `${BUILTIN_PREFIX}mcp`) return "MCP 服务";
   if (!source)
     return tool.name.startsWith("mcp__") ? `MCP 服务「${tool.name.split("__")[1]}」` : "扩展";
+  if (source.startsWith(BUILTIN_PREFIX)) return `pi 内置的 ${source.slice(BUILTIN_PREFIX.length)}`;
   return `扩展 ${source}`;
+}
+
+/** 不是 pi 内置工具、也不是 Hive 的：批准单和拒绝原因里写它从哪来、是不是不认识的 */
+export type PiOtherTool = { origin: string; unknown?: boolean };
+
+export function piOtherTool(tool: PiToolSource, kind: PiToolKind): PiOtherTool | undefined {
+  if (kind === "third-party") return { origin: piToolOrigin(tool) };
+  if (kind === "unknown")
+    return { origin: tool.sourceInfo ? piToolOrigin(tool) : "来源不明", unknown: true };
+  return undefined;
+}
+
+/** 批准单上第三方 / 不认识的工具的说明 */
+export function piOtherToolDetail(other: PiOtherTool, args: string): string {
+  return other.unknown
+    ? `SuperHive 不认识这个工具（${other.origin}），每次调用都要人批准。参数：${args}`
+    : `第三方工具，来自${other.origin}。只读档调用第三方工具每次都要人批准。参数：${args}`;
 }
 
 /**
@@ -286,6 +308,7 @@ function toolOrigin(tool: PiToolSource): string {
  * - Hive 自己的 MCP 工具、codemode / tool_search（里面的调用另外再判）各档都放行
  * - full：全部放行
  * - 第三方工具（用户的 MCP 服务、扩展的工具）：只读档每次交人批（ask），工作区档和 bash 一样放行
+ * - 不认识的 pi 内置工具（unknown）：只读档、工作区档都交人批
  * - pi 内置工具：read、grep、find、ls 各档放行；只读档其它都拒绝；工作区档 bash 放行，
  *   edit / write 先按 pi 自己的规则算出实际要写的文件（piToolTargetPath），再按真实路径（解开软链）
  *   落在工作目录里才放行，落在外面或算不出来交给人批（ask）。bash 和其它运行时一样没有操作系统级的目录隔离
@@ -299,6 +322,7 @@ export function decidePiToolCall(
 ): PiToolDecision {
   const kind = context.kind ?? piToolKind({ name: toolName });
   if (kind === "hive" || kind === "dispatcher" || access === "full") return "allow";
+  if (kind === "unknown") return "ask";
   if (kind === "third-party") return access === "read-only" ? "ask" : "allow";
   if ((PI_READ_TOOLS as readonly string[]).includes(toolName)) return "allow";
   if (access === "read-only") return "deny";
@@ -313,16 +337,20 @@ export function decidePiToolCall(
   return "allow";
 }
 
-function denyReason(
+export function piDenyReason(
   access: AgentAccessMode,
   cwd: string,
   asked: boolean,
-  thirdParty?: string,
+  other?: PiOtherTool,
 ): string {
-  if (thirdParty)
+  if (other?.unknown)
     return asked
-      ? `SuperHive 只读权限：调用第三方工具（${thirdParty}）要人批准，人没有批准这次调用`
-      : `SuperHive 只读权限：调用第三方工具（${thirdParty}）要人批准，现在没法问人`;
+      ? `SuperHive 不认识这个工具（${other.origin}），要人批准才能用，人没有批准这次调用`
+      : `SuperHive 不认识这个工具（${other.origin}），要人批准才能用，现在没法问人`;
+  if (other)
+    return asked
+      ? `SuperHive 只读权限：调用第三方工具（${other.origin}）要人批准，人没有批准这次调用`
+      : `SuperHive 只读权限：调用第三方工具（${other.origin}）要人批准，现在没法问人`;
   if (access === "read-only")
     return "SuperHive 只读权限：只能读文件和搜索，不能改文件、跑命令。需要的话在回复里说明，请人调高这个 Agent 的权限";
   return asked
@@ -769,7 +797,7 @@ export class PiResponder implements AgentResponder {
     const kind = piToolKind(tool);
     const decision = decidePiToolCall(access, cwd, event.toolName, event.input, { kind });
     if (decision === "allow") return undefined;
-    const thirdParty = kind === "third-party" ? toolOrigin(tool) : undefined;
+    const other = piOtherTool(tool, kind);
     const turn = this.turn;
     const input = (event.input ?? {}) as Record<string, unknown>;
     const summary = truncate(claudeToolSummary(event.toolName, input), 300);
@@ -779,12 +807,11 @@ export class PiResponder implements AgentResponder {
       this.log(
         `[hive] Bee 请求的操作超出 --access ${access}，已拒绝：${truncate(summary || event.toolName, 120)}`,
       );
-      return { block: true, reason: denyReason(access, cwd, false, thirdParty) };
+      return { block: true, reason: piDenyReason(access, cwd, false, other) };
     }
     let detail: string | undefined;
-    if (thirdParty) {
-      const args = truncate(snapshot(event.input), 600);
-      detail = `第三方工具，来自${thirdParty}。只读档调用第三方工具每次都要人批准。参数：${args}`;
+    if (other) {
+      detail = piOtherToolDetail(other, truncate(snapshot(event.input), 600));
     } else {
       // 批准单上写 pi 实际要写的位置（"~/.zshrc" 写成主目录下的完整路径），算不出来的照原样
       const paths = toolPaths(event.input).map((target) => piToolTargetPath(target, cwd) ?? target);
@@ -801,7 +828,7 @@ export class PiResponder implements AgentResponder {
       allowed = false;
     }
     if (allowed && !turn?.cancelled) return undefined;
-    return { block: true, reason: denyReason(access, cwd, true, thirdParty) };
+    return { block: true, reason: piDenyReason(access, cwd, true, other) };
   }
 
   /**

@@ -128,6 +128,13 @@ export function AgentAccessSettings({
           )}
         </p>
       )}
+      {agent.provider === "picli" && access === "workspace" && (
+        <p className="openclaw-access-note">
+          {t(
+            "你自己装的 pi 在工作区档只让 edit/write 改工作目录里的文件（越界的先问你），bash 命令不受目录限制；你装的扩展和 MCP 工具照常能用。需要命令也隔离时请选择 Codex 或 Claude Code。",
+          )}
+        </p>
+      )}
       {agent.provider === "omp" && access === "workspace" && (
         <p className="openclaw-access-note">
           {t(

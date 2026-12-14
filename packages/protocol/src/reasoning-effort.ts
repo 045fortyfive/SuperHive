@@ -13,6 +13,7 @@ import { z } from "zod";
  * - kimi：同 omp，ACP 会话 configOptions 里的 thinking（Kimi Code 2.9.0 实测：off 加上模型声明的档位）
  * - dsh：同 omp，ACP 会话 configOptions 里的 reasoning_effort（dsh 0.2.2-rc.5 实测 off / low / high / max）
  * - bee（内置）：pi SDK 的 session.setThinkingLevel，按模型能选的档位（不推理的模型只有 off）
+ * - picli（用户自己装的 pi）：RPC 的 set_thinking_level，档位和 bee 一样按模型来
  * opencode、Gemini CLI 的 ACP 会话没有这个选项，OpenClaw、Qoder 未验证，都不支持。
  */
 export const reasoningEffortSchema = z
@@ -31,6 +32,7 @@ export const RUNTIME_REASONING_EFFORTS = {
   grok: ["low", "medium", "high", "xhigh"],
   kimi: ["off", "low", "medium", "high", "max"],
   dsh: ["off", "low", "high", "max"],
+  picli: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
   bee: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
 } as const satisfies Record<string, readonly string[]>;
 

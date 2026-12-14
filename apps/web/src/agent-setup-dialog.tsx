@@ -63,6 +63,10 @@ function cliLoginNote(provider: SelectableAgentProvider): string | undefined {
       return t(
         "Kiro CLI 要先登录：在这台电脑的终端运行一次 kiro-cli login（Builder ID、Google 或 GitHub 都行）；也可以在启动 Hive 的环境里设 KIRO_API_KEY。没登录时它会在房间里说明原因，不会卡住。",
       );
+    case "picli":
+      return t(
+        "这里跑的是你自己装的 pi（终端里的 pi 命令），不是内置的 Bee：模型、key、设置、扩展、skills、AGENTS.md 都用你 ~/.pi 里的，Hive 不改。先在终端运行一次 pi，用 /login 登录或配好 API key、选好模型。Hive 每次启动它时临时挂上房间的工具，不往 ~/.pi 里写东西。",
+      );
     case "gemini":
       return t(
         "Gemini CLI 用 ~/.gemini/.env 里的 GEMINI_API_KEY（自建接口再加 GOOGLE_GEMINI_BASE_URL），Hive 启动它时会自动带上；也可以先在终端运行一次 gemini 完成登录。",
@@ -330,6 +334,13 @@ export function AgentSetupDialog({
                 <p className="openclaw-access-note">
                   {t(
                     "内置的 Bee 在工作区档只让 edit/write 改工作目录里的文件（越界的先问你），bash 命令不受目录限制；需要命令也隔离时请选择 Codex 或 Claude Code。",
+                  )}
+                </p>
+              )}
+              {agentProvider === "picli" && agentAccess === "workspace" && (
+                <p className="openclaw-access-note">
+                  {t(
+                    "你自己装的 pi 在工作区档只让 edit/write 改工作目录里的文件（越界的先问你），bash 命令不受目录限制；你装的扩展和 MCP 工具照常能用。需要命令也隔离时请选择 Codex 或 Claude Code。",
                   )}
                 </p>
               )}

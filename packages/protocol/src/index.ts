@@ -2330,7 +2330,10 @@ export const accessResponseSchema = z.discriminatedUnion("role", [
 
 /* ---------- 本机 Agent（Hive Server 所在电脑上的房主，或房主登录的其他设备） ---------- */
 
-/** 可以由本机一键启动的 Provider；bee 是内置的（随 Hive 带上，不用另装 CLI） */
+/**
+ * 可以由本机一键启动的 Provider；bee 是内置的（随 Hive 带上，不用另装 CLI），picli 是用户自己装的 pi
+ * （npm 包 @earendil-works/pi-coding-agent，命令 pi）。provider 名 "pi" 是 Bee 改名前的旧名，各处都认成 bee，不能给它用
+ */
 export const localAgentProviderSchema = z.enum([
   "codex",
   "claude",
@@ -2348,6 +2351,7 @@ export const localAgentProviderSchema = z.enum([
   "qwen",
   "codebuddy",
   "kiro",
+  "picli",
   "bee",
 ]);
 export const localAgentAccessSchema = z.enum(["read-only", "workspace", "full"]);
