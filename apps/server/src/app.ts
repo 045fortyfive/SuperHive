@@ -24,6 +24,8 @@ import {
   type AgentAvatar,
   modelVendor,
   resolveAgentAvatar,
+  FEDERATION_FEATURES,
+  FEDERATION_V,
 } from "@superhive/protocol";
 import { errorText, hiveErrorBody, wsText } from "./texts.js";
 import { safeLogDetail, withSafeErrorLogging } from "./log-safety.js";
@@ -309,6 +311,11 @@ type Connection = {
   queued?: number;
   /** 经「接入远端 Agent」的长连接进来的：只能用 Hive 交给这个远端的那份凭证加入（tunnelSession 是它的会话） */
   tunnel?: { sessionId: string | undefined };
+  /**
+   * 别的 Hive 替这个人连着的后台连接（participant.join 带 background，只认人）：只收未读、@、房间变化。
+   * 不进 onlineByName、不改在线状态、不当成正在看这个房间，也不给它新建成员记录；只能发心跳和 message.ack
+   */
+  background?: boolean;
 };
 
 export type ConfiguredUrl = string | (() => string);
@@ -1312,8 +1319,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
 
   /**
    * 别的房间里 @ 了你：给被 @ 的人「能进这个房间、但这条连接开着的不是这个房间」的网页推一条 mention，
-   * 好让它弹通知（这个房间里的连接照常收 message.created，不重复推）。只给人；访客只推他能进的房间；
-   * 自己 @ 自己、系统提示、飞书群闲聊（不算新消息的）不推
+   * 好让它弹通知（这个房间里的连接照常收 message.created，不重复推）。后台连接不算开着它加入的房间，那里的也推。
+   * 只给人；访客只推他能进的房间；自己 @ 自己、系统提示、飞书群闲聊（不算新消息的）不推
    */
   function pushMentions(message: ChatMessage): void {
     if (message.mentions.length === 0 || message.deletedAt || !countsAsUnread(message)) return;
@@ -1326,7 +1333,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     for (const connection of connections) {
       const participant = connection.participant;
       if (!participant || participant.type !== "human" || !connection.principal) continue;
-      if (participant.roomId === message.roomId) continue;
+      // 后台连接不算正在看它加入的房间：那个房间里 @ 它的也推
+      if (participant.roomId === message.roomId && !connection.background) continue;
       if (!mentioned.has(participant.username.toLocaleLowerCase())) continue;
       if (!canAccessRoom(connection.principal, message.roomId)) continue;
       deliver ??= sender({
@@ -1358,7 +1366,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
 
   function setStatus(connection: Connection, status: "online" | "offline" | "busy"): void {
     const current = connection.participant;
-    if (!current || current.status === status) return;
+    // 后台连接不算在线，也不让人下线（同一个人开着的网页照常算）
+    if (!current || current.status === status || connection.background) return;
     const participant = database.setParticipantStatus(current.id, status);
     connection.participant = participant;
     broadcast(participant.roomId, {
@@ -1375,7 +1384,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     remoteModels.dropFor(connection);
     newSessionRequests.dropFor(connection);
     const participant = connection.participant;
-    if (!participant) return;
+    // 后台连接没进 onlineByName、没改过在线状态：断开时也不碰
+    if (!participant || connection.background) return;
     // 说好做完手上的任务再换新会话，它却先断线了：成员里不再标「已安排」（Bridge 那边记着，照样会换）
     if (pendingNewSessions.get(participant.id) === connection) {
       pendingNewSessions.delete(participant.id);
@@ -8540,6 +8550,14 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       httpUrl,
       wsUrl,
       mcpUrl: `${httpUrl}/mcp`,
+      // 两台 Hive 之间：版本号（feedback.version 本来就给）和能力清单谁来问都给
+      ...(feedback ? { version: feedback.version } : {}),
+      // Hive ID 和附近的 SuperHive 广播的是同一个。附近的 SuperHive 认「同名同 ID」才不提示「可能不是同一台」，
+      // 它只在局域网、开着「让附近的人看到我」时才说出去，所以这里只给带着有效凭证（房主、访客）来问的
+      ...(nearby && (isOwnerRequest(request) || requestPrincipal(request))
+        ? { hiveId: nearby.id }
+        : {}),
+      federation: { v: FEDERATION_V, features: [...FEDERATION_FEATURES] },
       ...(feedback ? { feedback } : {}),
       ...(sandbox ? { sandbox: true } : {}),
       ...(telemetry?.active() ? { telemetry: true } : {}),
@@ -11187,6 +11205,47 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       }
     };
 
+    /**
+     * 后台连接加入（participant.join 带 background）：照常回 room.snapshot，当作加入成功。
+     * 不算在线：不进 onlineByName、不改在线状态、不发 presence.changed 和 room.activity；
+     * 这个房间里还没有这个人时也不建成员记录（成员列表里不多出一个从没来过的人），用一份不落库的代替
+     */
+    const joinInBackground = (roomId: string, username: string) => {
+      // 不像普通加入那样顺手建房间：房间不在就是不在
+      const room = database.getRoom(roomId);
+      if (!room || room.archivedAt) {
+        send(socket, {
+          type: "error",
+          code: room ? "ROOM_ARCHIVED" : "ROOM_NOT_FOUND",
+          ...wsText(serverText(room ? "error.room.archivedJoin" : "error.room.notFound")),
+        });
+        socket.close(1008, room ? "Room archived" : "Room not found");
+        return;
+      }
+      const existing = database.findParticipant(roomId, username);
+      if (existing && existing.type !== "human") {
+        send(socket, {
+          type: "error",
+          code: "USERNAME_TAKEN",
+          ...wsText(serverText("error.name.otherType")),
+        });
+        return;
+      }
+      const now = new Date(clock()).toISOString();
+      connection.background = true;
+      connection.participant = existing ?? {
+        id: randomUUID(),
+        roomId,
+        username,
+        type: "human",
+        status: "offline",
+        joinedAt: now,
+        lastSeenAt: now,
+      };
+      connection.lastHeartbeat = Date.now();
+      sendRoomSnapshot();
+    };
+
     // 还没加入房间的连接（加入请求、以及加入完成前跟着来的消息）进加入队列分片处理，顺序不变；
     // 已经加入的连接照常立即处理
     socket.on("message", (raw) => {
@@ -11373,6 +11432,11 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           socket.close(1008, "Room deleted");
           return;
         }
+        // 别的 Hive 替这个人连着的后台连接：只认人，Agent 带了照旧当普通连接
+        if (event.background && event.participantType === "human") {
+          joinInBackground(event.roomId, event.username);
+          return;
+        }
         const { room, created: roomCreated } = database.ensureRoom(event.roomId, event.username);
         if (room.archivedAt) {
           send(socket, {
@@ -11466,6 +11530,20 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       }
       // 访客每次操作前都复核期限：到期或被移除后，已建立的连接也不能再收发
       if (!ensureActive(connection)) return;
+      // 后台连接只收不发：换房间（要换就重新连）、发消息这些都回错，只放行心跳和 message.ack
+      if (
+        connection.background &&
+        event.type !== "presence.heartbeat" &&
+        event.type !== "message.ack"
+      ) {
+        send(socket, {
+          type: "error",
+          code: "BACKGROUND_READ_ONLY",
+          ...wsText(serverText("error.ws.invalidEvent")),
+          ...(event.type === "message.send" ? { clientMessageId: event.clientMessageId } : {}),
+        });
+        return;
+      }
       const guest = connection.principal?.kind === "guest";
       if (event.type === "room.switch") {
         // 访客能换到他能进的别的房间（同一份身份、同一个名字）
@@ -12048,7 +12126,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     for (const timer of leadTimers.values()) clearTimeout(timer);
     leadTimers.clear();
     for (const connection of connections) {
-      if (connection.participant)
+      // 后台连接没改过在线状态，它的成员可能根本没有记录
+      if (connection.participant && !connection.background)
         database.setParticipantStatus(connection.participant.id, "offline");
       connection.socket.close(1001, "Server shutting down");
     }

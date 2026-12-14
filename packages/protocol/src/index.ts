@@ -1982,8 +1982,8 @@ export const metaResponseSchema = z.object({
    */
   onboarding: onboardingStateSchema.optional(),
   /**
-   * 两台 Hive 之间用的（见 remote-rooms.ts），谁来问都给：Hive 的版本号（和 /health 的一样）、
-   * Hive ID（和附近的 SuperHive 在 mDNS 里报的同一个）、能力清单。老 Server 都没有；
+   * 两台 Hive 之间用的（见 remote-rooms.ts）：Hive 的版本号（和 /health 的一样）、能力清单谁来问都给；
+   * Hive ID（和附近的 SuperHive 在 mDNS 里报的同一个）只给带着有效凭证（房主、访客）来问的。老 Server 都没有；
    * 格式不对时当作没报，不让整份 meta 校验失败
    */
   version: z.string().min(1).max(64).optional().catch(undefined),
