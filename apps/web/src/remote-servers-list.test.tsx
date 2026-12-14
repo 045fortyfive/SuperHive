@@ -2,10 +2,11 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { GuestServer, RemoteJoin } from "@superhive/protocol";
+import type { GuestServer, RemoteJoin, RemoteMention } from "@superhive/protocol";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import {
+  GUEST_ROOMS_LIVE_POLL_MS,
   RemoteRoomRow,
   RemoteServerList,
   useRemoteServers,
@@ -18,6 +19,7 @@ import { storedRemoteGroupsCollapsedKey } from "./app-storage";
 import type { LocalAgentsState } from "./local-agents";
 import { hoverTooltip } from "./test-hover";
 import { notifyGuestRoomsChanged, type GuestRoomsApi } from "./guest-rooms-api";
+import { emitRemoteRoomsEvent } from "./remote-rooms-events";
 
 const terminal = {
   create: async () => ({ id: "t", shell: "zsh", cwd: "/" }),
@@ -555,7 +557,11 @@ describe("浏览器里（网页版）：本机 Hive 记着的你以访客身份�
       pushMentions: true,
     },
   ];
-  function installHive(list: GuestServer[] | Error = hiveServers, ownerAccess = true) {
+  function installHive(
+    list: GuestServer[] | Error = hiveServers,
+    ownerAccess = true,
+    mentions: RemoteMention[] = [],
+  ) {
     const guestRooms = {
       list: vi.fn(async () => {
         if (list instanceof Error) throw list;
@@ -569,6 +575,11 @@ describe("浏览器里（网页版）：本机 Hive 记着的你以访客身份�
         handoff: true,
       })),
       forget: vi.fn(async () => undefined),
+      mentions: vi.fn(async (): Promise<RemoteMention[]> => mentions),
+      setPushMentions: vi.fn(async (key: string, enabled: boolean) => {
+        const server = (list instanceof Error ? [] : list).find((item) => item.key === key);
+        return server ? { ...server, pushMentions: enabled } : undefined;
+      }),
     } satisfies Record<keyof GuestRoomsApi, unknown>;
     const local = {
       enabled: true,
@@ -651,6 +662,107 @@ describe("浏览器里（网页版）：本机 Hive 记着的你以访客身份�
     await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
     expect(guest.guestRooms.list).not.toHaveBeenCalled();
     expect(document.querySelector(".remote-room")).toBeNull();
+  });
+
+  /** 别人房间里 @ 你的一条摘要（本机 Hive 的后台连接记的） */
+  const mentionOf = (roomId: string, minute: number): RemoteMention => ({
+    key: "6c67d0d5187e",
+    roomId,
+    messageId: `00000000-0000-4000-8000-0000000000${String(minute).padStart(2, "0")}`,
+    seq: minute,
+    senderName: "小明",
+    preview: "@alice 看一下",
+    createdAt: new Date(Date.UTC(2026, 11, 15, 8, minute)).toISOString(),
+  });
+  const rowOf = (name: string) =>
+    screen.getByRole("button", { name: new RegExp(`^# ${name}`) }).closest(".room-item")!;
+
+  it("@ 角标：本机 Hive 报了还没看的 @、摘要里有那个房间、房间还有未读的，标 @；悬停说明跟着写", async () => {
+    const { local } = installHive([{ ...hiveServers[0]!, mentions: 1 }, hiveServers[1]!], true, [
+      mentionOf("kx001", 5),
+      mentionOf("kx002", 3),
+    ]);
+    render(<Harness local={local} />);
+    await vi.waitFor(() =>
+      expect(rowOf("设计评审").querySelector(".room-task.mention")).not.toBeNull(),
+    );
+    expect(
+      screen.getByRole("button", { name: /^# 设计评审/ }).getAttribute("aria-label"),
+    ).toContain("有人 @ 你");
+    // 周会已经看完了（没有未读）：那里的旧 @ 不标
+    expect(rowOf("周会").querySelector(".room-task.mention")).toBeNull();
+  });
+
+  it("本机 Hive 推 guest-rooms.changed：那一台直接换上，未读点、@ 角标跟着变，不用等轮询", async () => {
+    const { local, guestRooms } = installHive();
+    render(<Harness local={local} />);
+    await screen.findByRole("button", { name: /^# 周会/ });
+    expect(rowOf("周会").querySelector(".room-unread")).toBeNull();
+    const calls = guestRooms.list.mock.calls.length;
+    await act(async () => {
+      emitRemoteRoomsEvent({
+        type: "remote.mention",
+        mention: mentionOf("kx002", 7),
+        hiveName: "小明的 Hive",
+        roomName: "周会",
+      });
+      emitRemoteRoomsEvent({
+        type: "guest-rooms.changed",
+        server: {
+          ...hiveServers[0]!,
+          rooms: [
+            { id: "kx001", name: "设计评审", unread: false },
+            { id: "kx002", name: "周会", unread: true },
+          ],
+          mentions: 1,
+        },
+      });
+    });
+    expect(rowOf("周会").querySelector(".room-unread")).not.toBeNull();
+    expect(rowOf("周会").querySelector(".room-task.mention")).not.toBeNull();
+    expect(rowOf("设计评审").querySelector(".room-unread")).toBeNull();
+    // 另一台不动，也没有为此再拉一次列表
+    expect(screen.getByRole("button", { name: /^# 运维/ })).toBeTruthy();
+    expect(guestRooms.list).toHaveBeenCalledTimes(calls);
+  });
+
+  it("轮询：本机 Hive 太旧（没有 @ 摘要）时 30 秒一次；会推事件的放宽到 2 分钟", async () => {
+    vi.useFakeTimers();
+    try {
+      const old = installHive();
+      old.guestRooms.mentions.mockRejectedValue(Object.assign(new Error("404"), { status: 404 }));
+      render(<Harness local={old.local} />);
+      await act(async () => undefined);
+      expect(old.guestRooms.list).toHaveBeenCalledTimes(1);
+      await act(async () => vi.advanceTimersByTime(30_000));
+      expect(old.guestRooms.list).toHaveBeenCalledTimes(2);
+      // 404 以后不再问 @ 摘要
+      expect(old.guestRooms.mentions).toHaveBeenCalledTimes(1);
+      cleanup();
+
+      const live = installHive();
+      render(<Harness local={live.local} />);
+      await act(async () => undefined);
+      expect(live.guestRooms.list).toHaveBeenCalledTimes(1);
+      await act(async () => vi.advanceTimersByTime(30_000));
+      expect(live.guestRooms.list).toHaveBeenCalledTimes(1);
+      await act(async () => vi.advanceTimersByTime(GUEST_ROOMS_LIVE_POLL_MS - 30_000));
+      expect(live.guestRooms.list).toHaveBeenCalledTimes(2);
+      expect(live.guestRooms.mentions).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("「@ 我时推到飞书私聊」：改了以后用本机 Hive 回的那一台换上", async () => {
+    let state: RemoteServersState | undefined;
+    const { local, guestRooms } = installHive();
+    render(<Harness local={local} onState={(next) => (state = next)} />);
+    await screen.findByRole("button", { name: /^# 周会/ });
+    expect(state!.hive?.[0]?.pushMentions).toBe(true);
+    await act(async () => state!.setPushMentions!("6c67d0d5187e", false));
+    expect(guestRooms.setPushMentions).toHaveBeenCalledWith("6c67d0d5187e", false);
+    expect(state!.hive?.[0]?.pushMentions).toBe(false);
   });
 
   it("刚问过、好好的不挂小时钟；身份到期的那行变淡，点了弹菜单（重新加入、忘掉），不打开对方的「需要邀请」页", async () => {

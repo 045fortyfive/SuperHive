@@ -17,7 +17,7 @@ import {
   useState,
   type MouseEvent as ReactMouseEvent,
 } from "react";
-import type { GuestServer, RemoteJoin } from "@superhive/protocol";
+import type { GuestServer, RemoteJoin, RemoteMention } from "@superhive/protocol";
 import { t } from "./i18n";
 import { Icon } from "./app-icons";
 import { Button, IconButton } from "./button";
@@ -45,12 +45,20 @@ import { storedRemoteGroupsCollapsedKey } from "./app-storage";
 import { Pressable } from "./pressable";
 import { useLongPress } from "./long-press";
 import { onGuestRoomsChanged, sanitizeGuestServers } from "./guest-rooms-api";
+import { onRemoteRoomsEvent } from "./remote-rooms-events";
+import {
+  mergeRemoteMentions,
+  replaceGuestServer,
+  withRemoteMentions,
+} from "./remote-mentions-model";
 import { openPendingTab } from "./pending-tab";
 
 /** 「带到别处的 Agent」清单多久拉一次（和设置里那一块一样） */
 const JOINS_POLL_MS = 5_000;
 /** 本机 Hive 记着的别人的房间多久拉一次（本机 Hive 每台对方服务器最多 1 分钟问一次） */
 const GUEST_ROOMS_POLL_MS = 30_000;
+/** 本机 Hive 会推 guest-rooms.changed（有后台连接）时：变了它会推，轮询只是兜底 */
+export const GUEST_ROOMS_LIVE_POLL_MS = 2 * 60_000;
 /** 旧数据的时间说明每分钟换一次 */
 const CLOCK_TICK_MS = 60_000;
 
@@ -185,6 +193,12 @@ export type RemoteServersState = {
   forget: (origin: string) => Promise<void>;
   /** 有能忘掉的东西：桌面端或本机 Hive 记着别人的服务器 */
   canForget: boolean;
+  /** 本机 Hive 记着的别人的服务器（undefined：还没拉到、不是房主、旧版 Server） */
+  hive: GuestServer[] | undefined;
+  /** 本机 Hive 的后台连接记的最近 @ 你的（含看过的，新的在前）：侧栏的 @ 角标按它和每台的条数认 */
+  mentions: RemoteMention[];
+  /** 这台的人 @ 你时推不推到飞书私聊（只有本机 Hive 能用时有）；做不成时抛错 */
+  setPushMentions: ((key: string, enabled: boolean) => Promise<void>) | undefined;
 };
 
 type LocalAgentsStateLite = Pick<LocalAgentsState, "enabled" | "remoteJoins"> &
@@ -248,40 +262,96 @@ export function useRemoteServers(local: LocalAgentsStateLite | undefined): Remot
   const guestApi = local?.ownerAccess ? local.guestRooms : undefined;
   /** undefined：还没拉到（或旧版 Server 没有这一块） */
   const [hive, setHive] = useState<GuestServer[]>();
+  const [mentions, setMentions] = useState<RemoteMention[]>([]);
+  /** 本机 Hive 有后台连接、会推 guest-rooms.changed：轮询放宽到 2 分钟 */
+  const [live, setLive] = useState(false);
   const hiveRefresh = useRef<() => void>(() => undefined);
   useEffect(() => {
     if (!guestApi) {
       setHive(undefined);
+      setMentions([]);
+      setLive(false);
       return;
     }
     let alive = true;
+    /** 旧版 Server 没有 @ 你的摘要（404）：以后不再问 */
+    let mentionsMissing = false;
     const refresh = () =>
-      guestApi.list().then(
-        (list) => alive && setHive(sanitizeGuestServers(list)),
-        // 拉不到（旧版 Server、一时连不上）：有上次的就留着，没有就当空的，房间列表照常
-        () => alive && setHive((current) => current ?? []),
-      );
+      Promise.all([
+        guestApi.list().then(
+          (list) => alive && setHive(sanitizeGuestServers(list)),
+          // 拉不到（旧版 Server、一时连不上）：有上次的就留着，没有就当空的，房间列表照常
+          () => alive && setHive((current) => current ?? []),
+        ),
+        // 后台连接记的最近 @ 你的：断线期间漏掉的 remote.mention 也补回来
+        mentionsMissing
+          ? undefined
+          : guestApi.mentions().then(
+              (list) => {
+                if (!alive) return;
+                setMentions((current) => mergeRemoteMentions(current, list));
+                setLive(true);
+              },
+              (reason: unknown) => {
+                if ((reason as { status?: number }).status === 404) mentionsMissing = true;
+              },
+            ),
+      ]);
     hiveRefresh.current = () => void refresh();
     void refresh();
-    const timer = window.setInterval(() => void refresh(), GUEST_ROOMS_POLL_MS);
     // 回到这一页时马上拉一次：刚在别的标签页里看过对方的房间，未读变了
     const onVisible = () => {
       if (document.visibilityState === "visible") void refresh();
     };
     document.addEventListener("visibilitychange", onVisible);
     const offChanged = onGuestRoomsChanged(() => void refresh());
+    // 本机 Hive 推来的：一台的全量直接换上，@ 你的记下（右下角提示在 remote-mentions.tsx）
+    const offEvents = onRemoteRoomsEvent((event) => {
+      if (!alive) return;
+      setLive(true);
+      if (event.type === "remote.mention") {
+        setMentions((current) => mergeRemoteMentions(current, [event.mention]));
+        return;
+      }
+      const [server] = sanitizeGuestServers([event.server]);
+      // 列表还没到时不先放一台进去：免得列表到齐前就当到齐了
+      if (server) setHive((current) => current && replaceGuestServer(current, server));
+    });
     return () => {
       alive = false;
       hiveRefresh.current = () => undefined;
-      window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
       offChanged();
+      offEvents();
     };
   }, [guestApi]);
+  useEffect(() => {
+    if (!guestApi) return;
+    const timer = window.setInterval(
+      () => hiveRefresh.current(),
+      live ? GUEST_ROOMS_LIVE_POLL_MS : GUEST_ROOMS_POLL_MS,
+    );
+    return () => window.clearInterval(timer);
+  }, [guestApi, live]);
+  const setPushMentions = useMemo(
+    () =>
+      guestApi
+        ? async (key: string, enabled: boolean) => {
+            const server = await guestApi.setPushMentions(key, enabled);
+            if (server) setHive((current) => replaceGuestServer(current, server));
+          }
+        : undefined,
+    [guestApi],
+  );
 
   const groups = useMemo(
-    () => buildRemoteGroups(servers, joins, hive ?? [], Date.now()),
-    [servers, joins, hive],
+    () =>
+      withRemoteMentions(
+        buildRemoteGroups(servers, joins, hive ?? [], Date.now()),
+        hive ?? [],
+        mentions,
+      ),
+    [servers, joins, hive, mentions],
   );
   const guest = useMemo(() => remoteGuestRooms(groups), [groups]);
 
@@ -407,6 +477,9 @@ export function useRemoteServers(local: LocalAgentsStateLite | undefined): Remot
     openWindow,
     openEntryWindow,
     refreshJoins,
+    hive,
+    mentions,
+    setPushMentions,
   };
 }
 

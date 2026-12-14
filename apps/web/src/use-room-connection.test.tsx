@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage, MetaResponse, Participant, RoomSummary } from "@superhive/protocol";
 import { useRoomConnection } from "./use-room-connection";
 import { onMailFlagsChanged } from "./mail-api";
+import { onRemoteRoomsEvent } from "./remote-rooms-events";
 import { useRoomData } from "./use-room-data";
 import { RoomCache } from "./room-cache";
 import { RoomTimelineLoading } from "./room-timeline-loading";
@@ -357,6 +358,46 @@ describe("single connection room navigation", () => {
       act(() => result.current.switchRoom("second"));
       act(() => socket.receive({ type: "mail.flags.changed", mailbox: "rd@gmail.com" }));
       expect(changed).toEqual(["rd@qq.com", "rd@gmail.com"]);
+    } finally {
+      stop();
+    }
+  });
+
+  it("别人的房间：本机 Hive 推的 guest-rooms.changed、remote.mention 转给侧栏和右下角提示，切房间中途也转", () => {
+    const got: string[] = [];
+    const stop = onRemoteRoomsEvent((event) => got.push(event.type));
+    try {
+      const { result, socket } = start();
+      const server = {
+        origin: "http://10.0.0.2:8787",
+        key: "6c67d0d5187e",
+        host: "10.0.0.2:8787",
+        rooms: [{ id: "design", name: "设计评审", unread: true }],
+        status: "ok",
+        addedAt: "2026-12-01T00:00:00Z",
+        mentions: 1,
+        pushMentions: true,
+      };
+      act(() => socket.receive({ type: "guest-rooms.changed", server }));
+      act(() => result.current.switchRoom("second"));
+      act(() =>
+        socket.receive({
+          type: "remote.mention",
+          mention: {
+            key: "6c67d0d5187e",
+            roomId: "design",
+            messageId: "00000000-0000-4000-8000-000000000001",
+            seq: 3,
+            senderName: "小明",
+            preview: "@Alice 看一下",
+            createdAt: "2026-12-15T08:00:00.000Z",
+          },
+          roomName: "设计评审",
+        }),
+      );
+      expect(got).toEqual(["guest-rooms.changed", "remote.mention"]);
+      // 本机房间的提示音、系统通知不因为它们响
+      expect(notify.show).not.toHaveBeenCalled();
     } finally {
       stop();
     }

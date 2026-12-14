@@ -19,6 +19,7 @@ import type {
 } from "@superhive/protocol";
 import { localizeServerPayload } from "./server-text";
 import { emitNearbyEvent, isNearbyEvent } from "./nearby-api";
+import { emitRemoteRoomsEvent, isRemoteRoomsEvent } from "./remote-rooms-events";
 import { emitMailFlagsChanged } from "./mail-api";
 import { upsertInvocation } from "./invocations";
 import { upsertWhiteboardEntry } from "./whiteboard";
@@ -538,6 +539,9 @@ export function useRoomConnection({
         } else if (isNearbyEvent(event)) {
           // 附近的 SuperHive：名单、收到的邀请、设置变了（只推给房主），交给邀请面板、设置页和卡片
           emitNearbyEvent(event);
+        } else if (isRemoteRoomsEvent(event)) {
+          // 别人的房间（本机 Hive 的后台连接，只推给房主页面）：侧栏、右下角提示各自订阅（remote-rooms-events.ts）
+          emitRemoteRoomsEvent(event);
         } else if (event.type === "worktree.cleanup") {
           worktreeNoticeVersion.current++;
           setWorktreeNotices((current) => {
@@ -871,7 +875,7 @@ export function useRoomConnection({
 
 /**
  * 只管当前房间的连接（scope "room"）不处理的事件：本机的房间列表、提及、未读、定时、故障、慢操作、
- * 附近的 SuperHive、任务目录清理、邮箱、房间列表和活跃度。plugins.changed 不在里面：它只让调用方
+ * 附近的 SuperHive、别人的房间（guest-rooms.changed、remote.mention）、任务目录清理、邮箱、房间列表和活跃度。plugins.changed 不在里面：它只让调用方
  * 重新取当前房间的插件（onPluginsChanged），对方装卸了插件，别人的房间也要跟着变
  */
 function isGlobalOnlyEvent(event: ServerEvent): boolean {
@@ -880,6 +884,7 @@ function isGlobalOnlyEvent(event: ServerEvent): boolean {
     event.type === "slow-op.recorded" ||
     event.type === "incidents.changed" ||
     isNearbyEvent(event) ||
+    isRemoteRoomsEvent(event) ||
     event.type === "worktree.cleanup" ||
     event.type === "schedule.updated" ||
     event.type === "rooms.changed" ||

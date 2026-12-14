@@ -1152,6 +1152,8 @@ describe("浏览器里（网页版）：由本机 Hive 代查、代加入，点�
         handoff: true,
       })),
       forget: vi.fn(async () => undefined),
+      mentions: vi.fn(async () => []),
+      setPushMentions: vi.fn(async () => undefined),
       ...overrides,
     };
   }

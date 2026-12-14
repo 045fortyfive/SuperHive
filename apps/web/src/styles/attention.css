@@ -187,6 +187,16 @@
   color: var(--success);
 }
 
+/* 别人房间里 @ 你的（remote-mentions.tsx）：和侧栏的 @ 角标同一个颜色 */
+.attention-toast.mention {
+  border-left-color: var(--accent);
+}
+
+.attention-toast.mention .attention-toast-icon {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
 .attention-toast-icon {
   display: grid;
   flex: 0 0 auto;

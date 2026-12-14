@@ -44,6 +44,7 @@ import { LocalAgentAdvancedSettings, LocalAgentUpdatesGroup } from "./local-agen
 import { NetworkProxySettingsGroup } from "./network-proxy-settings";
 import { MailImagesSetting } from "./mail-reader";
 import { RemoteJoinsGroup } from "./remote-joins-settings";
+import { RemoteMentionsSettingsGroup } from "./remote-mentions";
 import { AgentTunnelsGroup } from "./agent-tunnels-settings";
 import { PluginsSettingsPanel } from "./plugins";
 import { AgentRuntimesPanel } from "./agent-runtimes-panel";
@@ -566,6 +567,7 @@ export function SettingsDialog({
                     onChange={(checked) => void updatePresenceNotifications(checked)}
                   />
                 </div>
+                <RemoteMentionsSettingsGroup local={local} im={nearby} />
                 <p className="settings-local-note">
                   {t("浏览器通知只在页面不处于前台时显示；提示音设置独立生效。")}
                 </p>
