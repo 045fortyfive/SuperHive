@@ -60,6 +60,11 @@ export type DesktopFilesApi = {
   }): Promise<{ canceled: boolean; files: DesktopPickedFile[] }>;
 };
 
+/** 工作区、工作目录的「选择文件夹…」：打开系统选文件夹窗口（访达 / 资源管理器），选中返回绝对路径 */
+export type DesktopFoldersApi = {
+  pick(request: { defaultPath?: string | null }): Promise<{ canceled: boolean; path?: string }>;
+};
+
 /** 桌面端查到的新版（只有展示用的信息，没有链接） */
 export type DesktopUpdateInfo = {
   version: string;
@@ -477,6 +482,8 @@ export type DesktopBridge = {
   ready?: () => void;
   /** 选附件（老版本桌面端没有这一项，照旧用 <input type=file>） */
   files?: DesktopFilesApi;
+  /** 选文件夹（老版本桌面端没有这一项，照旧用页面里的目录浏览） */
+  folders?: DesktopFoldersApi;
   /** 检查新版（老版本桌面端没有这一项，不显示新版提示） */
   updates?: DesktopUpdatesApi;
   /** 加入别人的房间（老版本桌面端没有这一项，只能在浏览器里打开邀请链接） */
@@ -809,6 +816,11 @@ export function desktopBridge(
   if (files !== undefined && (!files || typeof files.pick !== "function")) {
     // 选附件接口形状不对只丢掉这一项，退回网页自己的选文件
     return desktopBridge({ ...value, files: undefined });
+  }
+  const folders = value.folders as Partial<DesktopFoldersApi> | undefined;
+  if (folders !== undefined && (!folders || typeof folders.pick !== "function")) {
+    // 选文件夹接口形状不对只丢掉这一项，退回页面里的目录浏览
+    return desktopBridge({ ...value, folders: undefined });
   }
   const updates = value.updates as Partial<DesktopUpdatesApi> | undefined;
   if (

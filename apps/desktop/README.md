@@ -21,8 +21,9 @@
 对照 [Electron 安全清单](https://www.electronjs.org/docs/latest/tutorial/security)：
 
 - 所有渲染进程开 `sandbox`、`contextIsolation`，关 `nodeIntegration`、`webviewTag`；
-- preload 只经 `contextBridge` 暴露 `window.superhiveDesktop`（终端的创建、读写、调整大小、结束；标题栏外观同步，只收 `#rrggbb` 颜色（含可选的遮罩色）和 28–80 的高度；输入框「添加附件」的系统选文件窗口 `files.pick`），并且只在页面来源是本机 Hive 回环地址、且是顶层框架时才暴露；
+- preload 只经 `contextBridge` 暴露 `window.superhiveDesktop`（终端的创建、读写、调整大小、结束；标题栏外观同步，只收 `#rrggbb` 颜色（含可选的遮罩色）和 28–80 的高度；输入框「添加附件」的系统选文件窗口 `files.pick`；工作区、工作目录「选择文件夹…」的系统选文件夹窗口 `folders.pick`），并且只在页面来源是本机 Hive 回环地址、且是顶层框架时才暴露；
 - **选附件**（`src/file-picker.ts`）：网页只给房间 ID，对话框起始目录由主进程自己向本机 Hive 查（本机凭证 + `GET /api/local/rooms/:roomId/workspace`），必须是存在的目录，否则用用户主目录；起始目录只用来打开对话框，不读、不列。只读回用户在对话框里选中的文件，按上传上限读（单个 20 MB、10 个、合计 50 MB），超限的只回名字和大小；对话框关上时页面已经跳走就什么都不交；同一页面同时只开一个对话框；
+- **选文件夹**（`src/folder-picker.ts`）：房间工作区、Agent 工作目录的「选择文件夹…」弹系统自己的选文件夹窗口（访达 / 资源管理器，能新建文件夹），交回网页的只有人在对话框里选的那个文件夹的绝对路径。网页可以给起始目录（输入框里现在填的路径），只用来决定从哪打开：不是字符串、超过 4096 个字符、带 NUL 的按没传处理；展开 `~`、`~/`、`~\`，不存在就往上找最近一个存在的上级，相对路径、都找不到就用主目录；只查是不是目录，不读、不列内容（本机 Hive 的页面本来就能经 `/api/local/directories` 列目录）。查起始目录最多等 1.5 秒（断开的网络盘会卡很久），等不到就从主目录打开，那次没查完之前不再查。对话框关上时页面已经跳走就什么都不交；同一页面同时只开一个。老版本桌面端没有 `folders`，网页靠 `folders?.pick` 判断，没有就用页面里的目录浏览；
 - 每个 IPC 都在主进程再校验一次 `senderFrame`：必须是我们窗口的顶层框架、来源等于本机 Hive 地址，iframe、别的窗口、跳走后的页面一律拒绝；每个终端只归创建它的页面，别的页面读写不了；
 - 不允许跳到别的站点，外部链接交给系统浏览器；同源新窗口不带 preload；禁止 webview；权限请求只放行剪贴板、通知、全屏，并且只给本机 Hive；
 - Fuses：关 `RunAsNode`、`EnableNodeOptionsEnvironmentVariable`、`EnableNodeCliInspectArguments`，开 asar 完整性校验和 `OnlyLoadAppFromAsar`，开 Cookie 加密；

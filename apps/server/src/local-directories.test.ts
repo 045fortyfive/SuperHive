@@ -3,7 +3,9 @@ import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  commonPlaces,
   expandHome,
+  isWindowsSystemFolder,
   isDesktopInstallDirectory,
   launchDirectory,
   listDirectories,
@@ -44,6 +46,55 @@ describe("local directory browsing", () => {
     expect(listing.parent).toBe(path.dirname(resolvedRoot));
     expect(listing.truncated).toBe(false);
     expect(listing.defaults.launch).toBe(launchDirectory());
+  });
+
+  it("Windows: system folders like $Recycle.Bin are hidden only at a drive root", () => {
+    for (const name of [
+      "$Recycle.Bin",
+      "$WinREAgent",
+      "System Volume Information",
+      "Recovery",
+      "PerfLogs",
+    ])
+      expect(isWindowsSystemFolder(name)).toBe(true);
+    for (const name of ["Projects", "Users", "recovery-tools", "Program Files"])
+      expect(isWindowsSystemFolder(name)).toBe(false);
+    // 不在盘根：项目里叫 recovery、$build 的照常列出
+    root = mkdtempSync(path.join(tmpdir(), "hive-dirs-"));
+    for (const name of ["$build", "Recovery", "Projects"]) mkdirSync(path.join(root, name));
+    expect(listDirectories(root, "win32").entries.map((entry) => entry.name)).toEqual([
+      "$build",
+      "Projects",
+      "Recovery",
+    ]);
+  });
+
+  it("offers Desktop, Documents and Downloads that exist; Windows also looks in OneDrive", () => {
+    root = mkdtempSync(path.join(tmpdir(), "hive-home-"));
+    const home = realpathSync(root);
+    mkdirSync(path.join(home, "Desktop"));
+    mkdirSync(path.join(home, "Downloads"));
+    expect(commonPlaces(home, "darwin")).toEqual({
+      desktop: path.join(home, "Desktop"),
+      downloads: path.join(home, "Downloads"),
+    });
+    mkdirSync(path.join(home, "OneDrive", "Documents"), { recursive: true });
+    expect(commonPlaces(home, "darwin").documents).toBeUndefined();
+    expect(commonPlaces(home, "win32", {}).documents).toBe(
+      path.join(home, "OneDrive", "Documents"),
+    );
+    // 企业版 OneDrive 的文件夹叫「OneDrive - 公司名」：按环境变量找，排在主目录下的 OneDrive 前面
+    mkdirSync(path.join(home, "OneDrive - Acme", "Documents"), { recursive: true });
+    expect(
+      commonPlaces(home, "win32", { OneDriveCommercial: path.join(home, "OneDrive - Acme") })
+        .documents,
+    ).toBe(path.join(home, "OneDrive - Acme", "Documents"));
+    // 主目录下本来就有的优先
+    expect(
+      commonPlaces(home, "win32", { OneDriveCommercial: path.join(home, "OneDrive - Acme") })
+        .desktop,
+    ).toBe(path.join(home, "Desktop"));
+    expect(listDirectories(home).places).toEqual(commonPlaces());
   });
 
   it("defaults to the directory Hive was started in and reports the filesystem root", () => {

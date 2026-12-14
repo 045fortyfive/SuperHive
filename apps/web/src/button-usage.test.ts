@@ -96,7 +96,9 @@ const RAW_BUTTON_CLASSES = new Set([
   "terminal-tab-label",
   "chat-title-branch",
   "keep-awake-badge",
-  "directory-picker-entry",
+  // 页面里选文件夹的一行文件夹、顶上能点的路径：列表行和面包屑，不是按钮外观
+  "folder-browser-entry",
+  "folder-browser-crumb-link",
   "office-pptx-thumb",
   "worktree-switcher-manage",
   "attention-toast-open",

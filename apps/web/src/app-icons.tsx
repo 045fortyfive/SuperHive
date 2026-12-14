@@ -25,6 +25,7 @@ export type IconName =
   | "eye"
   | "eye-off"
   | "files"
+  | "folder"
   | "github"
   | "hash"
   | "help"
@@ -230,6 +231,9 @@ export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
         <path d="M14 3v4h4" />
         <rect x="5" y="9" width="10" height="12" rx="2" />
       </>
+    ),
+    folder: (
+      <path d="M3.5 7.5A1.5 1.5 0 0 1 5 6h4.2l2 2.2H19a1.5 1.5 0 0 1 1.5 1.5v7.8A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5v-10Z" />
     ),
     message: <path d="M5 5h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H9l-4 3.5V6a1 1 0 0 1 1-1z" />,
     mail: (

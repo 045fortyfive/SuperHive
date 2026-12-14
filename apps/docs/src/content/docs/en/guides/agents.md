@@ -170,7 +170,7 @@ In the start form:
 
 1. Enter a name that's easy to tell apart, such as `frontend-agent`. Two agents can't use the same name at the same time.
 2. Use "Count" to choose **1–5**. A batch shares the same runtime, permission, folder, and MCP settings; the form shows the names it will start in order.
-3. For Workspace or Full access, check the "Working directory". It defaults to the directory Hive was started from; you can also enter an absolute path or `~/project`, or click "Browse…".
+3. For Workspace or Full access, check the "Working directory". The card shows the folder name in large text and the full path below it; it defaults to the directory Hive was started from. To pick another, click "Change…": the desktop app opens the system folder dialog; in a browser, a folder panel opens under the card with Home, Desktop, Documents and Downloads at the top (plus "This PC" on Windows for switching drives, or "Entire computer" on Mac and Linux for external drives and places like `/srv` outside your home folder). Open a folder and click "Use “name”". To type a path (absolute or `~/project`), click "Type a path".
 4. For Codex and Claude Code, expand "Local MCP servers" to choose what loads. Only enable trusted servers this task actually needs.
 5. Click "Start on this computer", wait for each agent's result, then confirm they're online in the member list.
 

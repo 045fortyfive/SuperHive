@@ -63,6 +63,75 @@ export function homeDirectory(): string {
   return realpathSyncSafe(homedir());
 }
 
+/**
+ * Windows 盘根目录下那些系统自己用的文件夹（回收站、系统还原、安装残留……）：不是放项目的地方，列出来只会让人看不懂。
+ * 需要时仍可在输入框里手输完整路径。
+ */
+const WINDOWS_SYSTEM_FOLDERS = new Set([
+  "system volume information",
+  "recovery",
+  "config.msi",
+  "documents and settings",
+  "perflogs",
+]);
+
+export function isWindowsSystemFolder(name: string): boolean {
+  return name.startsWith("$") || WINDOWS_SYSTEM_FOLDERS.has(name.toLowerCase());
+}
+
+/** 一个目录在不在（解析软链）；在就给真实路径 */
+function existingDirectory(target: string): string | undefined {
+  try {
+    const resolved = realpathSync(target);
+    return statSync(resolved).isDirectory() ? resolved : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 选择器顶上的快捷位置：主目录下的桌面、文档、下载。Windows 上开了 OneDrive 备份时，
+ * 桌面和文档在 OneDrive 文件夹里，主目录下的那个不在就去那里找：企业版叫「OneDrive - 公司名」，
+ * 先用 OneDrive 自己设的环境变量（OneDriveCommercial、OneDriveConsumer、OneDrive），没有再试主目录下的 OneDrive。
+ */
+export function commonPlaces(
+  home: string = homeDirectory(),
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): NonNullable<LocalDirectoryListing["places"]> {
+  const oneDrive =
+    platform === "win32"
+      ? [
+          ...new Set(
+            [
+              env.OneDriveCommercial,
+              env.OneDriveConsumer,
+              env.OneDrive,
+              path.join(home, "OneDrive"),
+            ]
+              .map((value) => value?.trim())
+              .filter((value): value is string => Boolean(value && path.isAbsolute(value))),
+          ),
+        ]
+      : [];
+  // 查的是本机真实的目录，用本机的分隔符拼；platform 只决定要不要再去 OneDrive 里找
+  const find = (name: string) => {
+    for (const base of [home, ...oneDrive]) {
+      const found = existingDirectory(path.join(base, name));
+      if (found) return found;
+    }
+    return undefined;
+  };
+  const places: NonNullable<LocalDirectoryListing["places"]> = {};
+  const desktop = find("Desktop");
+  const documents = find("Documents");
+  const downloads = find("Downloads");
+  if (desktop) places.desktop = desktop;
+  if (documents) places.documents = documents;
+  if (downloads) places.downloads = downloads;
+  return places;
+}
+
 export function listDirectories(
   target?: string,
   platform: NodeJS.Platform = process.platform,
@@ -92,9 +161,16 @@ export function listDirectories(
   let entries: LocalDirectoryListing["entries"] = [];
   let truncated = false;
   try {
+    // Windows 的系统文件夹只在盘的根目录（C:\、D:\）下面才是系统的；项目里叫 recovery、$build 的照常列出
+    const driveRoot = platform === "win32" && path.dirname(resolved) === resolved;
     const children = readdirSync(resolved, { withFileTypes: true })
-      // 隐藏目录（.git、.cache 等）不列出；需要时仍可手输完整路径
-      .filter((entry) => !entry.name.startsWith(".") && isDirectoryEntry(resolved, entry))
+      // 隐藏目录（.git、.cache 等）和盘根下的系统文件夹不列出；需要时仍可手输完整路径
+      .filter(
+        (entry) =>
+          !entry.name.startsWith(".") &&
+          !(driveRoot && isWindowsSystemFolder(entry.name)) &&
+          isDirectoryEntry(resolved, entry),
+      )
       .map((entry) => entry.name)
       .sort((left, right) => left.localeCompare(right));
     truncated = children.length > MAX_ENTRIES;
@@ -107,12 +183,14 @@ export function listDirectories(
   }
 
   const parent = path.dirname(resolved);
+  const home = homeDirectory();
   return {
     path: resolved,
     parent: parent === resolved ? null : parent,
     entries,
     truncated,
-    defaults: { launch, home: homeDirectory() },
+    defaults: { launch, home },
+    places: commonPlaces(home, platform),
     // Windows 每个盘各有一个根（C:\、D:\），走到根以后还得能换盘：往上一级是「此电脑」
     ...(platform === "win32" && parent === resolved ? { drivesAbove: true } : {}),
   };
@@ -188,6 +266,7 @@ export async function listDrives(
       .map((root) => ({ name: root.slice(0, 2), path: root })),
     truncated: false,
     defaults: { launch: launchDirectory(), home: homeDirectory() },
+    places: commonPlaces(homeDirectory(), platform),
     drives: true,
   };
 }

@@ -49,6 +49,9 @@ const texts = {
   window: { zh: "窗口", en: "Window" },
   help: { zh: "帮助", en: "Help" },
   pickAttachments: { zh: "添加附件", en: "Add Attachments" },
+  pickFolder: { zh: "选择文件夹", en: "Choose a folder" },
+  /** macOS 选文件夹窗口的确认按钮（系统默认写「打开」） */
+  pickFolderButton: { zh: "选择", en: "Choose" },
   newTerminal: { zh: "新建终端", en: "New Terminal" },
   reload: { zh: "重新载入", en: "Reload" },
   forceReload: { zh: "强制重新载入", en: "Force Reload" },

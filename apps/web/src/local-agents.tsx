@@ -92,11 +92,9 @@ import { McpChecklist } from "./agent-settings-dialog";
 import { agentBatchNames } from "./agent-name";
 import { Stepper } from "./stepper";
 import { Button } from "./button";
-import { ControlRow } from "./control-row";
 import { Input } from "./input";
-import { Pressable } from "./pressable";
-import { Tooltip } from "./tooltip";
 import { Disclosure } from "./disclosure";
+import { FolderField } from "./folder-field";
 import { keepFlagsWhole } from "./agent-clis";
 
 /**
@@ -1888,132 +1886,6 @@ export function useLocalAgents(
   };
 }
 
-/**
- * 工作目录选择器：浏览器拿不到真实路径，所以由本机 Server 列目录。
- * 默认停在启动 Hive 的目录，可往上走、点进子目录，也可以直接手输（支持 ~）。
- */
-/** 家目录开头的路径显示成 ~/...（Windows 上是 ~\...），避免长路径把选择器挤爆 */
-export function shortenPath(target: string, home: string): string {
-  if (target === home) return "~";
-  return target.startsWith(`${home}/`) || target.startsWith(`${home}\\`)
-    ? `~${target.slice(home.length)}`
-    : target;
-}
-
-export function DirectoryPicker({
-  load,
-  value,
-  onPick,
-  onClose,
-}: {
-  load: LocalAgentsState["directories"];
-  value: string;
-  onPick: (path: string) => void;
-  onClose: () => void;
-}) {
-  const [listing, setListing] = useState<LocalDirectoryListing>();
-  const [error, setError] = useState<string>();
-  // 只认最后一次点的：「此电脑」要等各个盘查完（最多 1.5 秒），等不及又点了别处时，晚回来的不能把它盖掉
-  const latest = useRef(0);
-  const browse = useCallback(
-    (target?: string, options?: { drives?: boolean }) => {
-      const ticket = ++latest.current;
-      setError(undefined);
-      load(target, options).then(
-        (next) => {
-          if (ticket === latest.current) setListing(next);
-        },
-        (cause: unknown) => {
-          if (ticket === latest.current)
-            setError(cause instanceof Error ? cause.message : String(cause));
-        },
-      );
-    },
-    [load],
-  );
-  // 文件系统根目录（C:\、D:\、/）当不了工作目录，保存时会被拒：先点进一个文件夹
-  const atRoot = !!listing && !listing.drives && listing.parent === null;
-  useEffect(() => browse(value || undefined), [browse, value]);
-
-  return (
-    <div className="directory-picker" role="group" aria-label={t("选择工作目录")}>
-      <div className="directory-picker-bar">
-        <Button
-          size="sm"
-          variant="ghost"
-          // Windows 盘符根目录（C:\）往上一级是「此电脑」，在那里换盘
-          disabled={!listing?.parent && !listing?.drivesAbove}
-          aria-label={t("上一级目录")}
-          onClick={() => {
-            if (listing?.parent) browse(listing.parent);
-            else if (listing?.drivesAbove) browse(undefined, { drives: true });
-          }}
-        >
-          {t("↑ 上一级")}
-        </Button>
-        <Tooltip content={listing?.drives ? undefined : listing?.path}>
-          <code>
-            {!listing
-              ? t("加载中…")
-              : listing.drives
-                ? t("此电脑")
-                : shortenPath(listing.path, listing.defaults.home)}
-          </code>
-        </Tooltip>
-        {listing && (
-          <>
-            <Button size="sm" variant="ghost" onClick={() => browse(listing.defaults.launch)}>
-              {t("Hive 目录")}
-            </Button>
-            <Button size="sm" variant="ghost" onClick={() => browse(listing.defaults.home)}>
-              {t("家目录")}
-            </Button>
-          </>
-        )}
-      </div>
-      {error && <p className="local-agent-error">{error}</p>}
-      <ul className="directory-picker-list">
-        {listing?.entries.map((entry) => (
-          <li key={entry.path}>
-            <Pressable className="directory-picker-entry" onClick={() => browse(entry.path)}>
-              {entry.name}
-            </Pressable>
-          </li>
-        ))}
-        {listing && listing.entries.length === 0 && (
-          <li className="directory-picker-empty">
-            {listing.drives
-              ? t("没找到能打开的盘，可以在输入框里直接填完整路径。")
-              : t("（没有子目录）")}
-          </li>
-        )}
-      </ul>
-      {atRoot && (
-        <p className="directory-picker-empty">{t("根目录不能当工作目录，点进一个文件夹再选。")}</p>
-      )}
-      {listing?.truncated && (
-        <p className="directory-picker-empty">{t("子目录过多，只列出了前 500 个。")}</p>
-      )}
-      <div className="dialog-actions">
-        <Button size="sm" onClick={onClose}>
-          {t("取消")}
-        </Button>
-        <Button
-          size="sm"
-          variant="primary"
-          // 「此电脑」不是目录，根目录当不了工作目录
-          disabled={!listing || listing.drives || atRoot}
-          onClick={() => {
-            if (listing && !listing.drives && !atRoot) onPick(listing.path);
-          }}
-        >
-          {t("选择当前目录")}
-        </Button>
-      </div>
-    </div>
-  );
-}
-
 export function providerInfo(
   local: LocalAgentsState,
   provider: string,
@@ -2150,7 +2022,6 @@ export function LocalLaunch({
   const nameEditedRef = useRef(false);
   const lastProviderRef = useRef(provider);
   const [cwd, setCwd] = useState(rejoin?.cwd ?? "");
-  const [picking, setPicking] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string>();
   const [launchedIds, setLaunchedIds] = useState<string[]>([]);
@@ -2266,6 +2137,8 @@ export function LocalLaunch({
         !canManage ||
         !name.trim() ||
         Boolean(nameTaken) ||
+        // 工作区、完全访问要有工作目录：还没选文件夹时先别让点，免得点了再被 Server 拒
+        (access !== "read-only" && !cwd.trim()) ||
         (info !== undefined && (!info.installed || Boolean(info.tooOld)))
       }
     >
@@ -2367,32 +2240,16 @@ export function LocalLaunch({
           )}
           {access !== "read-only" && (
             <div className="local-launch-cwd">
-              <label>
-                <span>{t("工作目录")}</span>
-                <ControlRow>
-                  <Input
-                    value={cwd}
-                    onChange={(event) => setCwd(event.target.value)}
-                    placeholder={t("默认使用启动 Hive 的目录，也可输入 ~/project")}
-                    required
-                    aria-label={t("工作目录")}
-                  />
-                  <Button aria-expanded={picking} onClick={() => setPicking((current) => !current)}>
-                    {t("选择…")}
-                  </Button>
-                </ControlRow>
-              </label>
-              {picking && (
-                <DirectoryPicker
-                  load={local.directories}
-                  value={cwd}
-                  onPick={(picked) => {
-                    setCwd(picked);
-                    setPicking(false);
-                  }}
-                  onClose={() => setPicking(false)}
-                />
-              )}
+              <span>{t("工作目录")}</span>
+              <FolderField
+                label={t("工作目录")}
+                value={cwd}
+                onChange={setCwd}
+                load={local.directories}
+                native={local.mode !== "device"}
+                emptyText={t("还没选文件夹")}
+                placeholder={t("例如 ~/project")}
+              />
             </div>
           )}
           {mcpSelectable && (

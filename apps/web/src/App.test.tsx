@@ -978,9 +978,10 @@ describe("App mention autocomplete", () => {
     expect(
       within(screen.getByRole("dialog", { name: "重新接入 removed" })).queryByText("Alice-claude"),
     ).toBeNull();
-    expect((screen.getByRole("textbox", { name: "工作目录" }) as HTMLInputElement).value).toBe(
-      "/Users/alice/old-project",
-    );
+    // 工作目录卡片上是原来的目录：大字文件夹名，小字完整路径
+    const cwdCard = screen.getByRole("group", { name: "工作目录" });
+    expect(within(cwdCard).getByText("old-project")).toBeTruthy();
+    expect(within(cwdCard).getByText("/Users/alice/old-project")).toBeTruthy();
     expect(screen.queryByRole("spinbutton", { name: "一次接入几个" })).toBeNull();
     expect(screen.queryByRole("button", { name: "复制命令" })).toBeNull();
     expect(screen.queryByText("或复制命令，到其他终端运行")).toBeNull();
@@ -4887,21 +4888,32 @@ describe("App mention autocomplete", () => {
     await user.click(screen.getByRole("button", { name: "下一步" }));
     expect(screen.getByRole("heading", { name: "在本机启动" })).toBeTruthy();
     expect(screen.getByRole("note").textContent).toContain("完全访问没有任何沙箱");
-    // 工作目录预填启动 Hive 的目录，不用手输
-    const cwdInput = () => screen.getByRole("textbox", { name: "工作目录" }) as HTMLInputElement;
-    await waitFor(() => expect(cwdInput().value).toBe("/Users/alice/hive"));
+    // 工作目录预填启动 Hive 的目录，不用手输：卡片上大字文件夹名，小字完整路径
+    const cwdCard = () => screen.getByRole("group", { name: "工作目录" });
+    await waitFor(() => expect(within(cwdCard()).getByText("/Users/alice/hive")).toBeTruthy());
+    expect(within(cwdCard()).getByText("hive")).toBeTruthy();
+    // 路径框收在「手动输入路径」后面
+    expect(screen.queryByRole("textbox", { name: "工作目录" })).toBeNull();
 
-    // 点"选择…"用服务端列目录，进子目录后确认
-    await user.click(screen.getByRole("button", { name: "选择…" }));
-    const picker = screen.getByRole("group", { name: "选择工作目录" });
-    // 家目录开头的路径显示成 ~/…，完整路径悬停看
-    await waitFor(() => expect(within(picker).getByText("~/hive")).toBeTruthy());
-    expect(await hoverTooltip(within(picker).getByText("~/hive"))).toBe("/Users/alice/hive");
+    // 点「更换…」在卡片下面展开选文件夹：顶上能点的路径，点进子文件夹，主按钮写明用哪个
+    await user.click(within(cwdCard()).getByRole("button", { name: "更换…" }));
+    const picker = screen.getByRole("group", { name: "选择文件夹" });
+    const crumbs = within(picker).getByRole("navigation", { name: "当前位置" });
+    await waitFor(() => expect(crumbs.textContent).toBe("主文件夹›hive"));
     await user.click(within(picker).getByRole("button", { name: "apps" }));
-    await waitFor(() => expect(within(picker).getByText("~/hive/apps")).toBeTruthy());
-    await user.click(within(picker).getByRole("button", { name: "选择当前目录" }));
-    expect(cwdInput().value).toBe("/Users/alice/hive/apps");
-    expect(screen.queryByRole("group", { name: "选择工作目录" })).toBeNull();
+    await waitFor(() => expect(crumbs.textContent).toBe("主文件夹›hive›apps"));
+    await user.click(within(picker).getByRole("button", { name: "用「apps」这个文件夹" }));
+    expect(within(cwdCard()).getByText("/Users/alice/hive/apps")).toBeTruthy();
+    expect(screen.queryByRole("group", { name: "选择文件夹" })).toBeNull();
+
+    // 清空工作目录：「在本机启动」先是灰的，不用点了再被 Server 拒
+    await user.click(within(cwdCard()).getByRole("button", { name: "手动输入路径" }));
+    const cwdInput = screen.getByRole("textbox", { name: "工作目录" });
+    await user.clear(cwdInput);
+    expect((screen.getByRole("button", { name: "在本机启动" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    await user.type(cwdInput, "/Users/alice/hive/apps");
 
     await user.click(screen.getByRole("button", { name: "在本机启动" }));
     expect(localApi.requests.filter((request) => request.method === "POST").at(-1)).toMatchObject({

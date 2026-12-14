@@ -251,7 +251,92 @@
   flex: 1;
 }
 
-.directory-picker {
+.local-launch-cwd > span {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
+
+/* ---------- 选文件夹（工作区、工作目录）：一张文件夹卡片 + 页面里的选择 ---------- */
+.folder-field {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* 卡片：左边文件夹图标，中间大字文件夹名、小字完整路径，右边「选择文件夹…」/「更换…」「不设置」 */
+.folder-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 1px var(--border-light);
+}
+
+.folder-card.empty {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--border-light);
+}
+
+.folder-card-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.folder-card.empty .folder-card-icon {
+  background: var(--bg-subtle);
+  color: var(--text-tertiary);
+}
+
+.folder-card-text {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+
+.folder-card-text strong {
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-card-text small,
+.room-field .folder-card-text small {
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-card-empty {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+/* 「手动输入路径」：卡片下面一个小链接，点开才有输入框 */
+.folder-field-type {
+  justify-self: start;
+}
+
+/* 页面里的选文件夹：快捷位置一排、能点的路径一行、文件夹列表、底部按钮 */
+.folder-browser {
   display: grid;
   gap: 8px;
   padding: 10px;
@@ -260,33 +345,69 @@
   box-shadow: inset 0 0 0 1px var(--border-light);
 }
 
-.directory-picker-bar {
+.folder-browser-places {
   display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.folder-browser-crumbs {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-}
-
-.directory-picker-bar code {
+  gap: 2px;
   min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  color: var(--text-secondary);
-  font-size: 11.5px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  padding: 0 2px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
 }
 
-.directory-picker-list {
-  max-height: 180px;
+.folder-browser-crumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.folder-browser-crumb strong {
+  padding: 2px 4px;
+  color: var(--text);
+  font-weight: var(--weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.folder-browser-crumb-link {
+  padding: 2px 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  overflow-wrap: anywhere;
+}
+
+.folder-browser-crumb-link:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.folder-browser-list {
+  max-height: 220px;
   overflow-y: auto;
   margin: 0;
-  padding: 0;
+  padding: 4px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  box-shadow: inset 0 0 0 1px var(--border-light);
   list-style: none;
 }
 
-.directory-picker-entry {
+.folder-browser-entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   width: 100%;
-  min-height: 30px;
+  min-height: 32px;
   padding: 0 8px;
   border: 0;
   border-radius: var(--radius-sm);
@@ -296,14 +417,37 @@
   text-align: left;
 }
 
-.directory-picker-entry:hover {
+.folder-browser-entry > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-browser-entry svg {
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+.folder-browser-entry:hover {
   background: var(--bg-hover);
 }
 
-.directory-picker-empty {
+.folder-browser-empty {
+  margin: 0;
   padding: 6px 8px;
   color: var(--text-tertiary);
   font-size: var(--text-xs);
+}
+
+.folder-browser-hint {
+  margin: 0;
+  padding: 0 2px;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.folder-browser .dialog-actions {
+  margin-top: 0;
 }
 
 .local-launch-result {
