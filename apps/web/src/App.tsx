@@ -2495,11 +2495,25 @@ export function App({
   }
 
   /**
-   * 点了别人房间里 @ 你的提示、系统通知：打开那个房间。块 E 的 `#@编号/房间`（用本机界面打开、跳到 messageId 那条）
-   * 合进来以后接到这里；现在照侧栏点那一行的打开方式（主窗口右边、新标签页，本机 Hive 记着的先要交接码）
+   * 点了别人房间里 @ 你的提示、系统通知：能用本机界面打开的，到 `#@编号/房间` 并跳到那一条；
+   * 太旧、太新、身份结束、不是房主页面的，照侧栏点那一行的打开方式（主窗口右边、新标签页，本机 Hive 记着的先要交接码）
    */
-  function openRemoteMention(mention: { key: string; roomId: string; messageId: string }) {
+  function openRemoteMention(mention: {
+    key: string;
+    roomId: string;
+    messageId: string;
+    seq?: number;
+  }) {
     const entry = remoteMentionEntry(remote, mention.key, mention.roomId);
+    if (canOpenNativeRemote && entry && canOpenNatively(entry)) {
+      openNativeRemote({
+        key: mention.key,
+        roomId: mention.roomId,
+        messageId: mention.messageId,
+        ...(mention.seq === undefined ? {} : { messageSeq: mention.seq }),
+      });
+      return;
+    }
     if (entry) remote.openRoom(entry);
   }
 

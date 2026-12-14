@@ -3,7 +3,7 @@
  * - 本机 Hive 的后台连接实时收到一条，推 remote.mention 给房主页面（remote-rooms-events.ts 转过来）；
  * - 右下角一条提示，写明是哪台 Hive 的哪个房间、谁 @ 的你；提示音、系统通知和本机房间的 @ 走同一套设置
  *   （设置 →「通知」的「消息通知」「新消息提示音」）；你正看着那个房间时都不弹；
- * - 点提示、点系统通知打开那个房间（App 的 openRemoteMention，接块 E 的 `#@编号/房间`）；
+ * - 点提示、点系统通知打开那个房间（App 的 openRemoteMention：能用本机界面的到 `#@编号/房间` 并跳到那一条）；
  * - 侧栏那台服务器的右键菜单、设置 →「通知」里「别人的服务器」一组：「@ 我时推到飞书私聊」开关。
  * 侧栏的 @ 角标在 useRemoteServers 里（remote-mentions-model.ts 的 withRemoteMentions）。
  */
@@ -23,6 +23,7 @@ import { listAllImConnections } from "./im-api";
 import type { ContextMenuItem } from "./context-menu";
 import type { MessageNotificationMode } from "./app-storage";
 import {
+  hiveRemote,
   remoteGuestRoomId,
   type RemoteGuestRoom,
   type RemoteServerGroup,
@@ -249,7 +250,7 @@ export function RemoteMentionToasts({
 }
 
 /**
- * 别人房间里 @ 你的那一条对应侧栏哪一行（App 的 openRemoteMention 没有块 E 的深链接时用它打开）。
+ * 别人房间里 @ 你的那一条对应侧栏哪一行（App 的 openRemoteMention 看它能不能用本机界面打开，不能的照它开对方页面）。
  * 侧栏里还没列上的房间（刚被拉进去）按本机 Hive 记着的那台补一行，点开照样先要交接码；本机 Hive 不认这台时没有
  */
 export function remoteMentionEntry(
@@ -284,6 +285,7 @@ export function remoteMentionEntry(
     },
     via: "hive",
     hiveStatus: server.status,
+    ...hiveRemote(server),
   };
 }
 

@@ -7952,6 +7952,47 @@ describe("App mention autocomplete", () => {
       expect(window.location.hash).toBe(`#@${REMOTE_KEY}/design`);
     });
 
+    it("点右下角别人房间 @ 你的提示：用本机界面打开那个房间、跳到那一条", async () => {
+      remoteApi.servers = [remoteServer()];
+      await renderOwner();
+      await screen.findByRole("button", { name: /^# 设计评审/ });
+      act(() =>
+        FakeWebSocket.instances[0]!.serverEvent({
+          type: "remote.mention",
+          mention: {
+            key: REMOTE_KEY,
+            roomId: "design",
+            messageId: remoteMessage.id,
+            seq: remoteMessage.seq,
+            senderName: "小明",
+            preview: "对方房间里的话",
+            createdAt: remoteMessage.createdAt,
+          },
+          hiveName: "小明",
+          roomName: "设计评审",
+        }),
+      );
+      const toast = await waitFor(() => {
+        const element = document.querySelector<HTMLElement>(
+          ".attention-toast.mention .attention-toast-open",
+        );
+        expect(element).toBeTruthy();
+        return element!;
+      });
+      fireEvent.click(toast);
+      await remoteSocket();
+      expect(window.location.hash).toBe(`#@${REMOTE_KEY}/design`);
+      const room = document.querySelector<HTMLElement>(".remote-native-room")!;
+      await waitFor(() =>
+        expect(
+          room
+            .querySelector(".message-list")!
+            .shadowRoot!.querySelector(`[data-message-id="${remoteMessage.id}"]`)
+            ?.classList.contains("highlighted"),
+        ).toBe(true),
+      );
+    });
+
     it("对方太旧、太新，或本机 Hive 没报编号时，右键没有这一项", async () => {
       remoteApi.servers = [
         remoteServer({ tier: "legacy" }),
