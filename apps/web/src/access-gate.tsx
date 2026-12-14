@@ -48,6 +48,15 @@ type GateState =
       /** 已经是这个 Hive 的访客，但这个名字在要加入的房间里被占了：换名字加入是另一份身份 */
       previous?: { username: string; token: string };
     }
+  | {
+      kind: "handoff";
+      /** 这台浏览器在这边原来的访客身份（还能用） */
+      current: GuestAccess;
+      /** 交接码换回来的另一份身份（roomId 已经是要进的房间） */
+      handed: GuestSession;
+      /** 链接里要打开的房间 */
+      roomId?: string;
+    }
   | { kind: "setup"; token: string; valid: boolean; alreadyOwner: boolean }
   | {
       kind: "none";
@@ -223,12 +232,23 @@ export function AccessGate() {
             if (reevaluate.current) return;
             if ("session" in handed) {
               const session = handed.session;
-              localStorage.setItem(GUEST_TOKEN_KEY, session.token);
-              localStorage.setItem("superhive.username", session.username);
               const rooms = guestRoomsOf(session);
               const target = rooms.some((item) => item.roomId === handoff.roomId)
                 ? handoff.roomId!
                 : session.roomId;
+              // 这台浏览器在这边已经是另一个能用的访客：不直接顶掉，问一句。不然原来的身份就丢了
+              // （它进过的房间回不去），别人也能拼一个自己的交接码发过来，让你之后都用他的名字说话
+              if (access.role === "guest" && guestToken && session.token !== guestToken) {
+                setState({
+                  kind: "handoff",
+                  current: { ...access, token: guestToken },
+                  handed: { ...session, roomId: target },
+                  ...(handoff.roomId ? { roomId: handoff.roomId } : {}),
+                });
+                return;
+              }
+              localStorage.setItem(GUEST_TOKEN_KEY, session.token);
+              localStorage.setItem("superhive.username", session.username);
               if (target !== handoff.roomId) stripInviteFromHash(target);
               setState({ kind: "guest", guest: { ...session, roomId: target } });
               return;
@@ -380,6 +400,28 @@ export function AccessGate() {
               }}
               onSkip={() => void evaluate(true)}
             />
+          ) : state.kind === "handoff" ? (
+            <HandoffChoice
+              current={state.current.username}
+              handed={state.handed.username}
+              onKeep={() => {
+                const current = state.current;
+                const rooms = guestRoomsOf(current);
+                const target =
+                  state.roomId && rooms.some((item) => item.roomId === state.roomId)
+                    ? state.roomId
+                    : current.roomId;
+                stripInviteFromHash(target);
+                setState({ kind: "guest", guest: { ...current, roomId: target } });
+              }}
+              onSwitch={() => {
+                const handed = state.handed;
+                localStorage.setItem(GUEST_TOKEN_KEY, handed.token);
+                localStorage.setItem("superhive.username", handed.username);
+                stripInviteFromHash(handed.roomId);
+                setState({ kind: "guest", guest: handed });
+              }}
+            />
           ) : state.kind === "redeem" ? (
             <RedeemForm
               preview={state.preview}
@@ -431,6 +473,47 @@ export function AccessGate() {
         </section>
       </main>
     </div>
+  );
+}
+
+/**
+ * 交接码换回来的身份和这台浏览器原来的不是同一个：继续用原来的（默认，焦点在这），还是换过去。
+ * 换过去以后原来那个身份进过的房间要重新用邀请链接才能回去
+ */
+function HandoffChoice({
+  current,
+  handed,
+  onKeep,
+  onSwitch,
+}: {
+  current: string;
+  handed: string;
+  onKeep: () => void;
+  onSwitch: () => void;
+}) {
+  return (
+    <>
+      <div className="login-form-heading">
+        <h2>{t("换成 {0} 的身份？", { 0: handed })}</h2>
+        <p className="login-copy">
+          {t(
+            "你在这里现在是 {0}。这个链接要把这个页面换成 {1} 的访客身份；换了以后，{0} 进过的房间要重新用邀请链接才能回去。",
+            { 0: current, 1: handed },
+          )}
+        </p>
+      </div>
+      <div className="access-handoff-actions">
+        <Button variant="primary" size="lg" block autoFocus onClick={onKeep}>
+          {t("继续用 {0}", { 0: current })}
+        </Button>
+        <Button variant="secondary" size="lg" block onClick={onSwitch}>
+          {t("换成 {0}", { 0: handed })}
+        </Button>
+      </div>
+      <p className="fine-print">
+        {t("不是你自己在侧栏里点开的房间，就选「继续用 {0}」。", { 0: current })}
+      </p>
+    </>
   );
 }
 

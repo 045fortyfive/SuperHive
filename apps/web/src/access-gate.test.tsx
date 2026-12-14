@@ -390,6 +390,64 @@ describe("AccessGate", () => {
       expect(screen.queryByText("过期了")).toBeNull();
     });
 
+    describe("这台浏览器在这边已经是另一个访客：不直接顶掉，问一句", () => {
+      function stub() {
+        localStorage.clear();
+        localStorage.setItem("superhive.guest-token", "hvs_mine");
+        localStorage.setItem("superhive.username", "bob");
+        window.history.replaceState(null, "", "/#kx001?handoff=abcdefghijklmnopqrst");
+        vi.stubGlobal(
+          "fetch",
+          vi.fn(async (url: string) => {
+            if (String(url).endsWith("/api/access"))
+              return json({
+                role: "guest",
+                kind: "human",
+                ...room("general"),
+                username: "bob",
+                rooms: [room("general")],
+              });
+            if (String(url).endsWith("/api/guest-handoff/redeem"))
+              return json({
+                role: "guest",
+                kind: "human",
+                ...room("general"),
+                username: "mallory",
+                token: "hvs_other",
+                rooms: [room("general"), room("kx001")],
+              });
+            return json({}, 503);
+          }),
+        );
+      }
+
+      it("默认继续用原来的：焦点在「继续用」，点了原来的身份原封不动，回到它能进的房间", async () => {
+        stub();
+        render(<AccessGate />);
+        await screen.findByRole("heading", { name: "换成 mallory 的身份？" });
+        const keep = screen.getByRole("button", { name: "继续用 bob" });
+        expect(document.activeElement).toBe(keep);
+        // 还没选：原来的身份没动，交接码已经从地址栏去掉
+        expect(localStorage.getItem("superhive.guest-token")).toBe("hvs_mine");
+        expect(window.location.hash).toBe("#kx001");
+        fireEvent.click(keep);
+        await vi.waitFor(() => expect(window.location.hash).toBe("#general"));
+        expect(localStorage.getItem("superhive.guest-token")).toBe("hvs_mine");
+        expect(localStorage.getItem("superhive.username")).toBe("bob");
+      });
+
+      it("确实要换：点「换成」才换过去，进链接里的房间", async () => {
+        stub();
+        render(<AccessGate />);
+        fireEvent.click(await screen.findByRole("button", { name: "换成 mallory" }));
+        await vi.waitFor(() =>
+          expect(localStorage.getItem("superhive.guest-token")).toBe("hvs_other"),
+        );
+        expect(localStorage.getItem("superhive.username")).toBe("mallory");
+        expect(window.location.hash).toBe("#kx001");
+      });
+    });
+
     it("这台浏览器在这边已经是房主：不用交接码，码照样从地址栏去掉", async () => {
       localStorage.clear();
       window.history.replaceState(null, "", "/#kx001?handoff=abcdefghijklmnopqrst");

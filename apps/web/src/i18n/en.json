@@ -3923,5 +3923,10 @@
   "对方是旧版本，只记下了房间；未读要打开房间才看得到": "Their Hive is an older version, so only the room is saved. Open the room to see unread messages",
   "本机 Hive 正在向对方问这个房间的情况": "This Hive is checking the room",
   "本机 Hive 每分钟问一次；@ 你、等你处理要打开房间才看得到": "Checked by this Hive every minute. Open the room to see mentions and items waiting for you",
-  "正在打开房间…": "Opening the room…"
+  "正在打开房间…": "Opening the room…",
+  "换成 {0} 的身份？": "Switch to {0}?",
+  "你在这里现在是 {0}。这个链接要把这个页面换成 {1} 的访客身份；换了以后，{0} 进过的房间要重新用邀请链接才能回去。": "You're {0} here now. This link would switch this page to the guest identity {1}. After switching, you'll need invite links again to get back into the rooms {0} joined.",
+  "继续用 {0}": "Keep Using {0}",
+  "换成 {0}": "Switch to {0}",
+  "不是你自己在侧栏里点开的房间，就选「继续用 {0}」。": "If you didn't open this room from your own sidebar, choose \"Keep Using {0}\"."
 }
