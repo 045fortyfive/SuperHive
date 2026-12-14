@@ -572,3 +572,55 @@ describe("GuestRooms（假的对方）", () => {
     expect(new GuestRoomsStore(file).list()[0]).not.toHaveProperty("token");
   });
 });
+
+describe("向对方服务器取东西（guestFetch）：对方的回包不可信", () => {
+  let server: import("node:http").Server | undefined;
+  afterEach(async () => {
+    await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()));
+    server = undefined;
+  });
+  async function serve(handler: import("node:http").RequestListener): Promise<string> {
+    const http = await import("node:http");
+    server = http.createServer(handler);
+    await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
+    return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  }
+
+  it("不跟着跳转：对方让跳到别处（比如本机的其它端口）就当连不上", async () => {
+    const base = await serve((request, response) => {
+      if (request.url === "/api/access") {
+        response.writeHead(302, { Location: "/elsewhere" }).end();
+        return;
+      }
+      response.writeHead(200, { "Content-Type": "application/json" }).end('{"role":"owner"}');
+    });
+    await expect(guestFetch(`${base}/api/access`)).rejects.toThrow();
+  });
+
+  it("回包太大不要：声明的长度超了直接不读，没声明长度的读到超了就断", async () => {
+    const big = "x".repeat(600 * 1024);
+    const base = await serve((request, response) => {
+      if (request.url === "/declared") {
+        response
+          .writeHead(200, { "Content-Type": "application/json", "Content-Length": big.length + 2 })
+          .end(`"${big}"`);
+        return;
+      }
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.write('"');
+      response.write(big);
+      response.end('"');
+    });
+    await expect(guestFetch(`${base}/declared`)).rejects.toThrow("response too large");
+    await expect(guestFetch(`${base}/chunked`)).rejects.toThrow("response too large");
+  });
+
+  it("正常的回包照常读出来", async () => {
+    const base = await serve((_request, response) => {
+      response.writeHead(200, { "Content-Type": "application/json" }).end('{"ok":true}');
+    });
+    const response = await guestFetch(`${base}/api/meta`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true });
+  });
+});
