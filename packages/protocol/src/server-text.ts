@@ -2796,6 +2796,14 @@ export const serverTexts = {
     zh: "这个邮箱最近没有改过已读（网页的「全部标为已读」或 hive_mail_mark），没有可以撤销的；Server 重启后也不记得上一次了。",
     en: "There's no recent read-status change to this mailbox to undo (from Mark all as read or hive_mail_mark). The server also forgets it after a restart.",
   },
+  "error.mail.markUndoChanged": {
+    zh: "上一次已经变了（可能刚有 Agent 改过已读，或者在别处撤销过），这次没撤。请重新打开「连接器」面板，看看这个邮箱最近一次改的是什么，再决定撤不撤。",
+    en: "The last change is no longer the same (an agent may have just changed the read status, or it was undone elsewhere), so nothing was undone. Reopen the Connectors panel to see the latest change to this mailbox, then decide whether to undo it.",
+  },
+  "error.mail.markSentFolder": {
+    zh: "已发送里的邮件不用标已读：hive_mail_mark 只改收件箱，只认收件箱的邮件 id（hive_mail_search、hive_mail_read 不传 folder 或传 inbox 时查到的，或者新邮件提醒里的 id）。已发送里的 id 和收件箱的是两套，拿来用会改到收件箱里别的信。",
+    en: "Sent emails don't need to be marked as read. hive_mail_mark only changes the inbox and only accepts inbox email ids (from hive_mail_search or hive_mail_read without folder or with folder=inbox, or from new-mail notices). Sent ids are a separate set; using one would change a different email in the inbox.",
+  },
   "error.mail.markTooMany": {
     zh: "一次最多指定 {max} 封。",
     en: {
@@ -2815,11 +2823,11 @@ export const serverTexts = {
   "mail.markAction.seen": { zh: "标为已读", en: "mark as read" },
   "mail.markAction.unseen": { zh: "改回未读", en: "mark as unread" },
   "mail.markAllApproval": {
-    zh: "{owner}{agent} 想把 {mailbox} 收件箱里现在的 {count} 封未读全部标为已读。只改收件箱，归档和其他文件夹里的不动，批准之后才到的新邮件也不算。\n\n点「允许」才会改；{hours} 小时内没人批就作废。",
+    zh: "{owner}{agent} 想把 {mailbox} 收件箱里现在的 {count} 封未读全部标为已读。只改收件箱，归档和其他文件夹里的不动，申请之后才到的新邮件不算。\n\n点「允许」才会改；{hours} 小时内没人批就作废。",
     en: {
-      one: "{owner}{agent} wants to mark the {count} unread email in the {mailbox} inbox as read. Only the inbox changes: archived mail and other folders stay as they are, and new mail that arrives after you approve isn't included.\n\nNothing changes unless you choose Allow. It expires after {hours} h if nobody approves it.",
+      one: "{owner}{agent} wants to mark the {count} unread email in the {mailbox} inbox as read. Only the inbox changes: archived mail and other folders stay as they are, and new mail that arrives after this request isn't included.\n\nNothing changes unless you choose Allow. It expires after {hours} h if nobody approves it.",
       other:
-        "{owner}{agent} wants to mark all {count} unread emails in the {mailbox} inbox as read. Only the inbox changes: archived mail and other folders stay as they are, and new mail that arrives after you approve isn't included.\n\nNothing changes unless you choose Allow. It expires after {hours} h if nobody approves it.",
+        "{owner}{agent} wants to mark all {count} unread emails in the {mailbox} inbox as read. Only the inbox changes: archived mail and other folders stay as they are, and new mail that arrives after this request isn't included.\n\nNothing changes unless you choose Allow. It expires after {hours} h if nobody approves it.",
     },
   },
   "mail.markIdsApproval": {
@@ -2855,19 +2863,25 @@ export const serverTexts = {
   },
   "mail.markDenied": {
     zh: "{mailbox} 的已读没有改：{by} 拒绝了（{count} 封，{action}）。",
-    en: "Nothing changed in {mailbox}: {by} declined it ({count}, {action}).",
+    en: {
+      one: "Nothing changed in {mailbox}: {by} declined it ({count} email, {action}).",
+      other: "Nothing changed in {mailbox}: {by} declined it ({count} emails, {action}).",
+    },
   },
   "mail.markExpired": {
     zh: "{mailbox} 的已读没有改：没人在时限内批准（{count} 封，{action}）。",
-    en: "Nothing changed in {mailbox}: nobody approved it in time ({count}, {action}).",
+    en: {
+      one: "Nothing changed in {mailbox}: nobody approved it in time ({count} email, {action}).",
+      other: "Nothing changed in {mailbox}: nobody approved it in time ({count} emails, {action}).",
+    },
   },
   "mail.markPartial": {
-    zh: "⚠️ {mailbox}：没做完，{total} 封里改好了 {done} 封（{action}），停在邮件 {at}。再做一次会接着改剩下的，改好的不会重复改。\n原因：{error}",
-    en: "⚠️ {mailbox}: not finished. {done} of {total} changed ({action}), stopped at email {at}. Doing it again picks up the rest; emails already changed aren't touched again.\nReason: {error}",
+    zh: "⚠️ {mailbox}：没做完，{total} 封里改好了 {done} 封（{action}）。再做一次会接着改剩下的，改好的不会重复改。\n原因：{error}",
+    en: "⚠️ {mailbox}: not finished. {done} of {total} changed ({action}). Doing it again picks up the rest; emails already changed aren't touched again.\nReason: {error}",
   },
   "mail.undoPartial": {
-    zh: "⚠️ {mailbox}：撤销没做完，{total} 封里改回了 {done} 封（{action}），停在邮件 {at}。再撤销一次会接着改回剩下的：让 Agent 用 hive_mail_mark 撤销（undo），或在网页左侧「连接器」里这个邮箱下点「接着撤销」。\n原因：{error}",
-    en: "⚠️ {mailbox}: undo not finished. {done} of {total} changed back ({action}), stopped at email {at}. Undoing again changes back the rest: ask an agent to undo with hive_mail_mark, or click Continue undo under this mailbox in Connectors on the left of the web app.\nReason: {error}",
+    zh: "⚠️ {mailbox}：撤销没做完，{total} 封里改回了 {done} 封（{action}）。再撤销一次会接着改回剩下的：让 Agent 用 hive_mail_mark 撤销（undo），或在网页左侧「连接器」里这个邮箱下点「接着撤销」。\n原因：{error}",
+    en: "⚠️ {mailbox}: undo not finished. {done} of {total} changed back ({action}). Undoing again changes back the rest: ask an agent to undo with hive_mail_mark, or click Continue undo under this mailbox in Connectors on the left of the web app.\nReason: {error}",
   },
   "mail.undone": {
     zh: "✅ {mailbox}：撤销好了，{count} 封已经{action}。",

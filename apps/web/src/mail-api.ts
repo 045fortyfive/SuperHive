@@ -166,7 +166,7 @@ export function markMailbox(
 
 /**
  * 某个邮箱的已读被整批改了（这台或别的设备上点了「全部标为已读」、撤销，Agent 用 hive_mail_mark 改了）：
- * use-room-connection 收到服务端的 mail.flags.changed 时调，网页自己做完也调。
+ * use-room-connection 收到服务端的 mail.flags.changed 时调（网页自己点的也靠这个事件，不另外调，免得同一页数好几次）。
  * 房间里的邮件卡片重新查已读，开着的「连接器」重新数未读
  */
 const mailFlagsListeners = new Set<(mailbox: string) => void>();

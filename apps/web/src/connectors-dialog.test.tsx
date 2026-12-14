@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { Mailbox } from "@superhive/protocol";
 import { ConnectorsDialog, connectorIssueCount } from "./connectors-dialog";
 import { emitMailFlagsChanged, onMailFlagsChanged } from "./mail-api";
@@ -440,6 +440,8 @@ describe("连接器", () => {
       if (route.url === `/api/mail/${qq.id}/unread`)
         return { body: { validity: "7", unread, upTo: 500, ...(lastMark ? { lastMark } : {}) } };
       if (route.url === `/api/mail/${qq.id}/mark`) {
+        // 服务端改完先给房主的网页推 mail.flags.changed（use-room-connection 转成这个事件），再回结果
+        emitMailFlagsChanged(qq.address);
         const undo = (route.body as { undo?: boolean }).undo;
         if (undo) {
           const done = lastMark!.done;
@@ -491,6 +493,8 @@ describe("连接器", () => {
       await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
       expect(calls.some((call) => call.url.endsWith("/mark"))).toBe(false);
 
+      const counts = () => calls.filter((call) => call.url.endsWith("/unread")).length;
+      const countedBefore = counts();
       fireEvent.click(within(card).getByRole("button", { name: "全部标为已读" }));
       confirm = await screen.findByRole("alertdialog");
       fireEvent.click(within(confirm).getByRole("button", { name: "全部标为已读" }));
@@ -501,15 +505,20 @@ describe("连接器", () => {
         url: `/api/mail/${qq.id}/mark`,
         body: { all: true, upTo: 500, validity: "7" },
       });
+      // 房间里的卡片靠服务端推的事件重新查，这一页自己不再另外通知；做的时候推来的事件不数，做完只数一次
       expect(changed).toEqual(["bot@qq.com"]);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(counts()).toBe(countedBefore + 1);
       expect(within(card).getByText(/把 12 封标为已读/)).toBeTruthy();
       expect(within(card).queryByRole("button", { name: "全部标为已读" })).toBeNull();
 
-      // 撤销：把刚才那批改回未读
+      // 撤销：把刚才那批改回未读；带上卡片上显示的那一次的时间
+      const shownAt = lastMark!.at;
       fireEvent.click(within(card).getByRole("button", { name: "撤销这次" }));
       expect(await within(card).findByText("收件箱有 12 封未读")).toBeTruthy();
       expect(calls.filter((call) => call.url.endsWith("/mark")).at(-1)?.body).toEqual({
         undo: true,
+        at: shownAt,
       });
       expect(within(card).queryByRole("button", { name: "撤销这次" })).toBeNull();
       expect(changed).toEqual(["bot@qq.com", "bot@qq.com"]);
@@ -554,6 +563,8 @@ describe("连接器", () => {
       at: new Date().toISOString(),
     };
     let failUndo = true;
+    const firstAt = lastMark!.at;
+    const stoppedAt = "2026-12-14T08:00:00.000Z";
     const calls = mockServer((route) => {
       if (route.url === "/api/mail") return { body: { enabled: true, mailboxes: [qq] } };
       if (route.url.endsWith("/unread"))
@@ -562,7 +573,7 @@ describe("连接器", () => {
         if (failUndo) {
           failUndo = false;
           unread = 5;
-          lastMark = { seen: true, done: 7, at: new Date().toISOString(), undoStopped: true };
+          lastMark = { seen: true, done: 7, at: stoppedAt, undoStopped: true };
           return {
             body: {
               mailbox: qq.address,
@@ -612,11 +623,110 @@ describe("连接器", () => {
     fireEvent.click(within(card).getByRole("button", { name: "接着撤销" }));
     expect(await within(card).findByText("收件箱有 12 封未读")).toBeTruthy();
     expect(within(card).queryByRole("button", { name: /撤销/ })).toBeNull();
-    // 两次都只发撤销，从来没有发过整箱标已读
+    // 两次都只发撤销，从来没有发过整箱标已读；各自带上当时显示的那一次
     expect(calls.filter((call) => call.url.endsWith("/mark")).map((call) => call.body)).toEqual([
-      { undo: true },
-      { undo: true },
+      { undo: true, at: firstAt },
+      { undo: true, at: stoppedAt },
     ]);
+  });
+
+  it("撤销时最上面那次已经换了（Agent 刚改过）：不撤，写明原因，重新数后显示新的那次，再点撤的是它", async () => {
+    const ownerMark = { seen: true, done: 12, at: "2026-12-14T08:00:00.000Z" };
+    const agentMark = { seen: false, done: 1, at: "2026-12-14T08:05:00.000Z", agent: "helper" };
+    let lastMark: typeof ownerMark | typeof agentMark | undefined = ownerMark;
+    let unread = 0;
+    const calls = mockServer((route) => {
+      if (route.url === "/api/mail") return { body: { enabled: true, mailboxes: [qq] } };
+      if (route.url.endsWith("/unread"))
+        return { body: { validity: "7", unread, upTo: 500, ...(lastMark ? { lastMark } : {}) } };
+      if (route.url.endsWith("/mark")) {
+        const body = route.body as { undo: true; at?: string };
+        if (body.at !== lastMark?.at) {
+          return {
+            status: 409,
+            body: { error: "上一次已经变了，这次没撤。", code: "MAIL_UNDO_CHANGED" },
+          };
+        }
+        lastMark = lastMark === agentMark ? ownerMark : undefined;
+        unread = lastMark ? 0 : 12;
+        return {
+          body: { mailbox: qq.address, validity: "7", seen: true, total: 1, done: 1, unread },
+        };
+      }
+      return { body: {} };
+    });
+    renderDialog();
+    fireEvent.click(await screen.findByRole("tab", { name: /已连接/ }));
+    const card = within(await screen.findByRole("list", { name: "已连接的连接器" })).getByRole(
+      "listitem",
+    );
+    expect(await within(card).findByText(/把 12 封标为已读/)).toBeTruthy();
+
+    // 面板开着的时候 Agent 改回了 1 封（还没收到推送）：点撤销带的是房主那次，服务端不撤
+    lastMark = agentMark;
+    unread = 1;
+    fireEvent.click(within(card).getByRole("button", { name: "撤销这次" }));
+    expect((await within(card).findByRole("alert")).textContent).toContain("上一次已经变了");
+    expect(await within(card).findByText(/helper 把 1 封改回未读/)).toBeTruthy();
+    expect(within(card).getByText("收件箱有 1 封未读")).toBeTruthy();
+
+    // 再点撤的是现在显示的 Agent 那次，撤完露出房主那次
+    fireEvent.click(within(card).getByRole("button", { name: "撤销这次" }));
+    expect(await within(card).findByText(/把 12 封标为已读/)).toBeTruthy();
+    expect(within(card).queryByRole("alert")).toBeNull();
+    expect(calls.filter((call) => call.url.endsWith("/mark")).map((call) => call.body)).toEqual([
+      { undo: true, at: ownerMark.at },
+      { undo: true, at: agentMark.at },
+    ]);
+  });
+
+  it("没撤完的那次已经不在最上面了（Agent 又改了几封）：不再给「接着撤销」，显示最上面那次", async () => {
+    const stopped = {
+      seen: true,
+      done: 7,
+      at: "2026-12-14T08:00:00.000Z",
+      undoStopped: true,
+    };
+    const agentMark = { seen: true, done: 2, at: "2026-12-14T08:05:00.000Z", agent: "helper" };
+    let lastMark: Record<string, unknown> = {
+      seen: true,
+      done: 12,
+      at: "2026-12-14T07:00:00.000Z",
+    };
+    mockServer((route) => {
+      if (route.url === "/api/mail") return { body: { enabled: true, mailboxes: [qq] } };
+      if (route.url.endsWith("/unread"))
+        return { body: { validity: "7", unread: 5, upTo: 500, lastMark } };
+      if (route.url.endsWith("/mark")) {
+        lastMark = stopped;
+        return {
+          body: {
+            mailbox: qq.address,
+            validity: "7",
+            seen: false,
+            total: 12,
+            done: 5,
+            error: { key: "error.mail.markRefused" },
+          },
+        };
+      }
+      return { body: {} };
+    });
+    renderDialog();
+    fireEvent.click(await screen.findByRole("tab", { name: /已连接/ }));
+    const card = within(await screen.findByRole("list", { name: "已连接的连接器" })).getByRole(
+      "listitem",
+    );
+    fireEvent.click(await within(card).findByRole("button", { name: "撤销这次" }));
+    expect(await within(card).findByText("没撤完：12 封里改回了 5 封")).toBeTruthy();
+
+    // Agent 又标了 2 封：推送来了重新数，最上面是 Agent 那次
+    lastMark = agentMark;
+    act(() => emitMailFlagsChanged(qq.address));
+    expect(await within(card).findByText(/helper 把 2 封标为已读/)).toBeTruthy();
+    expect(within(card).queryByText(/没撤完/)).toBeNull();
+    expect(within(card).queryByRole("button", { name: "接着撤销" })).toBeNull();
+    expect(within(card).getByRole("button", { name: "撤销这次" })).toBeTruthy();
   });
 
   it("标的时候出错（比如收件箱刚重建过）：写明原因，并且重新数一次，拿到新的 UIDVALIDITY", async () => {

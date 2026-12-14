@@ -12,7 +12,6 @@ import {
 import {
   MAIL_LABELS,
   connectMailbox,
-  emitMailFlagsChanged,
   fetchMailUnread,
   fetchMailboxes,
   markMailbox,
@@ -855,7 +854,8 @@ type UnreadState =
   | { kind: "error"; message: string };
 
 /**
- * 邮箱卡片里的「收件箱未读」一行：几封未读、「全部标为已读」，上一次改的已读能撤销。
+ * 邮箱卡片里的「收件箱未读」一行：几封未读、「全部标为已读」，最近一次改的已读能撤销（服务端记着最近 5 次，
+ *   撤一次露出更早的那次；撤销带上显示的那次的时间，这期间 Agent 又改了的话服务端不撤，叫人重新看）。
  * - 未读数打开面板时数一次（服务端只读打开收件箱），改完、别处改了（mail.flags.changed）再数；不跟着 3 秒刷新，
  *   免得一直连邮箱服务器。
  * - 点了先确认，写明哪个邮箱、几封；只标到数的时候那封，确认之后才到的新邮件不会被一起标掉。
@@ -883,6 +883,8 @@ function MailUnread({
     | { kind: "undo"; result: MailMarkResult }
   >();
   const [error, setError] = useState<string>();
+  /** 这一页正在标 / 撤销：服务端推来的 mail.flags.changed 先不数，做完统一数一次（不然点一下要数两三次） */
+  const working = useRef(false);
 
   const load = useCallback(
     () =>
@@ -899,6 +901,7 @@ function MailUnread({
   useEffect(() => {
     void load();
     return onMailFlagsChanged((address) => {
+      if (working.current) return;
       if (address.toLowerCase() === mailbox.address.toLowerCase()) void load();
     });
   }, [load, mailbox.address]);
@@ -906,6 +909,7 @@ function MailUnread({
   const finish = async (work: () => Promise<MailMarkResult>, kind: "mark" | "undo") => {
     setBusy(kind);
     setError(undefined);
+    working.current = true;
     try {
       return await work();
     } catch (reason) {
@@ -914,6 +918,7 @@ function MailUnread({
     } finally {
       // 出错了也重新数：收件箱重建过时拿到新的 UIDVALIDITY，不然按钮一直带着旧的、怎么点都失败
       await load();
+      working.current = false;
       setBusy(undefined);
     }
   };
@@ -925,16 +930,19 @@ function MailUnread({
         upTo: count.upTo,
         validity: count.validity,
       });
+      // 邮件卡片不用这里通知：服务端改完给房主的网页推 mail.flags.changed，这一页也收得到
       setPartial(result.error ? { kind: "mark", result, count } : undefined);
-      if (result.done > 0) emitMailFlagsChanged(mailbox.address);
       return result;
     }, "mark");
 
-  const undo = () =>
+  // 带上卡片上显示的那一次：这期间 Agent 又改了几封（栈顶换了），服务端不撤，叫人重新看一眼
+  const undo = (at: string | undefined) =>
     finish(async () => {
-      const result = await markMailbox(base, adminToken, mailbox.id, { undo: true });
+      const result = await markMailbox(base, adminToken, mailbox.id, {
+        undo: true,
+        ...(at ? { at } : {}),
+      });
       setPartial(result.error ? { kind: "undo", result } : undefined);
-      if (result.done > 0) emitMailFlagsChanged(mailbox.address);
       return result;
     }, "undo");
 
@@ -953,11 +961,17 @@ function MailUnread({
   };
 
   const count = state.kind === "ready" ? state.count : undefined;
-  // 收件箱被邮箱服务器重建过（重新数出来的 UIDVALIDITY 变了）：没做完的那次已经接不上了（服务端也不再记得），
-  // 不再给「接着标 / 接着撤销」，按新数的给「全部标为已读」
-  const pending =
-    partial && count && count.validity !== partial.result.validity ? undefined : partial;
+  // 服务端记着最近几次改的已读，这里只显示最上面那次；撤销也只撤它（带上它的 at，换了服务端就不撤）
   const last = count?.lastMark;
+  // 收件箱被邮箱服务器重建过（重新数出来的 UIDVALIDITY 变了）：没做完的那次已经接不上了（服务端也不再记得），
+  // 不再给「接着标 / 接着撤销」，按新数的给「全部标为已读」。
+  // 没撤完的那次已经不在最上面了（别处撤完了、Agent 又改了几封）：也不再给「接着撤销」，显示服务端现在最上面那次
+  const pending =
+    !partial ||
+    (count && count.validity !== partial.result.validity) ||
+    (partial.kind === "undo" && count && !busy && !last?.undoStopped)
+      ? undefined
+      : partial;
   const lastParams = last && {
     0: shortTime(last.at, timeOptions),
     1: last.agent ?? "",
@@ -1017,7 +1031,7 @@ function MailUnread({
             variant="ghost"
             loading={busy === "undo"}
             disabled={Boolean(busy)}
-            onClick={() => void undo()}
+            onClick={() => void undo(last.at)}
           >
             {last.undoStopped ? t("接着撤销") : t("撤销这次")}
           </Button>
@@ -1068,7 +1082,7 @@ function MailUnread({
               variant="primary"
               loading={busy === "undo"}
               disabled={Boolean(busy)}
-              onClick={() => void undo()}
+              onClick={() => void undo(last?.at)}
             >
               {t("接着撤销")}
             </Button>

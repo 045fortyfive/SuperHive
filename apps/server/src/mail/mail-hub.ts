@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   MAIL_NOTICE_MAX_ITEMS,
   MAIL_PRESETS,
+  MAIL_UNDO_DEPTH,
   mailAddressFits,
   serverText,
   stripUnsafeCharacters,
@@ -96,6 +97,19 @@ function noticeField(text: string): string {
  * - 收件箱有新邮件：在绑定的房间里以房主名义发一条提醒（不唤醒 Agent），同时推到房主的飞书 / 微信；
  * - 这个房间的 Agent 能按需搜邮件、读邮件；代发邮件要房主在房间里批准后才由服务端发出（见 app.ts）。
  */
+/**
+ * 一次改的已读（撤销用）。all：是不是整箱标的；unfinished：中途断了没标完，下一次整箱标已读算接着做（合在一起撤销）；
+ * undone：撤销断在半路时，前面已经改回去的封数（changed 只剩还没改回去的，接着撤）
+ */
+type MarkRecord = {
+  validity: string;
+  changed: number[];
+  all: boolean;
+  unfinished: boolean;
+  undone: number;
+  view: MailLastMark;
+};
+
 export class MailHub {
   private readonly watchers = new Map<string, MailWatcher>();
   /**
@@ -110,21 +124,11 @@ export class MailHub {
   /** 正在整批改已读的邮箱：同一个邮箱同时只做一批 */
   private readonly marking = new Set<string>();
   /**
-   * 每个邮箱上一次改的已读（整批的、Agent 指定几封的）：撤销用，只在内存里。
-   * all：是不是整箱标的；unfinished：中途断了没标完，下一次整箱标已读算接着做（合在一起撤销）；
-   * undone：撤销断在半路时，前面已经改回去的封数（changed 只剩还没改回去的，接着撤）
+   * 每个邮箱最近几次改的已读（整批的、Agent 指定几封的），撤销用，只在内存里。是个小栈，最多 MAIL_UNDO_DEPTH 条，
+   * 最后一条是最近一次：撤销撤最上面那条，撤完露出更早的那次；Agent 改一两封不会把房主整箱标的那次挤掉。
+   * 同一个栈里的 validity 都一样，收件箱重建过（UIDVALIDITY 变了）整个栈一起清掉
    */
-  private readonly lastMarks = new Map<
-    string,
-    {
-      validity: string;
-      changed: number[];
-      all: boolean;
-      unfinished: boolean;
-      undone: number;
-      view: MailLastMark;
-    }
-  >();
+  private readonly lastMarks = new Map<string, MarkRecord[]>();
 
   constructor(private readonly deps: MailHubDeps) {}
 
@@ -468,8 +472,8 @@ export class MailHub {
   /** 收件箱现在有几封未读（只读），带上这台 Server 记得的上一次改的已读 */
   async unread(mailbox: StoredMailbox): Promise<MailUnreadResponse> {
     const result = await this.run(() => countUnread(this.account(mailbox), this.deps.clients));
-    const last = this.lastMarks.get(mailbox.id);
-    // 收件箱重建过：记下的邮件 id 已经对不上，撤销不了，不再记得
+    const last = this.topMark(mailbox.id);
+    // 收件箱重建过：记下的邮件 id 已经对不上，撤销不了，整个栈都不再记得
     if (last && last.validity !== result.validity) this.lastMarks.delete(mailbox.id);
     return {
       ...result,
@@ -477,15 +481,46 @@ export class MailHub {
     };
   }
 
-  /** 上一次改的已读（撤销用）：只在内存里，Server 重启后就不记得了；收件箱重建过的不算 */
+  /** 最近一次改的已读（撤销用，栈顶那条）：只在内存里，Server 重启后就不记得了；收件箱重建过的不算 */
   lastMark(mailbox: StoredMailbox): (MailLastMark & { validity: string }) | undefined {
-    const last = this.lastMarks.get(mailbox.id);
+    const last = this.topMark(mailbox.id);
     return last ? { ...last.view, validity: last.validity } : undefined;
+  }
+
+  private topMark(id: string): MarkRecord | undefined {
+    return this.lastMarks.get(id)?.at(-1);
+  }
+
+  /** 换掉栈顶那条（接着标完的、撤销断在半路的）；没给 record 就弹掉栈顶（撤销做完了） */
+  private replaceTopMark(id: string, record?: MarkRecord): void {
+    const stack = (this.lastMarks.get(id) ?? []).slice(0, -1);
+    if (record) stack.push(record);
+    if (stack.length > 0) this.lastMarks.set(id, stack);
+    else this.lastMarks.delete(id);
+  }
+
+  /**
+   * 新记录的时间：比栈顶那条晚，同一毫秒里连着改两次也不会一样（网页撤销带着 at 认是哪一次，一样就分不出来）
+   */
+  private stamp(id: string): string {
+    const top = this.topMark(id);
+    const after = top ? Date.parse(top.view.at) + 1 : 0;
+    return new Date(Math.max(Date.now(), after)).toISOString();
+  }
+
+  /** 新的一次压到栈顶，最多留 MAIL_UNDO_DEPTH 条；收件箱重建过（validity 变了）的旧记录一起丢掉 */
+  private pushMark(id: string, record: MarkRecord): void {
+    const stack = (this.lastMarks.get(id) ?? []).filter(
+      (item) => item.validity === record.validity,
+    );
+    stack.push(record);
+    this.lastMarks.set(id, stack.slice(-MAIL_UNDO_DEPTH));
   }
 
   /**
    * 整批改已读（网页的「全部标为已读」、撤销，Agent 的 hive_mail_mark）。同一个邮箱同时只做一批；
-   * 改好了的记下来，撤销时把这些改回去。undo=true 时按上一次记下的改回去，改完就不再记得（只撤一步）
+   * 改好了的记下来（压到栈顶），撤销时把栈顶那次改回去、弹掉，下一次撤销撤更早的那次。
+   * at：撤销时人看到的是哪一次（网页显示的 lastMark.at）；栈顶已经换了就不撤，免得撤到人没看到的那次
    */
   async mark(
     mailbox: StoredMailbox,
@@ -493,6 +528,7 @@ export class MailHub {
       seen?: boolean;
       uids?: readonly number[];
       undo?: boolean;
+      at?: string;
       /** 谁做的：Agent 代做时写它的名字 */
       agent?: string;
     },
@@ -500,9 +536,12 @@ export class MailHub {
     if (this.marking.has(mailbox.id)) {
       throw new HiveError("MAIL_BUSY", serverText("error.mail.markBusy"));
     }
-    const last = this.lastMarks.get(mailbox.id);
+    const last = this.topMark(mailbox.id);
     if (input.undo && !last) {
       throw new HiveError("MAIL_NOTHING_TO_UNDO", serverText("error.mail.markNothingToUndo"));
+    }
+    if (input.undo && input.at !== undefined && last?.view.at !== input.at) {
+      throw new HiveError("MAIL_UNDO_CHANGED", serverText("error.mail.markUndoChanged"));
     }
     const plan: MailMarkInput =
       input.undo && last
@@ -519,7 +558,7 @@ export class MailHub {
       const outcome = await this.run(() =>
         markMail(this.account(mailbox), this.deps.clients, plan),
       ).catch((error: unknown) => {
-        // 收件箱重建过：记下的邮件 id 对不上了，这次撤销永远做不成，不再记得
+        // 收件箱重建过：记下的邮件 id 对不上了，栈里哪一次都撤不成，整个栈都不再记得
         if (input.undo && error instanceof HiveError && error.code === "MAIL_MESSAGE_MOVED") {
           this.lastMarks.delete(mailbox.id);
         }
@@ -527,11 +566,11 @@ export class MailHub {
       });
       const { changed, pending, ...rest } = outcome;
       if (input.undo && last) {
-        // 撤销只撤一步：撤完就不再记得。断在半路时留下还没改回去的，接着撤；
+        // 撤销撤栈顶那一次：撤完弹掉，露出更早的那次。断在半路时栈顶留下还没改回去的，接着撤；
         // 封数连上前面几次已经改回去的（人眼里是同一次撤销）
         const previous = last.undone;
         if (outcome.error && pending.length > 0) {
-          this.lastMarks.set(mailbox.id, {
+          this.replaceTopMark(mailbox.id, {
             ...last,
             changed: pending,
             unfinished: false,
@@ -539,12 +578,12 @@ export class MailHub {
             view: {
               ...last.view,
               done: pending.length,
-              at: new Date().toISOString(),
+              at: this.stamp(mailbox.id),
               undoStopped: true,
             },
           });
         } else {
-          this.lastMarks.delete(mailbox.id);
+          this.replaceTopMark(mailbox.id);
         }
         return {
           mailbox: mailbox.address,
@@ -554,8 +593,8 @@ export class MailHub {
             : {}),
         };
       }
-      // 上一次整箱标已读没标完，这次接着标（网页的「接着标」、Agent 再调一次）：人眼里是同一次，
-      // 封数合计，撤销时连前面标好的一起改回去
+      // 栈顶那次整箱标已读没标完，这次接着标（网页的「接着标」、Agent 再调一次）：人眼里是同一次，
+      // 换掉栈顶、封数合计，撤销时连前面标好的一起改回去
       const resumed =
         input.all &&
         last?.all &&
@@ -566,7 +605,7 @@ export class MailHub {
           : undefined;
       if (resumed) {
         const merged = [...new Set([...resumed.changed, ...changed])].sort((a, b) => a - b);
-        this.lastMarks.set(mailbox.id, {
+        this.replaceTopMark(mailbox.id, {
           validity: outcome.validity,
           changed: merged,
           all: true,
@@ -575,7 +614,7 @@ export class MailHub {
           view: {
             seen: outcome.seen,
             done: merged.length,
-            at: new Date().toISOString(),
+            at: this.stamp(mailbox.id),
             ...(input.agent ? { agent: input.agent } : {}),
           },
         });
@@ -589,7 +628,7 @@ export class MailHub {
         };
       }
       if (changed.length > 0) {
-        this.lastMarks.set(mailbox.id, {
+        this.pushMark(mailbox.id, {
           validity: outcome.validity,
           changed,
           all: Boolean(input.all),
@@ -598,7 +637,7 @@ export class MailHub {
           view: {
             seen: outcome.seen,
             done: outcome.done,
-            at: new Date().toISOString(),
+            at: this.stamp(mailbox.id),
             ...(input.agent ? { agent: input.agent } : {}),
           },
         });

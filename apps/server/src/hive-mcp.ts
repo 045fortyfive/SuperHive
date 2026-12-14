@@ -5,6 +5,7 @@ import {
   MAIL_ADDRESS,
   MAIL_MARK_DIRECT_MAX,
   MAIL_MARK_MAX_IDS,
+  MAIL_UNDO_DEPTH,
   type MailMarkResult,
   todoInputSchema,
   todoUpdateSchema,
@@ -223,6 +224,7 @@ export type HiveMcpContext = {
     /** 改已读：少量直接改，多的、整箱的、撤销整批的要房主批准（见 app.ts markMailForAgent） */
     mark: (input: {
       mailbox?: string | undefined;
+      folder?: MailFolder | undefined;
       ids?: string[] | undefined;
       all?: boolean | undefined;
       undo?: boolean | undefined;
@@ -1478,11 +1480,11 @@ function registerMailTools(
     "hive_mail_mark",
     {
       title: "Mark emails as read or unread",
-      description: `改房主邮箱收件箱里邮件的已读（写回邮箱服务器，手机、电脑上的邮件客户端都会跟着变）。只能在房主本人发起的任务里用（替房主从别的房间转来的也算）。ids、all、undo 三样给一样：
-- ids：指定哪几封（hive_mail_search、hive_mail_read、房间里新邮件提醒里的 id），seen=true 标为已读（默认），seen=false 改回未读；只改现在和 seen 不一样的。同一个任务里直接改的累计 ${MAIL_MARK_DIRECT_MAX} 封以内直接改，结果马上返回；超过的要房主批准。要改的一次全放进 ids，不要拆成多次调用：拆开也累计算，后面的照样要批。
-- all=true：把收件箱里现在的未读全部标为已读（只能标已读）。只动收件箱：已归档、在其他文件夹（Gmail 的其他标签）里的未读不动；Gmail 一封信只有一个已读状态，收件箱里标了已读的在「所有邮件」里也是已读。总要房主批准，申请时数到的那些才算，批准前才到的新邮件不会被一起标掉。
-- undo=true：撤销这个邮箱上一次改的已读（上一次 hive_mail_mark 或房主在网页点的「全部标为已读」，只撤一步，Server 重启后不记得；整箱没标完、又接着标完的算同一次，一起撤），超过 ${MAIL_MARK_DIRECT_MAX} 封要房主批准。
-要批准时不会马上改：服务端在房间里发一条「允许 / 拒绝」给房主，批了才改，结果以回执写回房间（写明实际改了几封，中途断了写明停在哪、已经改了几封，再调一次会接着改剩下的）；24 小时内没人批就作废。这时告诉人你申请了什么、在等房主批准，然后结束本轮，不要等待或轮询。`,
+      description: `改房主邮箱收件箱里邮件的已读（写回邮箱服务器，手机、电脑上的邮件客户端都会跟着变）。只能在房主本人发起的任务里用（替房主从别的房间转来的也算）。只改收件箱、只认收件箱的邮件 id：已发送（folder=sent）里的 id 是另一套，拿来用会改到收件箱里别的信，已发送里的邮件也不用标已读。ids、all、undo 三样给一样：
+- ids：指定哪几封（hive_mail_search、hive_mail_read 不传 folder 或传 inbox 时查到的 id，或者房间里新邮件提醒里的 id），seen=true 标为已读（默认），seen=false 改回未读；只改现在和 seen 不一样的。同一个任务里直接改的累计 ${MAIL_MARK_DIRECT_MAX} 封以内直接改，结果马上返回；超过的要房主批准。要改的一次全放进 ids，不要拆成多次调用：拆开也累计算，后面的照样要批。
+- all=true：把收件箱里现在的未读全部标为已读（只能标已读）。只动收件箱：已归档、在其他文件夹（Gmail 的其他标签）里的未读不动；Gmail 一封信只有一个已读状态，收件箱里标了已读的在「所有邮件」里也是已读。总要房主批准，申请时数到的那些才算，申请之后才到的新邮件不会被一起标掉。
+- undo=true：撤销这个邮箱最近一次改的已读（最近一次 hive_mail_mark 或房主在网页点的「全部标为已读」；整箱没标完、又接着标完的算同一次，一起撤），超过 ${MAIL_MARK_DIRECT_MAX} 封要房主批准。一次只撤一次：最近的 ${MAIL_UNDO_DEPTH} 次都记着，再调一次 undo 撤更早的那次；Server 重启后都不记得。
+要批准时不会马上改：服务端在房间里发一条「允许 / 拒绝」给房主，批了才改，结果以回执写回房间（写明实际改了几封，中途断了写明已经改了几封，再调一次会接着改剩下的）；24 小时内没人批就作废。这时告诉人你申请了什么、在等房主批准，然后结束本轮，不要等待或轮询。`,
       inputSchema: {
         mailbox: mailboxParam,
         ids: z
@@ -1492,7 +1494,13 @@ function registerMailTools(
           .optional()
           .describe("要改的邮件 id"),
         all: z.literal(true).optional().describe("true=收件箱里现在的未读全部标为已读"),
-        undo: z.literal(true).optional().describe("true=撤销这个邮箱上一次改的已读"),
+        undo: z.literal(true).optional().describe("true=撤销这个邮箱最近一次改的已读"),
+        folder: z
+          .enum(["inbox", "sent"])
+          .optional()
+          .describe(
+            "ids 是从哪个文件夹查到的：只接受 inbox（收件箱，默认）；sent（已发送）会直接报错，已发送里的邮件不用标已读",
+          ),
         seen: z
           .boolean()
           .optional()

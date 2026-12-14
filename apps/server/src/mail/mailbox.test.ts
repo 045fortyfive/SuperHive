@@ -1710,6 +1710,8 @@ describe("邮箱连接器接进房间", () => {
     expect(partial.message.content).toContain(`${count} 封里改回了 ${MAIL_MARK_BATCH} 封`);
     expect(partial.message.content).toContain("再撤销一次会接着改回剩下的");
     expect(partial.message.content).not.toContain("再做一次");
+    // 断在哪封对人没用：回执不写，工具结果和审计日志里才有
+    expect(partial.message.content).not.toContain("停在");
     // 「原因」单独一行，标点不重复
     expect(partial.message.content).not.toMatch(/[。.]{2}/);
     server.failStoreAt = undefined;
@@ -1830,6 +1832,199 @@ describe("邮箱连接器接进房间", () => {
     expect(mails.slice(30).some((item) => item.seen)).toBe(false);
     await a.close();
     await b.close();
+  });
+
+  it("hive_mail_mark 只认收件箱的 id：传 folder=sent 直接报错（已发送里的邮件不用标已读），什么都不改", async () => {
+    const { server, join, mcp, running, connect } = await start();
+    const rd = await join("rd", "human");
+    const helper = await join("helper", "agent");
+    await connect();
+    const mail = server.deliver({ from: "a@example.com", subject: "收件箱的信" });
+    rd.send({ type: "message.send", clientMessageId: "ask", content: "@helper 把那封标成已读" });
+    await running(helper, "标成已读");
+    const client = await mcp("helper");
+
+    // 工具说明写明只认收件箱的 id，folder 只接受 inbox
+    const tool = (await client.listTools()).tools.find((item) => item.name === "hive_mail_mark")!;
+    expect(tool.description).toContain("只认收件箱的邮件 id");
+    expect(tool.description).toContain("hive_mail_search、hive_mail_read 不传 folder 或传 inbox");
+    expect(JSON.stringify(tool.inputSchema)).toContain("已发送里的邮件不用标已读");
+
+    // 已发送里的 id：不管 ids、all、undo，一律不改
+    for (const args of [
+      { ids: [String(mail.uid)], folder: "sent" },
+      { all: true, folder: "sent" },
+      { undo: true, folder: "sent" },
+    ]) {
+      const refused = await call(client, "hive_mail_mark", args);
+      expect(refused.isError).toBe(true);
+      expect(refused.content[0]!.text).toContain("已发送里的邮件不用标已读");
+      expect(refused.content[0]!.text).toContain("只认收件箱的邮件 id");
+    }
+    expect(mail.seen).toBe(false);
+    expect(server.storeCommands).toHaveLength(0);
+
+    // folder=inbox 和不传一样照常改
+    const inbox = await call(client, "hive_mail_mark", {
+      ids: [String(mail.uid)],
+      folder: "inbox",
+    });
+    expect(inbox.structuredContent).toMatchObject({ status: "done", seen: true, done: 1 });
+    expect(mail.seen).toBe(true);
+    await client.close();
+  });
+
+  it("撤销记录是个小栈：房主整箱标已读后 Agent 改回 1 封未读，撤销两次回到原样；网页带的 at 对不上就不撤", async () => {
+    const { server, api, join, mcp, running, connect } = await start();
+    const rd = await join("rd", "human");
+    const helper = await join("helper", "agent");
+    const mailbox = await connect();
+    const old = server.deliver({ from: "old@example.com", seen: true });
+    const mails = Array.from({ length: 4 }, (_, index) =>
+      server.deliver({ from: `s${index}@example.com`, subject: `#${index}` }),
+    );
+    const flags = () => [old, ...mails].map((item) => item.seen);
+    const original = flags();
+    const lastMark = async () =>
+      (await api("GET", `/api/mail/${mailbox.id}/unread`)).body.lastMark as
+        { seen: boolean; done: number; at: string; agent?: string } | undefined;
+
+    // 房主在网页上整箱标已读
+    const counted = await api("GET", `/api/mail/${mailbox.id}/unread`);
+    await api("POST", `/api/mail/${mailbox.id}/mark`, {
+      all: true,
+      upTo: counted.body.upTo,
+      validity: counted.body.validity,
+    });
+    const ownerMark = (await lastMark())!;
+    expect(ownerMark).toMatchObject({ seen: true, done: 4 });
+    expect(mails.every((item) => item.seen)).toBe(true);
+
+    // Agent 把其中 1 封改回未读：压在上面，不把房主那次挤掉
+    rd.send({ type: "message.send", clientMessageId: "ask", content: "@helper 第二封改回未读" });
+    await running(helper, "第二封改回未读");
+    const client = await mcp("helper");
+    const back = await call(client, "hive_mail_mark", {
+      ids: [String(mails[1]!.uid)],
+      seen: false,
+    });
+    expect(back.structuredContent).toMatchObject({ status: "done", seen: false, done: 1 });
+    expect(mails[1]!.seen).toBe(false);
+    const agentMark = (await lastMark())!;
+    expect(agentMark).toMatchObject({ seen: false, done: 1, agent: "helper" });
+    expect(agentMark.at).not.toBe(ownerMark.at);
+
+    // 网页还显示着房主那次就点了撤销：最上面那次已经换了，不撤，叫人重新看
+    const stale = await api("POST", `/api/mail/${mailbox.id}/mark`, {
+      undo: true,
+      at: ownerMark.at,
+    });
+    expect(stale).toMatchObject({ status: 409, body: { code: "MAIL_UNDO_CHANGED" } });
+    expect(JSON.stringify(stale.body)).toContain("上一次已经变了");
+    expect(mails[1]!.seen).toBe(false);
+    expect(await lastMark()).toEqual(agentMark);
+
+    // 撤第一次：撤 Agent 改的那 1 封（改回已读），露出房主那次
+    const first = await api("POST", `/api/mail/${mailbox.id}/mark`, {
+      undo: true,
+      at: agentMark.at,
+    });
+    expect(first.body).toMatchObject({ seen: true, total: 1, done: 1 });
+    expect(mails.every((item) => item.seen)).toBe(true);
+    expect(await lastMark()).toEqual(ownerMark);
+
+    // 撤第二次：房主整箱标的 4 封改回未读，和一开始一模一样
+    const second = await api("POST", `/api/mail/${mailbox.id}/mark`, {
+      undo: true,
+      at: ownerMark.at,
+    });
+    expect(second.body).toMatchObject({ seen: false, total: 4, done: 4 });
+    expect(flags()).toEqual(original);
+    expect(await lastMark()).toBeUndefined();
+    expect((await api("POST", `/api/mail/${mailbox.id}/mark`, { undo: true })).body).toMatchObject({
+      code: "MAIL_NOTHING_TO_UNDO",
+    });
+    await client.close();
+  });
+
+  it("Agent 申请撤销、批准前又有人改了已读：批了也不撤（撤的不是申请时那次），回执写明上一次已经变了", async () => {
+    const { server, api, join, mcp, running, connect } = await start();
+    const rd = await join("rd", "human");
+    const helper = await join("helper", "agent");
+    const mailbox = await connect();
+    const mails = Array.from({ length: 60 }, (_, index) =>
+      server.deliver({ from: `s${index}@example.com`, subject: `#${index}` }),
+    );
+    await api("POST", `/api/mail/${mailbox.id}/mark`, { all: true });
+    rd.send({ type: "message.send", clientMessageId: "ask", content: "@helper 撤销刚才的已读" });
+    await running(helper, "撤销刚才的已读");
+    const client = await mcp("helper");
+    const asked = await call(client, "hive_mail_mark", { undo: true });
+    expect(asked.structuredContent).toMatchObject({ status: "waiting_approval", total: 60 });
+
+    // 批准前又到了 1 封，房主在网页上又整箱标了一次：最上面换成了这 1 封的那次
+    const late = server.deliver({ from: "late@example.com" });
+    await api("POST", `/api/mail/${mailbox.id}/mark`, { all: true });
+    expect(late.seen).toBe(true);
+    rd.send({
+      type: "question.answer",
+      questionMessageId: asked.structuredContent!.questionMessageId,
+      selected: ["A"],
+      clientMessageId: "allow-undo",
+    });
+    const receipt = await until(() =>
+      rd.events.find(
+        (event) =>
+          event.type === "message.created" &&
+          event.message.kind === "receipt" &&
+          event.message.content.includes("没有改"),
+      ),
+    );
+    expect(receipt.message.content).toContain("上一次已经变了");
+    expect([...mails, late].every((item) => item.seen)).toBe(true);
+    // 记录都还在：最上面是后来那 1 封
+    expect((await api("GET", `/api/mail/${mailbox.id}/unread`)).body.lastMark).toMatchObject({
+      done: 1,
+    });
+    await client.close();
+  });
+
+  it("撤销最多记最近 5 次，一次撤一次；收件箱重建过整个栈一起清掉", async () => {
+    const { server, api, join, connect } = await start();
+    await join("rd", "human");
+    const mailbox = await connect();
+    // 6 次整箱标已读，每次只有新到的 1 封
+    const mails: ReturnType<typeof server.deliver>[] = [];
+    for (let index = 0; index < 6; index++) {
+      mails.push(server.deliver({ from: `s${index}@example.com` }));
+      expect((await api("POST", `/api/mail/${mailbox.id}/mark`, { all: true })).body).toMatchObject(
+        { done: 1 },
+      );
+    }
+    expect(mails.every((item) => item.seen)).toBe(true);
+    // 最近 5 次按从新到旧撤回去；最早那次已经不记得了
+    for (let index = 5; index >= 1; index--) {
+      const undone = await api("POST", `/api/mail/${mailbox.id}/mark`, { undo: true });
+      expect(undone.body).toMatchObject({ seen: false, done: 1 });
+      expect(mails[index]!.seen).toBe(false);
+      expect(mails.slice(0, index).every((item) => item.seen)).toBe(true);
+    }
+    expect((await api("POST", `/api/mail/${mailbox.id}/mark`, { undo: true })).status).toBe(409);
+    expect(mails[0]!.seen).toBe(true);
+
+    // 再记两次，收件箱重建过：数未读时发现 UIDVALIDITY 变了，两次都不再记得
+    for (const item of mails.slice(1, 3)) {
+      await api("POST", `/api/mail/${mailbox.id}/mark`, { all: true, upTo: item.uid });
+    }
+    expect(await api("GET", `/api/mail/${mailbox.id}/unread`)).toMatchObject({
+      body: { lastMark: { done: 1 } },
+    });
+    server.validity = 8n;
+    expect((await api("GET", `/api/mail/${mailbox.id}/unread`)).body.lastMark).toBeUndefined();
+    server.validity = 7n;
+    expect((await api("POST", `/api/mail/${mailbox.id}/mark`, { undo: true })).body).toMatchObject({
+      code: "MAIL_NOTHING_TO_UNDO",
+    });
   });
 
   it("清空房间时挂着的代发申请作废：到期、发信途中清空都不会让 Server 崩", async () => {

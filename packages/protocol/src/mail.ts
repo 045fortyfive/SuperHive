@@ -243,6 +243,8 @@ export type MailMessageView = {
 export const MAIL_MARK_DIRECT_MAX = 50;
 /** hive_mail_mark 一次最多指定几封 */
 export const MAIL_MARK_MAX_IDS = 1000;
+/** 每个邮箱记着最近几次改的已读：撤销一次撤最上面那次，可以一步一步往回撤这么多次 */
+export const MAIL_UNDO_DEPTH = 5;
 
 /**
  * 收件箱现在有几封未读（只读打开，不改任何标记）。upTo 是其中最大的邮件 id：
@@ -252,7 +254,10 @@ export type MailUnreadResponse = {
   validity: string;
   unread: number;
   upTo: number;
-  /** 这台 Server 开着期间，这个邮箱上一次改的已读（「全部标为已读」或 Agent 的 hive_mail_mark；重启后不记得），撤销用 */
+  /**
+   * 这台 Server 开着期间，这个邮箱最近一次改的已读（「全部标为已读」或 Agent 的 hive_mail_mark；重启后不记得），撤销用。
+   * 最近的几次都记着（最多 MAIL_UNDO_DEPTH 次），这里只给最上面那次：撤销了它，下一次再显示更早的那次
+   */
   lastMark?: MailLastMark;
 };
 
@@ -278,7 +283,16 @@ export const markMailRequestSchema = z.union([
       validity: mailValiditySchema.optional(),
     })
     .strict(),
-  z.object({ undo: z.literal(true) }).strict(),
+  z
+    .object({
+      undo: z.literal(true),
+      /**
+       * 网页上显示的那一次（lastMark.at）：撤销时最上面那条已经换了（Agent 又改了几封、别处已经撤过），
+       * Server 不撤，叫人重新看一眼；不给就撤最上面那条
+       */
+      at: z.string().min(1).max(64).optional(),
+    })
+    .strict(),
 ]);
 export type MarkMailRequest = z.infer<typeof markMailRequestSchema>;
 

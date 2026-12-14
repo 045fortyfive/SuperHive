@@ -242,6 +242,7 @@ import {
   replySubject,
   type MailClients,
   type MailDraft,
+  type MailFolder,
 } from "./mail/mailbox.js";
 import type { StoredMailbox } from "./mail/mail-store.js";
 import type { ImChannelDriver } from "./im/types.js";
@@ -4640,9 +4641,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     };
   }
 
-  /** Agent 用 hive_mail_mark 改已读时的参数（ids、all、undo 三选一） */
+  /** Agent 用 hive_mail_mark 改已读时的参数（ids、all、undo 三选一）；folder 只认收件箱 */
   type AgentMailMark = {
     mailbox?: string | undefined;
+    folder?: MailFolder | undefined;
     ids?: string[] | undefined;
     all?: boolean | undefined;
     undo?: boolean | undefined;
@@ -4683,7 +4685,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
    * - 指定的不超过 MAIL_MARK_DIRECT_MAX 封：直接改，记审计日志，结果交回 Agent。
    * - 更多的、整个收件箱的未读、撤销上一次整批的（超过同样的封数时）：和代发邮件一样，
    *   在房间里发「允许 / 拒绝」给邮箱的主人，批了才由服务端改，结果以回执写回房间。
-   *   整箱的按申请时数到的那些算（只到当时最大的那封），批准前才到的新邮件不会被一起标掉。
+   *   整箱的按申请时数到的那些算（只到当时最大的那封），申请之后才到的新邮件不会被一起标掉。
    */
   /**
    * 同一个任务（按整条委派链最上面那条消息算）里 Agent 已经直接改掉的封数：拆成好几次、每次 50 封以内，
@@ -4703,6 +4705,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     const { parent, invocation } = mailTask(agent);
     // 每次 hive_invoke 都有一条新的触发消息：按整条委派链最上面那条算，委派出去分头改也是同一个任务
     const taskId = [invocation, ...database.invocationAncestors(invocation.id)].at(-1)!.messageId;
+    // 已发送和收件箱的邮件 id 是两套：拿已发送里的 id 来改，改到的是收件箱里 id 相同的另一封
+    if (input.folder === "sent") {
+      throw new HiveError("MAIL_MARK_SENT", serverText("error.mail.markSentFolder"));
+    }
     const mailbox = mailHub.pick(agent.roomId, input.mailbox);
     const picked = [input.ids !== undefined, input.all === true, input.undo === true].filter(
       Boolean,
@@ -4775,7 +4781,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     if (!last || last.validity !== counted.validity) {
       throw new HiveError("MAIL_MESSAGE_MOVED", serverText("error.mail.markValidity"));
     }
-    if (last.done <= MAIL_MARK_DIRECT_MAX) return direct({ undo: true }, "undo");
+    // 带上看到的那一次：数未读的这会儿又有人改了，栈顶换了就不撤
+    if (last.done <= MAIL_MARK_DIRECT_MAX) return direct({ undo: true, at: last.at }, "undo");
     return requestMailMark(agent, parent, mailbox, {
       kind: "undo",
       seen: !last.seen,
@@ -4877,11 +4884,6 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           failed(new HiveError("MAIL_NONE", serverText("error.mail.noMailbox")));
           return;
         }
-        // 撤销的必须还是申请时那一次：中间又整批改过，就不撤（卡片上写的封数对不上了）
-        if (plan.kind === "undo" && mailHub.lastMark(current)?.at !== plan.at) {
-          failed(new HiveError("MAIL_NOTHING_TO_UNDO", serverText("error.mail.markNothingToUndo")));
-          return;
-        }
         const work =
           plan.kind === "ids"
             ? mailHub.mark(current, {
@@ -4897,7 +4899,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
                   validity: plan.validity,
                   agent: agent.username,
                 })
-              : mailHub.mark(current, { undo: true, agent: agent.username });
+              : // 撤销的必须还是申请时那一次：中间又改过、撤过，栈顶换了就不撤（卡片上写的封数对不上了）
+                mailHub.mark(current, { undo: true, at: plan.at, agent: agent.username });
         void work.then(
           (result) => {
             mailAudit(
@@ -4917,7 +4920,6 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
                   action: markAction(result.seen),
                   total: result.total,
                   done: result.done,
-                  at: result.stoppedAt ?? "-",
                   error: result.error,
                 }),
               );
@@ -7354,9 +7356,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     MAIL_MESSAGE_NOT_FOUND: 404,
     MAIL_MESSAGE_MOVED: 410,
     MAIL_FAILED: 502,
-    // 整批改已读：这个邮箱正在改 / 没有可撤销的
+    // 整批改已读：这个邮箱正在改 / 没有可撤销的 / 要撤的那次已经不是最近一次了
     MAIL_BUSY: 409,
     MAIL_NOTHING_TO_UNDO: 409,
+    MAIL_UNDO_CHANGED: 409,
     MAIL_WRONG_PROVIDER: 400,
     MAIL_LOGIN_FAILED: 400,
     NOT_A_MEMBER: 400,
@@ -7593,7 +7596,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
 
   /**
    * 「全部标为已读」（只到数未读时最大的那封，之后到的不算）和「撤销」：真的写回邮箱服务器，只动收件箱。
-   * 中途断了照样回 200，带上 error 和已经改好的封数，网页写明停在哪、可以接着标
+   * 中途断了照样回 200，带上 error 和已经改好的封数，网页写明改好了几封、可以接着标
    */
   app.post<{ Params: { id: string } }>("/api/mail/:id/mark", async (request, reply) => {
     if (!adminOnly(request, reply)) return reply;
@@ -7610,7 +7613,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       const result = await mailHub.mark(
         mailbox,
         "undo" in body.data
-          ? { undo: true }
+          ? { undo: true, ...(body.data.at ? { at: body.data.at } : {}) }
           : {
               seen: true,
               all: { upTo: body.data.upTo },
