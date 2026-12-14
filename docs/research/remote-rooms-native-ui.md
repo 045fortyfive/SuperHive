@@ -657,44 +657,70 @@ D 抽 RoomWorkspace（2 天，不等块 0）─▶ E 只读界面和入口（2.5
 
 全放在新目录 `apps/server/src/remote/` 里，只在 `local-routes.ts` 加一行注册（挨着 995 行的 `registerGuestRoomsRoutes`）。
 
-- **`remote/peers.ts`**：连对方的底子，C 和第三步之后的 Agent 工具也用。第一天先单独合进去，接口照这个写：
+- **`remote/peers.ts`**：连对方的底子，C 和第三步之后的 Agent 工具也用。第一天先单独合进去，实际的接口（比原先的草稿多了几项，标了「新」）：
+
   ```ts
-  // remoteKeyOf(origin) 在 remote/remote-key.ts（块 0 已经有了），从那里引
+  export { remoteKeyOf }; // 从 remote/remote-key.ts 转出来，两处引都行
   export type PeerInfo = {
     key: string;
     origin: string;
-    version?: string;
+    version?: string; // 新版在 meta 最外层，0.9.6、0.9.7 取 feedback.version
     hiveId?: string;
     tier: RemoteTier;
-    features: string[];
+    features: string[]; // 对方报的原样留着，用 knownFederationFeatures 取认识的
     checkedAt: number;
   };
+  /** 新：连不上、不让连时抛的都是它，转接层按 code 回网页 */
+  export class PeerError extends Error {
+    readonly code: PeerErrorCode; // 见下
+    readonly status?: number; // REDIRECT、BAD_RESPONSE、TOO_LARGE 时对方回的状态
+  }
+  /** 新：按 /api/meta 定档位，单独拿出来方便测 */
+  export function tierOfMeta(meta): RemoteTier;
   export class RemotePeers {
     constructor(options: {
       store: GuestRoomsStore;
       /** 本机 Hive 正在听的端口：不连自己 */
-      selfPorts: () => number[];
+      selfPorts: () => readonly number[];
       now?: () => number;
+      // 新，都是测试用的：解析主机名、本机网卡地址、每个请求多带的头（test-pair 用它带 x-forwarded-for）、
+      // 超时（默认 10 秒）、每台每秒最多几个请求（默认 10）
+      resolve?;
+      localAddresses?;
+      headers?;
+      timeoutMs?;
+      requestsPerSecond?;
     });
     /** 编号对应的那台：guest-rooms.json 里有、有令牌、不是 ended；否则 undefined */
     byKey(key: string): GuestRecord | undefined;
-    /** 问对方 /api/meta 定档位：连上时问一次，10 分钟内用缓存 */
+    /**
+     * 问对方 /api/meta 定档位：10 分钟内用缓存，fresh 时重问，同一台同时只问一次。
+     * 没有访客令牌的直接是 legacy、不发请求；身份结束的抛 ENDED；回的不像 Hive 的抛 BAD_RESPONSE
+     */
     info(key: string, options?: { fresh?: boolean }): Promise<PeerInfo>;
-    /** 带访客令牌发一个请求：地址检查、固定 IP、不跟跳转、10 秒超时、超过 maxBytes 就断 */
+    /** 带访客令牌发一个请求：地址检查、固定 IP、不跟跳转、超时、超过 maxBytes 就断；回包按 JSON 解析，空的是 undefined */
     request(
       key: string,
       path: string,
       init: { method: "GET" | "PUT" | "POST"; body?: unknown; maxBytes: number },
     ): Promise<{ status: number; body: unknown }>;
-    /** 取附件：边收边给，超过 maxBytes 就断 */
+    /** 取附件：拿到响应头就交出去，正文边收边给，超过 maxBytes 正文流出错 */
     stream(key: string, path: string, maxBytes: number): Promise<Response>;
-    /** 连对方 /ws：同样的地址检查，followRedirects: false */
+    /** 连对方 /ws：同样的地址检查，不跟跳转，握手超时，连上（open）才交出去；error 已经兜住，断开看 close */
     openSocket(key: string): Promise<WebSocket>;
-    /** 身份结束、忘掉服务器时：断开这台的所有连接，清附件缓存 */
+    /** 新：这台现在开着几条 openSocket 开的连接 */
+    openSockets(key: string): number;
+    /** 新：purge 时要一起清的（附件缓存、C 的后台连接）登记在这里；返回取消登记 */
+    onPurge(listener: (key: string) => void): () => void;
+    /** 身份结束、忘掉服务器时：断开这台的所有连接（关闭码 4401），清能力缓存，通知 onPurge 登记的 */
     purge(key: string): void;
   }
   ```
-- **`remote/address-guard.ts`**：解析对方的主机名，不连 0.0.0.0、`::`、组播、链路本地（169.254.0.0/16、fe80::/10），不连本机 Hive 正在听的端口；局域网和 127.0.0.1 的其他端口照常能连。这次请求固定用解析出来的 IP：HTTP 用 undici 的 `Agent({ connect: { lookup } })`，WebSocket 用 `ws` 的 `lookup` 选项。
+
+  `PeerErrorCode`：`UNKNOWN_PEER`（编号对不上）、`NO_IDENTITY`（记着但没访客令牌）、`ENDED`、`BAD_PATH`（路径不是这台上的）、`UNRESOLVABLE` / `BLOCKED` / `SELF`（地址检查没过）、`UNREACHABLE`、`TIMEOUT`、`REDIRECT`、`TOO_LARGE`、`BAD_RESPONSE`、`RATE_LIMITED`（每台每秒 10 个，排队超过 2 秒才报）。
+
+  测试用的「假对方」在 `remote/test-pair.ts`：`startPeerHive()` 起一台真的 buildApp，`peer.invite("rd")` 换访客身份，`guestStoreWith` + `remotePeersFor` 得到本机这边的 `RemotePeers`；访客请求、握手都带 `x-forwarded-for`，对方才按「别的电脑来的访客」对待。A、C、E 的服务端测试共用。
+
 - **`remote/whitelist.ts`**：第一步只放行这几个，路径和查询参数逐个校验，回包按 `@superhive/protocol` 校验，对方多给的字段丢掉：
 
   | 网页请求                                                                                 | 本机 Hive 怎么做                                                                                       | 回包上限 |
