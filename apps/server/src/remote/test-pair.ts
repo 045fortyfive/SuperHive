@@ -52,6 +52,12 @@ export type PeerHive = {
   asGuest(guest: PeerGuest, method: string, url: string, body?: unknown): Promise<ApiResult>;
   /** 对方建一个房间 */
   createRoom(id: string, name?: string): Promise<void>;
+  /** 对方房主传一个附件（还没随消息发出），返回附件信息（id、sha256……） */
+  upload(
+    roomId: string,
+    name: string,
+    content: Uint8Array | string,
+  ): Promise<{ id: string; sha256: string; kind: string }>;
   /**
    * 对方房主发一个邀请，访客用它换成身份（同名再换会加到原来的身份上）。
    * invite 是邀请的其他选项（allowAgents、showTrace、showFiles……）
@@ -123,6 +129,22 @@ export async function startPeerHive(options: Partial<BuildAppOptions> = {}): Pro
     if (created.status >= 300) throw new Error(`对方建房间失败：${created.status}`);
   };
 
+  const upload: PeerHive["upload"] = async (roomId, name, content) => {
+    const form = new FormData();
+    form.append(
+      "file",
+      new Blob([typeof content === "string" ? content : new Uint8Array(content)]),
+      name,
+    );
+    const response = await fetch(`${origin}/api/rooms/${roomId}/attachments`, {
+      method: "POST",
+      headers: ownerHeaders,
+      body: form,
+    });
+    if (!response.ok) throw new Error(`对方传附件失败：${response.status}`);
+    return (await response.json()) as { id: string; sha256: string; kind: string };
+  };
+
   const invite: PeerHive["invite"] = async (username, inviteOptions = {}) => {
     const roomId = inviteOptions.roomId ?? "general";
     const created = await owner("POST", `/api/rooms/${roomId}/invites`, {
@@ -184,6 +206,7 @@ export async function startPeerHive(options: Partial<BuildAppOptions> = {}): Pro
     owner,
     asGuest,
     createRoom,
+    upload,
     invite,
     connectGuest,
     connectOwner,
@@ -238,4 +261,69 @@ export function remotePeersFor(
     ...options,
     headers: { ...ANOTHER_COMPUTER, ...options.headers },
   });
+}
+
+/** 本机这台：一台真的 buildApp，guest-rooms.json 里记着给的这几台，连对方带 ANOTHER_COMPUTER */
+export type LocalHive = {
+  app: FastifyInstance;
+  origin: string;
+  port: number;
+  /** 本机房主令牌（/api/local/session 给本机网页的那个，放 x-hive-owner 或 Bearer） */
+  ownerToken: string;
+  /** 本机的接入令牌（joinToken，本机 Agent 拿的就是它）：/remote/… 不认 */
+  joinToken: string;
+  /** 数据目录（guest-rooms.json、remote-cache 都在这里） */
+  dir: string;
+  close(): Promise<void>;
+};
+
+export const LOCAL_JOIN_TOKEN = "local-join-token";
+
+/** 起本机这台：内存数据库、随机端口，guest-rooms.json 在临时目录里，事先记好 records */
+export async function startLocalHive(
+  records: GuestRecord[],
+  options: Partial<BuildAppOptions> = {},
+): Promise<LocalHive> {
+  const dir = mkdtempSync(path.join(tmpdir(), "hive-remote-local-"));
+  const file = path.join(dir, "guest-rooms.json");
+  const store = new GuestRoomsStore(file);
+  for (const entry of [...records].reverse()) store.update(entry.origin, () => entry);
+  const app = await buildApp({
+    databasePath: ":memory:",
+    token: LOCAL_JOIN_TOKEN,
+    staticDir: "/definitely-not-present",
+    guestRoomsFile: file,
+    remotePeers: { headers: { ...ANOTHER_COMPUTER } },
+    // 本机 Agent 用不到，但 /api/local/session 要有它才给本机房主令牌
+    localAgents: {
+      cli: { command: "/usr/bin/node", args: ["/opt/superhive/dist/cli.js"] },
+      serverUrl: "http://127.0.0.1:8787",
+      spawn: () => {
+        throw new Error("测试里不起本机 Agent");
+      },
+      probe: async () => ({ installed: false, version: null }),
+    },
+    ...options,
+  });
+  await app.listen({ host: "127.0.0.1", port: 0 });
+  const port = (app.server.address() as AddressInfo).port;
+  const session = (await app.inject({ method: "GET", url: "/api/local/session" })).json() as {
+    ownerToken?: string;
+  };
+  if (!session.ownerToken) throw new Error("本机没给房主令牌");
+  let closed = false;
+  return {
+    app,
+    origin: `http://127.0.0.1:${port}`,
+    port,
+    ownerToken: session.ownerToken,
+    joinToken: LOCAL_JOIN_TOKEN,
+    dir,
+    close: async () => {
+      if (closed) return;
+      closed = true;
+      await app.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
 }

@@ -1250,6 +1250,54 @@ export const serverTexts = {
     zh: "侧栏里没有这台服务器了，可能已经被忘掉。",
     en: "This server isn't in the sidebar anymore. It may have been forgotten.",
   },
+  "error.remote.ownerOnly": {
+    zh: "只有这台 Hive 的房主能打开别人的房间。",
+    en: "Only the owner of this Hive can open rooms on other Hives.",
+  },
+  "error.remote.notFound": {
+    zh: "这个房间现在打不开：这一版只能查看，不能这样操作。",
+    en: "This can't be done here yet. Rooms on other Hives are view-only for now.",
+  },
+  "error.remote.legacy": {
+    zh: "这台服务器是老版本加入的，只能用原来的方式打开。",
+    en: "This server was joined with an older version. Open it the old way.",
+  },
+  "error.remote.ended": {
+    zh: "你在这台服务器上的身份已经结束了。用新的邀请链接重新加入，或者忘掉这台服务器。",
+    en: "Your access to this server has ended. Join again with a new invite link, or forget this server.",
+  },
+  "error.remote.blocked": {
+    zh: "这台服务器的地址不能连（可能指向了本机 Hive 自己，或者不让连的地址）。",
+    en: "This server's address isn't allowed (it may point to this Hive itself or to a blocked address).",
+  },
+  "error.remote.unreachable": {
+    zh: "连不上这台服务器。它可能关机了，或者不在同一个网络里。",
+    en: "Can't reach this server. It may be off or on a different network.",
+  },
+  "error.remote.timeout": {
+    zh: "这台服务器太久没有回应。",
+    en: "This server took too long to respond.",
+  },
+  "error.remote.badResponse": {
+    zh: "这台服务器回的内容不对，没法显示。",
+    en: "This server sent something unexpected, so it can't be shown.",
+  },
+  "error.remote.tooLarge": {
+    zh: "这台服务器回的内容太大了。",
+    en: "This server's response is too large.",
+  },
+  "error.remote.rateLimited": {
+    zh: "对这台服务器的请求太多了，稍后再试。",
+    en: "Too many requests to this server. Try again shortly.",
+  },
+  "error.remote.unsupported": {
+    zh: "这一版只能直接显示别人房间里的图片，别的附件还不能打开。",
+    en: "Only images from rooms on other Hives can be shown for now.",
+  },
+  "error.remote.mismatch": {
+    zh: "这个附件和对方说的内容对不上，没有打开。",
+    en: "This attachment doesn't match what the server described, so it wasn't opened.",
+  },
   "error.guest.agentNotRenewable": {
     zh: "访客带入的 Agent 跟随访客的期限，请为访客续期。",
     en: "Agents brought in by a guest expire with the guest. Renew the guest instead.",
