@@ -2712,9 +2712,9 @@ describe("IM 推送档位", () => {
       content: "我看了，是缓存问题 @rd",
     });
     const card = await until(() => fake.sent.find((item) => item.rich?.body?.includes("缓存问题")));
-    // 「继续问它」是按钮，换对象、换房间、菜单收进「…」
+    // 「继续问它」是按钮，换对象、换房间、菜单收进「…」；底部写的是接着直接打字会发给谁（不是这张卡片是谁发的）
     expect(card.rich).toMatchObject({
-      footer: "当前：general → rd-codex",
+      footer: "直接打字会发给 rd-codex",
       actions: [{ label: "继续问它", value: { do: "follow", agent: "helper" } }],
       menu: [
         { label: "切换对象", value: { do: "to" } },
@@ -2731,7 +2731,7 @@ describe("IM 推送档位", () => {
     );
     expect(followUpMessage.quote).toMatchObject({ senderName: "helper" });
     expect(followUpMessage.mentions).toEqual(["helper"]);
-    // 「继续问它」：之后不带 @ 的消息发给它，卡片不变
+    // 「继续问它」：之后不带 @ 的消息发给它；这张卡片底部跟着改成「直接打字就是接着问它」，按钮收进「…」最前面
     const tap = (value: Record<string, string>, externalId = fake.sentIds.get(card)!) =>
       fake.events!.onAction!({
         externalId,
@@ -2739,8 +2739,18 @@ describe("IM 推送档位", () => {
         operatorId: "owner-open-id",
         value: { hive: "1", ...value },
       });
-    expect(tap({ do: "follow", agent: "helper" })).toEqual({
+    expect(tap({ do: "follow", agent: "helper" })).toMatchObject({
       toast: { type: "success", text: "之后直接打字就发给 helper" },
+      rich: {
+        footer: "直接打字就是接着问它",
+        actions: [],
+        menu: [
+          { label: "继续问它", value: { do: "follow", agent: "helper" } },
+          { label: "切换对象", value: { do: "to" } },
+          { label: "切换房间", value: { do: "room" } },
+          { label: "菜单", value: { do: "menu" } },
+        ],
+      },
     });
     fake.emit({ text: "再看看" });
     const next = await helper.next(
@@ -3360,6 +3370,8 @@ describe("IM 推送档位", () => {
       label: "切到 #项目 继续",
       value: { do: "goto", room: "proj" },
     });
+    // 底部写的是接着直接打字会进哪（当前房间 general），不是这张卡片的房间
+    expect(result.rich!.footer).toBe("直接打字会发到 general，没选对话对象");
     // 房间消息不画标题栏：名字后面挂橙色「#项目」，灰字里写房间
     const card = renderFeishuCard(result.rich!) as any;
     expect(card.header).toBeUndefined();
@@ -3437,7 +3449,68 @@ describe("IM 推送档位", () => {
       rich: { body: expect.stringContaining("部署好了") },
     });
     expect((gone as any).rich.actions.some((item: any) => item.value.do === "goto")).toBe(false);
+    // 切过去以后底部跟着改成项目
+    expect((gone as any).rich.footer).toBe("直接打字会发到 项目，没选对话对象");
     expect((await api("GET", "/api/rooms/proj/im")).body.connections[0].id).toBe(id);
+  });
+
+  it("卡片底部写接着直接打字会发给谁：就是这张卡片的 Agent 时写「接着问它」，别的房间带房间名，没选对象时按主 Agent 写", async () => {
+    const ctx = await setup({ richCards: true });
+    const { fake, api, helper, assign: assignHere } = ctx;
+    const { assign, reply } = await otherRoom(ctx);
+    let seq = 0;
+    const helperCard = async (text: string) => {
+      const trigger = await assignHere(`@helper ${text}`, `footer-${++seq}`);
+      helper.send({ type: "invocation.report", messageId: trigger.id, status: "running" });
+      helper.send({
+        type: "message.send",
+        clientMessageId: `footer-reply-${seq}`,
+        content: `${text}：好了`,
+        parentMessageId: trigger.id,
+      });
+      return until(() => fake.sent.find((item) => item.text.includes(`${text}：好了`)));
+    };
+    const ompCard = async (text: string) => {
+      const trigger = await assign(`@rd-omp ${text}`, `footer-proj-${++seq}`);
+      await reply(trigger, `${text}：好了`, `footer-proj-reply-${seq}`);
+      return until(() => fake.sent.find((item) => item.text.includes(`${text}：好了`)));
+    };
+    const follow = { label: "继续问它", value: { do: "follow", agent: "helper" } };
+
+    // 没选对话对象、也没主 Agent：直接打字只是发进房间
+    expect((await helperCard("看日志")).rich!.footer).toBe("直接打字会发到 general，没选对话对象");
+
+    // 主 Agent 就是这张卡片的 Agent：直接打字就是接着问它，「继续问它」收进「…」最前面
+    expect((await api("PATCH", "/api/rooms/general", { leadAgent: "helper" })).status).toBe(200);
+    const lead = await helperCard("看配置");
+    expect(lead.rich).toMatchObject({ footer: "直接打字就是接着问它" });
+    expect(lead.rich!.actions ?? []).not.toContainEqual(expect.objectContaining(follow));
+    expect(lead.rich!.menu![0]).toMatchObject(follow);
+    // 别的房间的卡片：写明是哪个房间的主 Agent
+    expect((await ompCard("部署")).rich!.footer).toBe("直接打字会交给 general 的主 Agent helper");
+
+    // 选了对话对象（rd-omp 所在的项目里选它）：项目里它自己的卡片写「接着问它」，general 的卡片写明发到项目的 rd-omp
+    fake.emit({ text: "#项目" });
+    await until(() => fake.sent.find((item) => item.text.includes("已切换到房间「项目」")));
+    fake.emit({ text: "/to rd-omp" });
+    await until(() => fake.sent.find((item) => item.text === "之后不带 @ 的消息都发给 rd-omp。"));
+    expect((await ompCard("回滚")).rich!.footer).toBe("直接打字就是接着问它");
+    const there = await helperCard("看监控");
+    expect(there.rich!.footer).toBe("直接打字会发给 项目 的 rd-omp");
+    expect(there.rich!.actions![0]).toMatchObject(follow);
+
+    // 在那张卡片上点「继续问它」：切回 general、对象换成 helper，这张卡片底部跟着改
+    expect(
+      fake.events!.onAction!({
+        externalId: fake.sentIds.get(there)!,
+        chatId: there.chatId,
+        operatorId: "owner-open-id",
+        value: { hive: "1", ...follow.value },
+      }),
+    ).toMatchObject({
+      toast: { type: "success" },
+      rich: { footer: "直接打字就是接着问它", menu: [follow, ...there.rich!.menu!] },
+    });
   });
 
   it("仅当前房间时其他房间不推；归档的房间不推；同一个 IM 账号接了两个连接只推一次", async () => {

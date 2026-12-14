@@ -396,7 +396,7 @@ describe("飞书卡片", () => {
         { label: "切换房间", value: { do: "room" } },
         { label: "菜单", value: { do: "menu" } },
       ],
-      footer: "当前：z-code → rd-claude",
+      footer: "直接打字会发给 rd-claude",
       link: { label: "网页查看", url: "http://hive.test/?login=x#z-code" },
       summary: "x",
     }) as any;
@@ -429,7 +429,7 @@ describe("飞书卡片", () => {
     expect(elements.at(-1)).toEqual({
       tag: "markdown",
       content:
-        "<font color='grey'>当前：z-code → rd-claude</font><font color='grey'> · </font>[网页查看](http://hive.test/?login=x#z-code)",
+        "<font color='grey'>直接打字会发给 rd-claude</font><font color='grey'> · </font>[网页查看](http://hive.test/?login=x#z-code)",
       text_size: "notation",
     });
 
@@ -481,7 +481,7 @@ describe("飞书卡片", () => {
         { label: "切到 #Dev 继续", value: { do: "goto", room: "dev" } },
       ],
       menu: [{ label: "切换对象", value: { do: "to" } }],
-      footer: "当前：build → rd-claude",
+      footer: "直接打字会发给 rd-claude",
       link: { label: "网页查看", url: "http://hive.test/#build" },
       otherRoom: { id: "dev", name: "Dev" },
       summary: "x",
@@ -511,7 +511,7 @@ describe("飞书卡片", () => {
       "auto",
     ]);
     expect(footer.columns[0].elements[0].content).toBe(
-      "<font color='grey'>当前：build → rd-claude</font>",
+      "<font color='grey'>直接打字会发给 rd-claude</font>",
     );
     expect(footer.columns[1].elements[0]).toMatchObject({
       text: { content: "继续问它" },
@@ -663,7 +663,7 @@ describe("飞书卡片", () => {
       subtitle: "10:31 – 10:32",
       tone: "digest",
       sections: [section(1, "img_a"), section(2)],
-      footer: "当前：build → agent-2",
+      footer: "直接打字会发给 agent-2",
       menu: [{ label: "菜单", value: { do: "menu" } }],
       link: { label: "网页查看", url: "http://hive.test/#build" },
       summary: "x",
@@ -691,7 +691,7 @@ describe("飞书卡片", () => {
     expect(second.columns).toHaveLength(2);
     expect(secondBody.margin).toBeUndefined();
     expect(footHr.tag).toBe("hr");
-    expect(foot.columns[0].elements[0].content).toContain("当前：build → agent-2");
+    expect(foot.columns[0].elements[0].content).toContain("直接打字会发给 agent-2");
     expect(foot.columns[1].elements[0]).toMatchObject({
       text: { content: "网页查看" },
       behaviors: [{ type: "open_url", default_url: "http://hive.test/#build" }],
@@ -796,7 +796,7 @@ describe("飞书卡片", () => {
       actions: [{ label: "重试", value: { do: "retry" } }],
       menu: [{ label: "菜单", value: { do: "menu" } }],
       more: { placeholder: "更多", actions: [{ label: "x", value: { do: "x" } }] },
-      footer: "当前：general → helper",
+      footer: "直接打字会发给 helper",
       note: "rd 在飞书上点了重试",
       link: { label: "到网页处理 #3", url: "http://hive.test/" },
       resolved: { text: "已重试", ok: true },
@@ -806,7 +806,7 @@ describe("飞书卡片", () => {
     const all = flatten(card.body.elements);
     expect(buttonsOf(card)).toEqual([]);
     expect(all.some((item) => ["overflow", "select_static"].includes(item.tag))).toBe(false);
-    expect(JSON.stringify(card)).not.toContain("当前：");
+    expect(JSON.stringify(card)).not.toContain("直接打字");
     // 按钮那行换成：分隔线 + 一行 [绿色打勾的结论和说明][网页查看]
     const [hr, row] = card.body.elements;
     expect(hr).toEqual({ tag: "hr" });

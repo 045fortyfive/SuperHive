@@ -614,11 +614,29 @@ export const imTexts = {
     en: "Commands: /to pick agent, /room switch room, /auto auto routing, /who who's busy, /level notifications, /scope rooms, /lang language, /help help",
   },
   "im.menu.summary": { zh: "控制面板：{room}", en: "Control panel: {room}" },
-  "im.footer": { zh: "当前：{room} → {name}", en: "Now: {room} → {name}" },
+  // 回复、进度卡片底部那行：写的是你接着直接打字会发给谁，不是这张卡片从哪来（来处在卡片顶上）
+  "im.footer.same": { zh: "直接打字就是接着问它", en: "Just type to keep asking it" },
+  "im.footer.target": { zh: "直接打字会发给 {name}", en: "Typing goes to {name}" },
+  "im.footer.targetIn": {
+    zh: "直接打字会发给 {room} 的 {name}",
+    en: "Typing goes to {name} in {room}",
+  },
+  "im.footer.lead": { zh: "直接打字会交给主 Agent {name}", en: "Typing goes to lead agent {name}" },
+  "im.footer.leadIn": {
+    zh: "直接打字会交给 {room} 的主 Agent {name}",
+    en: "Typing goes to lead agent {name} in {room}",
+  },
+  "im.footer.none": {
+    zh: "直接打字会发到 {room}，没选对话对象",
+    en: "Typing goes to {room}, no agent picked",
+  },
 
   /* ---------- 使用说明卡片 ---------- */
   "im.helpCard.title": { zh: "SuperHive 使用说明", en: "SuperHive help" },
-  "im.helpCard.subtitle": { zh: "当前：{room} → {name}", en: "Now: {room} → {name}" },
+  "im.helpCard.subtitle": {
+    zh: "默认房间：{room} · 对话对象：{name}",
+    en: "Room: {room} · Talking to: {name}",
+  },
   "im.helpCard.noTarget": { zh: "未指定对话对象", en: "no agent picked" },
   "im.helpCard.tag.buttons": { zh: "卡片按钮已开", en: "Card buttons on" },
   "im.helpCard.tag.text": { zh: "文字模式", en: "Text mode" },

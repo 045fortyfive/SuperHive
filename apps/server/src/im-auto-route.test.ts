@@ -640,11 +640,11 @@ describe("飞书私聊免切房间", () => {
     // @ 的 Agent 不在当前房间、只在 zwork：按写的发过去（不是猜的，不能改投）
     await posted("zwork", "@rd-codex 查下订单接口");
     await agents.codex.next((event) => event.type === "agent.mentioned");
-    // 进度卡片底部写的是连接真正的当前房间，不是消息去的房间
+    // 进度卡片底部写的是接着直接打字会进哪：刚和 zwork 说过话（粘住），下一条进 zwork，那里没选对话对象、也没主 Agent
     const taskCard = await until(() =>
       fake.sent.find((item) => item.rich?.steps?.some((step) => step.label.includes("rd-codex"))),
     );
-    expect(taskCard.rich!.footer).toMatch(/^当前：general → /u);
+    expect(taskCard.rich!.footer).toBe("直接打字会发到 zwork，没选对话对象");
 
     fake.emit({ text: "部署脚本还要改吗", externalId: "in-deploy" });
     // zwork 刚说过话（粘住），不问小模型
