@@ -3900,7 +3900,6 @@
   "收件箱有 {0} 封未读": "{0} unread {0|email|emails} in the inbox",
   "收件箱没有未读": "No unread emails in the inbox",
   "重新数": "Count again",
-  "没标完：{0} 封里标好了 {1} 封，停在邮件 {2}": "Not finished: {1} of {0} marked, stopped at email {2}",
   "邮箱服务器没改成。": "The mail server didn't apply the change.",
   "点「接着标」只改剩下的，标好的不会重复改。": "Click Continue to mark the rest. Emails already marked aren't touched again.",
   "接着标": "Continue",
@@ -3908,5 +3907,6 @@
   "{0} {1} 把 {2} 封标为已读": "{0} · {1} marked {2} {2|email|emails} as read",
   "{0} 把 {2} 封标为已读": "{0} · Marked {2} {2|email|emails} as read",
   "{0} {1} 把 {2} 封改回未读": "{0} · {1} marked {2} {2|email|emails} as unread",
-  "{0} 把 {2} 封改回未读": "{0} · Marked {2} {2|email|emails} as unread"
+  "{0} 把 {2} 封改回未读": "{0} · Marked {2} {2|email|emails} as unread",
+  "没标完：{0} 封里标好了 {1} 封": "Not finished: {1} of {0} marked"
 }

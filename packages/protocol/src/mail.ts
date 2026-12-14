@@ -282,7 +282,8 @@ export type MarkMailRequest = z.infer<typeof markMailRequestSchema>;
 
 /**
  * 一次整批改已读的结果。中途断了不报错：带上 error 和 stoppedAt（断在哪封），done 是断之前已经改好的；
- * 再做一次会接着改剩下的，已经改好的不会重复改
+ * 再做一次会接着改剩下的，已经改好的不会重复改。接着上一次没标完的整箱做时，total、done 是连上前面的合计
+ * （人眼里是同一次「全部标为已读」），previous 是前面已经标好的封数
  */
 export type MailMarkResult = {
   mailbox: string;
@@ -293,6 +294,8 @@ export type MailMarkResult = {
   total: number;
   /** 实际改了几封 */
   done: number;
+  /** 接着上一次没标完的整箱做：前面那几次已经标好的封数（已经算进 total、done） */
+  previous?: number;
   /** 收件箱现在还有几封未读（查不到时不带） */
   unread?: number;
   /** 中途断了的原因 */

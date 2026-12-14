@@ -1413,6 +1413,67 @@ describe("邮箱连接器接进房间", () => {
     expect(unread.every((item) => !item.seen)).toBe(true);
   });
 
+  it("整箱标到一半断了、接着标完，算同一次：封数合计，撤销时前后标的一起改回未读", async () => {
+    const { server, api, join, connect } = await start();
+    await join("rd", "human");
+    const mailbox = await connect();
+    const count = MAIL_MARK_BATCH * 2 + 50;
+    const unread = Array.from({ length: count }, (_, index) =>
+      server.deliver({ from: `s${index}@example.com`, subject: `#${index}` }),
+    );
+    const old = server.deliver({ from: "old@example.com", seen: true });
+    const counted = (await api("GET", `/api/mail/${mailbox.id}/unread`)).body as {
+      upTo: number;
+      validity: string;
+    };
+    const markAll = () =>
+      api("POST", `/api/mail/${mailbox.id}/mark`, {
+        all: true,
+        upTo: counted.upTo,
+        validity: counted.validity,
+      });
+
+    // 第二批断了：标好一批
+    server.failStoreAt = server.storeCommands.length + 1;
+    const first = await markAll();
+    expect(first.body).toMatchObject({ total: count, done: MAIL_MARK_BATCH });
+    expect(first.body.error).toBeTruthy();
+    server.failStoreAt = undefined;
+    const late = server.deliver({ from: "late@example.com" });
+
+    // 接着标：只改剩下的，回来的封数连上前面的
+    const rest = await markAll();
+    expect(rest.body).toMatchObject({
+      total: count,
+      done: count,
+      previous: MAIL_MARK_BATCH,
+      unread: 1,
+    });
+    expect(rest.body.error).toBeUndefined();
+    expect(unread.every((item) => item.seen)).toBe(true);
+    expect(late.seen).toBe(false);
+    expect((await api("GET", `/api/mail/${mailbox.id}/unread`)).body.lastMark).toMatchObject({
+      seen: true,
+      done: count,
+    });
+
+    // 撤销：前后两段一起改回未读，原来就已读的、后来到的不动
+    const undone = await api("POST", `/api/mail/${mailbox.id}/mark`, { undo: true });
+    expect(undone.body).toMatchObject({ seen: false, total: count, done: count });
+    expect(unread.every((item) => !item.seen)).toBe(true);
+    expect(old.seen).toBe(true);
+    expect(late.seen).toBe(false);
+
+    // 上一次是标完了的：再标一次是新的一次，不和前面的合在一起
+    await markAll();
+    server.failStoreAt = server.storeCommands.length;
+    unread[0]!.seen = false;
+    const again = await markAll();
+    expect(again.body).toMatchObject({ total: 1, done: 0 });
+    expect(again.body.previous).toBeUndefined();
+    server.failStoreAt = undefined;
+  });
+
   it("Agent 改已读：50 封以内直接改；整箱、更多的、撤销整批的要房主批准，批了才改并回执，拒绝的不改", async () => {
     const { server, join, mcp, running, connect } = await start();
     const rd = await join("rd", "human");

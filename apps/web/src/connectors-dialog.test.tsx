@@ -514,7 +514,7 @@ describe("连接器", () => {
       expect(within(card).queryByRole("button", { name: "撤销这次" })).toBeNull();
       expect(changed).toEqual(["bot@qq.com", "bot@qq.com"]);
 
-      // 中途断了：写明标好几封、停在哪；「接着标」还是照原来数的那些（upTo 不变）
+      // 中途断了：写明标好几封；「接着标」还是照原来数的那些（upTo 不变）
       failNext = true;
       fireEvent.click(within(card).getByRole("button", { name: "全部标为已读" }));
       fireEvent.click(
@@ -522,9 +522,9 @@ describe("连接器", () => {
           name: "全部标为已读",
         }),
       );
-      expect(
-        await within(card).findByText("没标完：12 封里标好了 5 封，停在邮件 106"),
-      ).toBeTruthy();
+      expect(await within(card).findByText("没标完：12 封里标好了 5 封")).toBeTruthy();
+      // 停在哪封（邮件 id）对人没用，不写
+      expect(card.textContent).not.toContain("106");
       expect(within(card).getByText(/邮箱服务器没改成：连接断了/)).toBeTruthy();
       expect(within(card).getByText("收件箱有 7 封未读")).toBeTruthy();
       expect(within(card).queryByRole("button", { name: "全部标为已读" })).toBeNull();

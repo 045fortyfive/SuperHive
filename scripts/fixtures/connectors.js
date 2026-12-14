@@ -161,6 +161,7 @@
         const total = count.unread;
         count.unread -= 600;
         count.lastMark = { seen: true, done: 600, at: new Date().toISOString() };
+        count.unfinished = true;
         return json({
           mailbox: address,
           validity: "7",
@@ -174,10 +175,21 @@
           },
         });
       }
-      const done = count.unread;
+      // 接着上次没标完的：封数连上前面的（和服务端一样算同一次）
+      const previous = count.unfinished ? count.lastMark.done : 0;
+      const done = previous + count.unread;
       count.unread = 0;
+      count.unfinished = false;
       count.lastMark = { seen: true, done, at: new Date().toISOString() };
-      return json({ mailbox: address, validity: "7", seen: true, total: done, done, unread: 0 });
+      return json({
+        mailbox: address,
+        validity: "7",
+        seen: true,
+        total: done,
+        done,
+        ...(previous ? { previous } : {}),
+        unread: 0,
+      });
     }
     const one = /^\/api\/mail\/([^/]+)(\/reconnect)?$/u.exec(url.pathname);
     if (one) {

@@ -63,11 +63,11 @@ Single-email notices pushed to Feishu have a **Read in browser** button that ope
 
 When hundreds or thousands of unread emails have piled up, open the mailbox's card under **Connected** in the Connectors panel and click **Mark all as read** next to "N unread emails in the inbox". A confirmation names the mailbox and the number of emails, and nothing changes until you confirm:
 
-- Only the inbox changes. Archived mail and other folders stay as they are; Gmail's All Mail isn't touched either, only what's in the inbox.
+- Only the inbox changes. Unread mail that's archived or in other folders stays unread. In Gmail only what's in the inbox is marked; unread mail that's archived or only under other labels stays unread. The same email shows as read in All Mail too, because Gmail keeps one read state per email.
 - Only the emails that were there when they were counted are marked. New email that arrives after you click stays unread.
 - The read flag changes on the mail server, so the mail apps on your phone and computer change too. New email notices already in rooms update right away, without a reload.
-- Afterwards the card says when and how many were marked, with an **Undo** button that marks that batch as unread again. It only undoes the most recent change, and Hive Server forgets it after a restart, so the button goes away too.
-- Large inboxes are changed in batches, so thousands of emails don't hang. If it stops partway (the network dropped or the mail server refused), the card says how many were marked and which email it stopped at; click **Continue** to mark only the rest. Emails already marked aren't changed again.
+- Afterwards the card says when and how many were marked, with an **Undo** button that marks that batch as unread again. It only undoes the most recent change; if it stopped partway and you clicked **Continue**, both parts count as one change and are undone together. Hive Server forgets it after a restart, so the button goes away too.
+- Large inboxes are changed in batches, so thousands of emails don't hang. If it stops partway (the network dropped or the mail server refused), the card says how many were marked; click **Continue** to mark only the rest. Emails already marked aren't changed again.
 
 If the unread count can't be read (the mail server isn't responding or the authorization code stopped working), the card says why; click **Count again** to retry.
 

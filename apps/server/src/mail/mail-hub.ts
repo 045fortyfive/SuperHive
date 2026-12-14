@@ -109,10 +109,19 @@ export class MailHub {
   private started = false;
   /** 正在整批改已读的邮箱：同一个邮箱同时只做一批 */
   private readonly marking = new Set<string>();
-  /** 每个邮箱上一次改的已读（整批的、Agent 指定几封的）：撤销用，只在内存里 */
+  /**
+   * 每个邮箱上一次改的已读（整批的、Agent 指定几封的）：撤销用，只在内存里。
+   * all：是不是整箱标的；unfinished：中途断了没标完，下一次整箱标已读算接着做（合在一起撤销）
+   */
   private readonly lastMarks = new Map<
     string,
-    { validity: string; changed: number[]; view: MailLastMark }
+    {
+      validity: string;
+      changed: number[];
+      all: boolean;
+      unfinished: boolean;
+      view: MailLastMark;
+    }
   >();
 
   constructor(private readonly deps: MailHubDeps) {}
@@ -509,10 +518,47 @@ export class MailHub {
       if (input.undo) {
         // 撤销只撤一步：撤完（哪怕只撤了一部分）就不再记得，没撤到的照旧是上一次改成的样子
         this.lastMarks.delete(mailbox.id);
-      } else if (changed.length > 0) {
+        return { mailbox: mailbox.address, ...rest };
+      }
+      // 上一次整箱标已读没标完，这次接着标（网页的「接着标」、Agent 再调一次）：人眼里是同一次，
+      // 封数合计，撤销时连前面标好的一起改回去
+      const resumed =
+        input.all &&
+        last?.all &&
+        last.unfinished &&
+        last.validity === outcome.validity &&
+        last.view.seen === outcome.seen
+          ? last
+          : undefined;
+      if (resumed) {
+        const merged = [...new Set([...resumed.changed, ...changed])].sort((a, b) => a - b);
+        this.lastMarks.set(mailbox.id, {
+          validity: outcome.validity,
+          changed: merged,
+          all: true,
+          unfinished: Boolean(outcome.error),
+          view: {
+            seen: outcome.seen,
+            done: merged.length,
+            at: new Date().toISOString(),
+            ...(input.agent ? { agent: input.agent } : {}),
+          },
+        });
+        const previous = resumed.changed.length;
+        return {
+          mailbox: mailbox.address,
+          ...rest,
+          total: previous + outcome.total,
+          done: merged.length,
+          previous,
+        };
+      }
+      if (changed.length > 0) {
         this.lastMarks.set(mailbox.id, {
           validity: outcome.validity,
           changed,
+          all: Boolean(input.all),
+          unfinished: Boolean(outcome.error),
           view: {
             seen: outcome.seen,
             done: outcome.done,

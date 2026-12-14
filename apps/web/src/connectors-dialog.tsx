@@ -859,7 +859,7 @@ type UnreadState =
  * - 未读数打开面板时数一次（服务端只读打开收件箱），改完、别处改了（mail.flags.changed）再数；不跟着 3 秒刷新，
  *   免得一直连邮箱服务器。
  * - 点了先确认，写明哪个邮箱、几封；只标到数的时候那封，确认之后才到的新邮件不会被一起标掉。
- * - 中途断了写明标好了几封、停在哪，「接着标」只改剩下的。
+ * - 中途断了写明标好了几封（停在哪封对人没用，不写），「接着标」只改剩下的；接着标完的和前面的算同一次，撤销一起撤。
  */
 function MailUnread({
   base,
@@ -873,7 +873,7 @@ function MailUnread({
   const timeOptions = useTimeOptions();
   const [state, setState] = useState<UnreadState>({ kind: "loading" });
   const [busy, setBusy] = useState<"mark" | "undo">();
-  /** 上一次「全部标为已读」没做完：写明停在哪，给「接着标」（照原来数的那些标，之后到的新邮件不算） */
+  /** 上一次「全部标为已读」没做完：写明标好了几封，给「接着标」（照原来数的那些标，之后到的新邮件不算） */
   const [partial, setPartial] = useState<{ result: MailMarkResult; count?: MailUnreadResponse }>();
   const [error, setError] = useState<string>();
 
@@ -1002,10 +1002,9 @@ function MailUnread({
       {partial && (
         <div className="im-problem warning" role="status">
           <strong>
-            {t("没标完：{0} 封里标好了 {1} 封，停在邮件 {2}", {
+            {t("没标完：{0} 封里标好了 {1} 封", {
               0: partial.result.total.toLocaleString(),
               1: partial.result.done.toLocaleString(),
-              2: partial.result.stoppedAt ?? "-",
             })}
           </strong>
           <p>
