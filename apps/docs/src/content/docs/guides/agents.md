@@ -1,6 +1,6 @@
 ---
 title: 接入 Agent：运行时、启动与会话
-description: 从网页手动完成 Agent 接入，了解内置的 Bee 和十六种 CLI 运行时、1–5 个批量启动、本机与远程启动、MCP 选择和房间会话。
+description: 从网页手动完成 Agent 接入，了解内置的 Bee 和十七种 CLI 运行时、1–5 个批量启动、本机与远程启动、MCP 选择和房间会话。
 ---
 
 ## Agent 有什么用
@@ -14,6 +14,7 @@ Agent 是在一台电脑上运行的协作者。Hive 把房间消息交给它，
 | 网页中的 Agent   | 命令中的 provider | 在 Agent 所在电脑上准备                | 典型用途                                 |
 | ---------------- | ----------------- | -------------------------------------- | ---------------------------------------- |
 | Bee（内置）      | `bee`             | 不用装，填一个模型服务的 key           | 装好 Hive 就能用，自选模型（BYOK）       |
+| pi（你自己装的） | `picli`           | 安装 pi，在 pi 里登录或配好 key        | 用你 `~/.pi` 里的模型、扩展、技能和包    |
 | Codex            | `codex`           | 安装并登录 Codex CLI                   | 代码分析、实现、调试                     |
 | Claude Code      | `claude`          | 安装并登录 Claude Code CLI             | 代码分析、实现与工具协作                 |
 | GitHub Copilot   | `copilot`         | 安装并登录 Copilot CLI                 | GitHub 生态中的开发协作                  |
@@ -50,6 +51,26 @@ Bee 是 Hive 自带的编码 Agent：npm 装的 `superhive` 和桌面版都带�
 - **子 Agent**：Bee 自己不开子 Agent，要把一部分活交给别的 Agent，用 Hive 的 `hive_invoke` 委派，结果会作为子任务回执交回来。
 - **联网**：和它自己的命令行一样，开会话时在后台刷新模型表（连不上不影响使用）、安装缺的扩展包。启动 Hive 的环境里设了 `ANTHROPIC_API_KEY`、`OPENAI_API_KEY` 这类变量的，网页上没填 key 的服务商也能用。
 - **权限**：只读档只给读文件和搜索的工具，扩展和 MCP 服务的工具每次调用都要你批；工作区档改文件限在工作目录里（越界的先问你），但 bash 命令不受目录限制，详见[权限档位](/guides/permissions/)。
+
+### 你自己装的 pi：用你 ~/.pi 里的配置和扩展
+
+Bee 就是基于 [pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) 做的，但它是 Hive 自带的一份，数据放在 `~/.superhive/bee`，和你终端里的 pi 互不相干。你本来就在用 pi、在 `~/.pi` 里配好了模型、key、扩展、技能和包，接入时就选「pi」：Hive 跑的是你自己装的 `pi` 命令，用的是你终端里的那一套。
+
+|            | Bee（内置）                                | pi（你自己装的）                                                                                                                     |
+| ---------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| 从哪来     | 随 Hive 安装和升级，不用另装               | 你自己装的 `pi`（npm 包 `@earendil-works/pi-coding-agent`），「设置」→「Agent 运行时」里也能一键安装、升级                           |
+| 版本       | Hive 带的那一版                            | 你装的那一版，最低 1.1.0                                                                                                             |
+| 配置       | `~/.superhive/bee`，在网页上填 key、选模型 | 你的 `~/.pi/agent`（设了 `PI_CODING_AGENT_DIR` 就用那里）：模型、`auth.json`、`settings.json`、扩展、技能、包、`AGENTS.md`、提示模板 |
+| 网页上能改 | 服务商、key、模型、MCP、技能               | 每个 Agent 的模型和思考强度；其余在 pi 里配                                                                                          |
+
+- **接法**：用 pi 的 RPC 模式（`pi --mode rpc`），实测 1.10.0 和 1.1.0，最低要 1.1.0；pi 自己要 Node 22.19 或更新。比 1.1.0 旧的在「版本太旧」一组，升级后才能选。
+- **不改你的 ~/.pi**：Hive 的协作工具（`hive_message_send` 这些）和权限检查放在 Hive 自己目录里的一个小扩展（`~/.superhive/picli/`），每次启动用 `pi -e` 临时挂上，只在这一个 pi 进程里有效；你的 `settings.json`、`mcp.json`、`extensions/` 都不动。连 Hive 用的令牌走环境变量，扩展读完就删，pi 跑的命令拿不到。
+- **模型和 key**：用 pi 里已经配好的。不选模型就用 pi 的默认模型（`settings.json` 的 `defaultProvider`、`defaultModel`）；网页上的模型列表是问你的 pi 要的（只列配好了 key 的）。pi 里一个能用的模型都没有时，这一轮停下，在房间里写明：到终端里运行 `pi`，用 `/login` 登录或配好 API key。
+- **扩展、技能、包**：你在 pi 里装的照常加载，和在终端里一样。扩展弹出的选择、确认、输入框变成房间里的提问。
+- **权限**：和 Bee 一样的三档。只读只给读文件和搜索的工具，扩展、MCP 的工具每次调用都要你批；工作区档改文件限在工作目录里（越界的先问你），bash 命令不受目录限制；完全访问全部放行。Hive 自己的协作工具哪一档都能用。
+- **会话**：用 pi 自己的会话文件，Agent 重启后接着原来的会话。在终端里接着聊：`pi --session <会话 ID>`。会话长了由 pi 自己压缩（和 Bee 一样默认不自动换新）。
+- **常驻指令**：pi 的 RPC 模式没有单独放系统提示的地方，Hive 的规则拼在每段新会话的第一条消息前面。
+- **拿不到 Hive 工具时**：你装了替换 pi 内置 MCP 的扩展，或者 `~/.pi/agent/mcp.json` 里也有一个叫 `hive` 的服务，这个 Agent 就连不上 Hive 的工具（读附件、白板、委派这些都用不了），成员列表里它的状态会标出来、写明原因；它的回复照样由 Hive 发回房间。
 
 ### Gemini CLI 与 agy：登录和 API key
 
@@ -282,16 +303,17 @@ hive join --listen 7443 --name cloud-claude --provider claude
 
 模型和思考强度都按 Agent 单独设置，保存后从下一次回复开始生效，不用重启，也不会改动这台电脑上 CLI 的全局配置。思考强度默认是「跟随 CLI」：不传参数，和没设置时一样。选择框里直接写出 CLI 现在会用哪一档，例如「中 · medium（跟随 CLI）」，下面一行小字写这一档是从哪读的（Claude Code、Codex、Copilot、omp 按各自的配置文件和优先级读）；读不到时写「跟随 CLI（读不到档位）」。
 
-| 运行时           | 怎么传给 CLI                       | 能选的档位                                        |
-| ---------------- | ---------------------------------- | ------------------------------------------------- |
-| Claude Code      | 每轮 `--effort`                    | low、medium、high、xhigh、max                     |
-| Codex            | 每轮 `turn/start` 的 `effort`      | 按模型列出（`model/list`），并标出默认档          |
-| Copilot          | 每轮 `--reasoning-effort`          | none 到 max，按模型列出                           |
-| omp              | ACP 会话的 Thinking 选项           | 按模型列出（`omp models --json`），换模型后跟着变 |
-| Grok Build       | ACP 会话的 `reasoning_effort` 选项 | low～xhigh，按模型列出                            |
-| Kimi Code        | ACP 会话的 `thinking` 选项         | off、low～max，按模型列出                         |
-| DeepSeek Harness | ACP 会话的 `reasoning_effort` 选项 | off、low、high、max                               |
-| Bee（内置）      | 会话的思考档位                     | off～max，按模型给，不推理的模型只有 off          |
+| 运行时           | 怎么传给 CLI                       | 能选的档位                                          |
+| ---------------- | ---------------------------------- | --------------------------------------------------- |
+| Claude Code      | 每轮 `--effort`                    | low、medium、high、xhigh、max                       |
+| Codex            | 每轮 `turn/start` 的 `effort`      | 按模型列出（`model/list`），并标出默认档            |
+| Copilot          | 每轮 `--reasoning-effort`          | none 到 max，按模型列出                             |
+| omp              | ACP 会话的 Thinking 选项           | 按模型列出（`omp models --json`），换模型后跟着变   |
+| Grok Build       | ACP 会话的 `reasoning_effort` 选项 | low～xhigh，按模型列出                              |
+| Kimi Code        | ACP 会话的 `thinking` 选项         | off、low～max，按模型列出                           |
+| DeepSeek Harness | ACP 会话的 `reasoning_effort` 选项 | off、low、high、max                                 |
+| Bee（内置）      | 会话的思考档位                     | off～max，按模型给，不推理的模型只有 off            |
+| pi（你自己装的） | 会话的思考档位                     | 同 Bee；「跟随 CLI」读 pi 的 `defaultThinkingLevel` |
 
 OpenCode、Gemini CLI、agy、Qoder CLI、Qwen Code、CodeBuddy、Kiro CLI 和 OpenClaw 不支持，这几种 Agent 的设置里不显示思考强度。换模型时，原来的档位新模型不支持的，自动降到新模型支持的、不高于原档的最高一档。已选的档位当前模型不支持时，设置里会标出来；omp 这一轮按原来的强度跑，并在执行状态里写明原因。失败的任务点「换个模型重试」时，也可以只换思考强度，或者模型和强度一起换，只对这一次生效。每轮实际用的强度会显示在任务详情的「本轮用量」里。
 
@@ -325,7 +347,7 @@ Codex、Claude Code 的额外 MCP 可选择加载；`hive` 始终加载。MCP �
 
 - **内置的 Bee**：排在最前面，写「内置」，随 Hive 安装和升级，没有「升级」「安装」按钮；还没配 key 时卡片直接展开配置。
 - **已安装的 Agent CLI**：列出每个 CLI 的版本、最新版、安装位置和安装方式。点「升级」或「安装」会先显示要执行的完整命令，确认后才运行。不同 CLI 可以同时升级，最多同时跑 3 个，多的排队；同一个 CLI 同一时间只跑一个。命令连续 3 分钟没有任何输出就算卡住，会被停掉；超过 15 分钟没结束也会停掉。失败的那一项可以展开完整输出，也可以单独「再试一次」。
-- **版本太旧**：比 Hive 能接的最低版本还旧的 CLI（目前 Codex 0.105.0、Kimi Code 2.5.0、Qwen Code 0.16.0、CodeBuddy 2.121.0、Kiro CLI 3.1.0），卡片上写明「X 的版本是 a，需要 b 或更新」，即使查到的最新版就是装着的这版也给「升级」；接入向导里它排在「版本太旧」一组，不能选，升级好就能选。已经在跑的这类 Agent 每一轮先看一眼版本，太旧就在房间里说明怎么升级，不会以看不懂的协议错误失败；升级后下一轮就能用，不用重启。
+- **版本太旧**：比 Hive 能接的最低版本还旧的 CLI（目前 Codex 0.105.0、Kimi Code 2.5.0、Qwen Code 0.16.0、CodeBuddy 2.121.0、Kiro CLI 3.1.0、pi 1.1.0），卡片上写明「X 的版本是 a，需要 b 或更新」，即使查到的最新版就是装着的这版也给「升级」；接入向导里它排在「版本太旧」一组，不能选，升级好就能选。已经在跑的这类 Agent 每一轮先看一眼版本，太旧就在房间里说明怎么升级，不会以看不懂的协议错误失败；升级后下一轮就能用，不用重启。
 - **升级到哪一处**：按这个 CLI 是怎么装的来定，Mac 和 Windows 都一样。官方安装器装的用它自带的升级命令；npm（包括 nvm）装的用同一处的 npm 装回原处；Homebrew、pnpm、bun、Volta 装的用对应的包管理器。认不出是怎么装的就不执行，只给一条可以复制到终端里运行的命令。Windows 上 CLI 正在运行时文件会被占用，因此升级失败时会提示先停掉用它的 Agent、关掉开着它的终端，再试一次。
 - **怎么找到 CLI**：Mac、Linux 上按登录 shell 的 PATH 找，再看常见的安装目录（nvm 先看 default 版本，其余按版本从新到旧）。接入向导、拉起本机 Agent、把 Agent 带进别人的房间都用这同一份结果，这里显示装了，接入时就找得到。找到了命令、运行 `--version` 却失败的标「跑不起来」，写明路径和原因，可以「重新安装」；安装命令跑完了、装上的那份却跑不起来，也算安装失败。环境里有 `ANTHROPIC_API_KEY`、运行时配置里又没填 key 时，Claude Code 的卡片上提示会按 API key 计费。
 - **跑着不会换版本**：Hive 拉起 Kimi Code、Grok Build、agy、CodeBuddy、Kiro CLI 时关掉它们自己的自动更新，升级都走这里的「升级」，任务做到一半不会被换掉 CLI；你在环境里自己设过这些开关的，照你设的来。在 Claude Code、Codex 的终端里启动 Hive 时，那个会话的环境变量（`CLAUDECODE`、`CODEX_THREAD_ID` 等）不会带给 Hive 拉起的 Agent。

@@ -32,6 +32,7 @@ let tooOld: Partial<Record<string, { required: string; current: string }>> = {};
 const providersWithout = (...missing: string[]): LocalProviderInfo[] =>
   (
     [
+      "picli",
       "codex",
       "claude",
       "copilot",
@@ -188,13 +189,13 @@ describe("agent setup step 1: providers", () => {
     ).toEqual(["bee"]);
     expect(builtin.textContent).toContain("Hive 自带，不用另装");
 
-    // 第三方 CLI：装了的 14 个，标出个数；没有 Bee，也没有没装的
+    // 第三方 CLI：装了的 15 个（含用户自己装的 pi），标出个数；没有 Bee，也没有没装的
     const clis = screen.getByRole("group", { name: "第三方 CLI" });
     const cliRadios = within(clis).getAllByRole("radio");
-    expect(cliRadios).toHaveLength(14);
+    expect(cliRadios).toHaveLength(15);
     expect(cliRadios.some((radio) => radio.dataset.provider === "bee")).toBe(false);
     expect(cliRadios.some((radio) => radio.dataset.provider === "grok")).toBe(false);
-    expect(clis.querySelector(".provider-group-count")?.textContent).toBe("14");
+    expect(clis.querySelector(".provider-group-count")?.textContent).toBe("15");
     expect(clis.textContent).toContain("已经装好");
 
     // 未安装：不是单选项，个数也标出来
@@ -211,10 +212,10 @@ describe("agent setup step 1: providers", () => {
     const bee = within(group).getByRole("radio", { name: /^Bee/ });
     fireEvent.click(bee);
     bee.focus();
-    // 内置的 Bee → 第三方的第一个 Codex
+    // 内置的 Bee → 第三方的第一个：用户自己装的 pi（紧挨着 Bee，好对照）
     fireEvent.keyDown(bee, { key: "ArrowDown" });
-    expect(chosenLog).toEqual(["bee", "codex"]);
-    expect((document.activeElement as HTMLElement).dataset.provider).toBe("codex");
+    expect(chosenLog).toEqual(["bee", "picli"]);
+    expect((document.activeElement as HTMLElement).dataset.provider).toBe("picli");
     // 往回绕：Bee 的上一个是第三方的最后一个装了的 Kiro CLI（没装的 OpenClaw 跳过）
     fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
     fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
@@ -265,7 +266,7 @@ describe("agent setup step 1: providers", () => {
     const group = screen.getByRole("radiogroup");
     const radios = within(group).getAllByRole("radio");
     // 内置的 Bee 排第一、恒为已装
-    expect(radios).toHaveLength(16);
+    expect(radios).toHaveLength(17);
     expect(radios[0]!.textContent).toContain("Bee");
     expect(within(group).queryByRole("radio", { name: /OpenClaw/ })).toBeNull();
     // 默认停在第一个装了的上，没有选中任何一个
@@ -306,9 +307,9 @@ describe("agent setup step 1: providers", () => {
     );
     expect(await hoverTooltip(reason)).toContain("Consider adding one of the following versions");
     expect(card.textContent).toContain("跑不起来");
-    // 装了的都算在「第三方 CLI」的个数里：14 个能选 + 1 个跑不起来
-    expect(within(clis).getAllByRole("radio")).toHaveLength(14);
-    expect(clis.querySelector(".provider-group-count")?.textContent).toBe("15");
+    // 装了的都算在「第三方 CLI」的个数里：15 个能选 + 1 个跑不起来
+    expect(within(clis).getAllByRole("radio")).toHaveLength(15);
+    expect(clis.querySelector(".provider-group-count")?.textContent).toBe("16");
     // 不在「未安装」里，也不给「安装」
     const missing = screen.getByRole("group", { name: "未安装" });
     expect(missing.querySelector('[data-provider="codex"]')).toBeNull();
@@ -329,9 +330,9 @@ describe("agent setup step 1: providers", () => {
     const claude = within(clis).getByRole("button", { name: "配置 Claude Code" });
     expect(within(clis).getByRole("button", { name: "配置 Codex CLI" })).toBeTruthy();
     expect(within(clis).queryByRole("button", { name: "配置 Gemini CLI" })).toBeNull();
-    // 不套在单选项里（按钮里不能有按钮），单选项照样是 15 个
+    // 不套在单选项里（按钮里不能有按钮），单选项照样是 16 个
     expect(claude.closest('[role="radio"]')).toBeNull();
-    expect(within(clis).getAllByRole("radio")).toHaveLength(15);
+    expect(within(clis).getAllByRole("radio")).toHaveLength(16);
     // 悬停说清能配什么
     expect(await hoverTooltip(claude)).toBe("配置 Claude Code：模型、供应商、MCP、技能");
     fireEvent.click(claude);
@@ -362,7 +363,7 @@ describe("agent setup step 1: providers", () => {
     // 在最上面那一行，排在所有单选项前面；它自己不是单选项，点了也不选中
     const group = screen.getByRole("radiogroup");
     const radios = within(group).getAllByRole("radio");
-    expect(radios).toHaveLength(15);
+    expect(radios).toHaveLength(16);
     expect(radios.some((radio) => radio.textContent?.includes("Bee"))).toBe(false);
     expect(bee.compareDocumentPosition(radios[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(radios[0]!.getAttribute("tabindex")).toBe("0");
@@ -381,6 +382,7 @@ describe("agent setup step 1: providers", () => {
   it("says which Node the built-in Bee needs, still on top when nothing else is installed", () => {
     setup({
       missing: [
+        "picli",
         "codex",
         "claude",
         "copilot",
@@ -590,11 +592,11 @@ describe("agent setup step 1: providers", () => {
     );
     expect(where("kimi")).toEqual([outdated]);
     expect(where("openclaw")).toEqual([missing]);
-    // 能选的只有装了、跑得起来、版本也够新的：16 个里去掉没装、跑不起来、太旧的各 1 个
+    // 能选的只有装了、跑得起来、版本也够新的：17 个里去掉没装、跑不起来、太旧的各 1 个
     const radios = within(clis).getAllByRole("radio");
-    expect(radios).toHaveLength(13);
+    expect(radios).toHaveLength(14);
     expect(radios.map((radio) => radio.dataset.provider)).not.toContain("kimi");
-    expect(clis.querySelector(".provider-group-count")?.textContent).toBe("14");
+    expect(clis.querySelector(".provider-group-count")?.textContent).toBe("15");
     await within(missing).findByRole("button", { name: "安装 OpenClaw" });
   });
 

@@ -122,6 +122,15 @@ export const TOOLS: Record<AgentCliTool, ToolSpec> = {
   },
   // Kiro CLI 不在 npm 上：官方脚本装单个原生程序到 ~/.local/bin/kiro-cli，`kiro-cli update` 自升级
   kiro: { name: "Kiro CLI", officialUpdate: "update", prefersOfficial: true, command: "kiro-cli" },
+  // 用户自己装的 pi（命令 pi，和内置的 Bee 无关）：官方就是 npm 装（要 Node 22.19+）；`pi update` 自升级，
+  // 还认得老包名 @mariozechner/pi-coding-agent 装的、换成新包名，所以优先用它
+  picli: {
+    name: "pi",
+    package: "@earendil-works/pi-coding-agent",
+    officialUpdate: "update",
+    prefersOfficial: true,
+    command: "pi",
+  },
 };
 
 /** 在 PATH 上找的命令名 */

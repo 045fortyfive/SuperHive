@@ -47,6 +47,7 @@ import { createQoderResponder } from "./qoder-client.js";
 import { createQwenResponder } from "./qwen-client.js";
 import { createCodebuddyResponder } from "./codebuddy-client.js";
 import { createKiroResponder } from "./kiro-client.js";
+import { createPiCliResponder } from "./pi-cli-client.js";
 import { agentCliVersionGap } from "./cli-min-versions.js";
 import { CliVersionGate, cliTooOldMessage, isGatedCli } from "./cli-version-gate.js";
 import { createOpenCodeResponder } from "./opencode-client.js";
@@ -106,8 +107,9 @@ SuperHive Agent
   --room ID         只加入指定房间；省略时加入服务器上所有未归档房间，
                     并自动跟随房间的新建与归档
   --provider NAME   codex、claude、copilot、openclaw、opencode、omp、gemini、agy、grok、
-                    qoder、qodercn、kimi、dsh、qwen、codebuddy、kiro 或 bee
-                    （默认 codex；bee 是 Hive 内置的 Agent，不用另装 CLI，key 在 ~/.superhive/bee）
+                    qoder、qodercn、kimi、dsh、qwen、codebuddy、kiro、picli 或 bee
+                    （默认 codex；bee 是 Hive 内置的 Agent，不用另装 CLI，key 在 ~/.superhive/bee；
+                    picli 是你自己装的 pi，用你 ~/.pi 里的配置和扩展）
   --access MODE     read-only、workspace 或 full（默认 read-only）
   --persona TEXT    Agent 的角色描述
   --background      在后台运行：关掉终端也在线，日志写到 ~/.superhive/remote-joins/。
@@ -141,6 +143,7 @@ SuperHive Agent
   --qwen PATH       Qwen Code 命令（默认 qwen）
   --codebuddy PATH  CodeBuddy Code 命令（默认 codebuddy）
   --kiro PATH       Kiro CLI 命令（默认 kiro-cli）
+  --picli PATH      你自己装的 pi 命令（默认 pi）
   --model NAME      provider 使用的可选模型（opencode 为 provider/model 格式）
   --agent-settings FILE
                     Agent 设置文件（JSON：{"mcpDisabled": ["名称"]}）；给定时 Claude Code / Codex
@@ -262,6 +265,7 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
       qwen: { type: "string", default: "qwen" },
       codebuddy: { type: "string", default: "codebuddy" },
       kiro: { type: "string", default: "kiro-cli" },
+      picli: { type: "string", default: "pi" },
       model: { type: "string" },
       "agent-settings": { type: "string" },
       "renamed-from": { type: "string", multiple: true },
@@ -313,12 +317,13 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     "qwen",
     "codebuddy",
     "kiro",
+    "picli",
     "bee",
     "echo",
   ];
   if (!supportedProviders.includes(providerValue as AgentProvider)) {
     throw new Error(
-      `不支持的 provider “${providerValue}”；当前可用：codex、claude、copilot、openclaw、opencode、omp、gemini、agy、grok、qoder、qodercn、kimi、dsh、qwen、codebuddy、kiro、bee。`,
+      `不支持的 provider “${providerValue}”；当前可用：codex、claude、copilot、openclaw、opencode、omp、gemini、agy、grok、qoder、qodercn、kimi、dsh、qwen、codebuddy、kiro、picli、bee。`,
     );
   }
   const provider = providerValue as AgentProvider;
@@ -370,6 +375,7 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     qwen: "通用协作 Agent",
     codebuddy: "通用协作 Agent",
     kiro: "通用协作 Agent",
+    picli: "通用协作 Agent",
     bee: "通用协作 Agent",
     echo: "Echo 测试 Agent",
   };
@@ -391,6 +397,7 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     qwen: parsed.values.qwen,
     codebuddy: parsed.values.codebuddy,
     kiro: parsed.values.kiro,
+    picli: parsed.values.picli,
     // 内置的 Bee，在本进程里跑，没有命令
     bee: "",
     echo: "echo",
@@ -412,6 +419,7 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     qwen: "Qwen Code",
     codebuddy: "CodeBuddy",
     kiro: "Kiro",
+    picli: "pi",
     bee: "Bee",
     echo: "Echo",
   };
@@ -610,6 +618,15 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
           hive,
           access,
           ...(parsed.values.model ? { model: parsed.values.model } : {}),
+        });
+      case "picli":
+        return createPiCliResponder({
+          command,
+          cwd,
+          hive,
+          access,
+          ...(parsed.values.model ? { model: parsed.values.model } : {}),
+          log: (line) => console.log(line),
         });
       case "bee":
         return createPiResponder({
@@ -908,6 +925,7 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
       "qwen",
       "codebuddy",
       "kiro",
+      "picli",
       "bee",
     ].includes(provider)
   ) {
@@ -936,6 +954,11 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
   ) {
     console.warn(
       `[hive] ${providerLabels[provider]} 的工作区档：改文件只能改工作目录里的（越界的交人批），跑命令不受目录限制（和本机用户权限一样）。需要命令也隔离时请改用 codex、claude 或 dsh。`,
+    );
+  }
+  if (provider === "picli" && access === "workspace") {
+    console.warn(
+      "[hive] pi 的工作区档：edit/write 只能改工作目录里的文件（越界的交人批），bash 不受目录限制（和本机用户权限一样）；你自己装的扩展和 MCP 工具照常能用。需要命令也隔离时请改用 codex 或 claude。",
     );
   }
   if (provider === "bee" && access === "workspace") {

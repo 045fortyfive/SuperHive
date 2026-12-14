@@ -983,6 +983,7 @@ const SUPPORTED_PROVIDERS = new Set([
   "qwen",
   "codebuddy",
   "kiro",
+  "picli",
   "bee",
   "echo",
 ]);

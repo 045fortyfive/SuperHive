@@ -17,7 +17,8 @@ export type SelectableAgentProvider =
   | "dsh"
   | "qwen"
   | "codebuddy"
-  | "kiro";
+  | "kiro"
+  | "picli";
 
 const providerSuffixes: Record<SelectableAgentProvider, string> = {
   bee: "-bee",
@@ -37,6 +38,7 @@ const providerSuffixes: Record<SelectableAgentProvider, string> = {
   qwen: "-qwen",
   codebuddy: "-codebuddy",
   kiro: "-kiro",
+  picli: "-pi",
 };
 
 /**

@@ -22,6 +22,7 @@ export const agentCliToolSchema = z.enum([
   "qwen",
   "codebuddy",
   "kiro",
+  "picli",
   "bee",
 ]);
 

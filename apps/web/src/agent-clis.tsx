@@ -73,6 +73,7 @@ export const TOOL_NAMES: Record<AgentCliTool, string> = {
   qwen: "Qwen Code",
   codebuddy: "CodeBuddy Code",
   kiro: "Kiro CLI",
+  picli: "pi",
 };
 
 const sourceLabel = (source: AgentCliSource) =>

@@ -17,11 +17,11 @@ const DEFAULT_CACHE_TTL_MS = 300_000;
 /**
  * 默认不自动换新的运行时：和命令行里一样，一段对话从头用到尾，长了由运行时自己压缩（rd #17007）。
  * 这几个都会自己压缩：Claude Code（Bridge 还会传压缩阈值）、Codex（contextCompaction）、
- * Bee 用的 pi（默认开着，离上下文上限 16K 时压缩）。换新只会丢掉刚聊的、再整段重写一遍缓存；
+ * Bee 用的 pi 和用户自己装的 pi（picli）（默认开着，离上下文上限 16K 时压缩）。换新只会丢掉刚聊的、再整段重写一遍缓存；
  * 工具和规则一多，新会话一开头就超过换新阈值，会变成每件新活都换。
  * 不确定会不会自己压缩的运行时照旧换新，免得会话撑爆。
  */
-const NO_AUTO_RENEW_PROVIDERS = new Set(["claude", "codex", "bee"]);
+const NO_AUTO_RENEW_PROVIDERS = new Set(["claude", "codex", "bee", "picli"]);
 
 export type RenewalSettings = {
   /** 会话达到这个长度就换新；0 = 不按长度换 */

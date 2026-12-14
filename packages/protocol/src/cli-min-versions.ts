@@ -11,6 +11,8 @@
  * - qwen：0.16.0 起有现在这套会话模式（default / auto-edit / auto / yolo）；0.16.0、0.29.4 实测能跑
  * - codebuddy：2.121.0 起 ACP 有完全访问（fullAccess）模式，Hive 的完全访问档用它
  * - kiro：v3 引擎（--agent-engine v3）实测能跑的最早版本（更早的 v3 不认 KIRO_HOME）
+ * - picli（用户自己装的 pi）：--tools 的 +name 写法、--tools 不再去掉 MCP 工具、agent_settled 带 aborted 都是 1.1.0 起；
+ *   1.1.0、1.10.0 实测能跑（更早的 @mariozechner/pi-coding-agent 用 pi update 能直接升到新包名）
  */
 export const AGENT_CLI_MIN_VERSIONS = {
   codex: "0.105.0",
@@ -18,6 +20,7 @@ export const AGENT_CLI_MIN_VERSIONS = {
   qwen: "0.16.0",
   codebuddy: "2.121.0",
   kiro: "3.1.0",
+  picli: "1.1.0",
 } as const;
 
 /** 版本号的数字部分：从 --version 的原样输出里取第一段（「kiro-cli 3.8.2」「2026.12.04-3564be9」），后缀不看 */
@@ -56,4 +59,5 @@ export const AGENT_CLI_UPGRADE_COMMANDS = {
   qwen: "qwen update",
   codebuddy: "codebuddy update",
   kiro: "kiro-cli update",
+  picli: "pi update",
 } as const satisfies Record<keyof typeof AGENT_CLI_MIN_VERSIONS, string>;

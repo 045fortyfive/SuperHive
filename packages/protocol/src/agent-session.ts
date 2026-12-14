@@ -38,6 +38,8 @@ export function resumeCommand(input: {
         return `codebuddy --resume ${id}`;
       case "kiro":
         return `kiro-cli chat --resume-id ${id}`;
+      case "picli":
+        return `pi --session ${id}`;
       default:
         return undefined;
     }

@@ -337,6 +337,7 @@ export const PROVIDER_COMMANDS: Record<LocalAgentProvider, string> = {
   qwen: "qwen",
   codebuddy: "codebuddy",
   kiro: "kiro-cli",
+  picli: "pi",
 };
 
 type Runtime = {

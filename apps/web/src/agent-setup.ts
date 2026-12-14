@@ -5,9 +5,13 @@ import { localized, t } from "./i18n";
 export type AgentAccessMode = "read-only" | "workspace" | "full";
 export type AgentSetupStep = 1 | 2 | 3;
 
-/** 内置的 Bee 排第一：随 Hive 装好，填个 API key 就能用 */
+/**
+ * 内置的 Bee 排第一：随 Hive 装好，填个 API key 就能用。紧跟着是用户自己装的 pi（picli）：Bee 也是基于 pi 的，
+ * 挨着放、说明里写清哪个是自己装的
+ */
 export const selectableAgentProviders = [
   "bee",
+  "picli",
   "codex",
   "claude",
   "copilot",
@@ -44,6 +48,7 @@ export const agentProviderDescriptions: Record<SelectableAgentProvider, string> 
   qwen: t("阿里 Qwen Code 命令行版（CLI），配好服务商的 API key 就能用"),
   codebuddy: t("腾讯 CodeBuddy Code 命令行版（CLI），用 CodeBuddy 账号"),
   kiro: t("AWS Kiro 命令行版（CLI），用 Kiro 账号"),
+  picli: t("你自己装的 pi，用你 ~/.pi 里的模型、key 和扩展"),
 }));
 
 export const agentAccessOptions: Array<{
@@ -102,6 +107,7 @@ export function agentProviderLabel(provider?: string): string {
   if (provider === "qwen") return "Qwen Code";
   if (provider === "codebuddy") return "CodeBuddy";
   if (provider === "kiro") return "Kiro CLI";
+  if (provider === "picli") return "pi";
   if (provider === "echo") return "Echo";
   return provider || "Agent";
 }

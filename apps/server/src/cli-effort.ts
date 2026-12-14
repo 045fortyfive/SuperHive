@@ -33,6 +33,8 @@ import { parseJsonc, parseToml, parseYaml } from "./config-edit.js";
  *   .github/copilot/settings.local.json > .github/copilot/settings.json（目录受信任才生效）
  *   > $COPILOT_HOME/settings.json（默认 ~/.copilot）的 effortLevel；没配是模型自己的默认档，读不到是哪一档。
  * - omp：config.yml 里 modelRoles.default 末尾的「:档位」（只对这个默认模型）> defaultThinkingLevel。
+ * - picli（用户自己装的 pi）：$PI_CODING_AGENT_DIR（默认 ~/.pi/agent）/settings.json 的 defaultThinkingLevel，
+ *   默认模型是 defaultProvider/defaultModel。项目里的 .pi/settings.json 要项目受信任才生效，读不出信没信，不算。
  * 其它运行时不支持按 Agent 调强度，不读。
  */
 
@@ -396,6 +398,32 @@ export function readOmpEffort(options: CliEffortOptions = {}): CliEffortConfig {
   };
 }
 
+export function readPiCliEffort(options: CliEffortOptions = {}): CliEffortConfig {
+  const env = options.env ?? process.env;
+  const home = options.home ?? homedir();
+  const reader = new Reader(home);
+  const configured = str(env.PI_CODING_AGENT_DIR);
+  const dir = configured
+    ? path.resolve(configured.replace(/^~(?=$|[/\\])/, home))
+    : path.join(home, ".pi", "agent");
+  const file = path.join(dir, "settings.json");
+  const settings = reader.read(file, (text) => parseJsonc(text));
+  const source = reader.display(file);
+  const layers: CliEffortLayer[] = [];
+  const level = codexEffort(settings?.defaultThinkingLevel);
+  if (level)
+    layers.push({ source: `${source} → defaultThinkingLevel`, kind: "file", effort: level });
+  const provider = str(settings?.defaultProvider);
+  const model = str(settings?.defaultModel);
+  const defaultModel = model ? (provider ? `${provider}/${model}` : model) : undefined;
+  return {
+    layers,
+    ...(defaultModel ? { defaultModel: defaultModel.slice(0, 200) } : {}),
+    fallback: "unknown",
+    ...(reader.problems.length ? { problems: reader.problems } : {}),
+  };
+}
+
 /** 这个运行时不指定强度时会用哪一档的依据；不支持按 Agent 调强度的运行时返回 undefined */
 export function readCliEffort(
   provider: string,
@@ -406,6 +434,7 @@ export function readCliEffort(
     if (provider === "codex") return readCodexEffort(options);
     if (provider === "copilot") return readCopilotEffort(options);
     if (provider === "omp") return readOmpEffort(options);
+    if (provider === "picli") return readPiCliEffort(options);
   } catch {
     // 读配置出了意外：当读不到，不影响模型列表
     return { layers: [], fallback: "unknown" };

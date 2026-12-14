@@ -9,6 +9,7 @@ import {
   readCodexEffort,
   readCopilotEffort,
   readOmpEffort,
+  readPiCliEffort,
 } from "./cli-effort.js";
 
 let roots: string[] = [];
@@ -279,6 +280,39 @@ describe("其它运行时", () => {
     });
     expect(resolveCliEffort(config, "zhipu-coding-plan/glm-5.4")).toMatchObject({
       effort: "medium",
+    });
+  });
+
+  it("你自己装的 pi：~/.pi/agent/settings.json 的 defaultThinkingLevel 和默认模型；PI_CODING_AGENT_DIR 换位置", () => {
+    const box = sandbox();
+    box.write(path.join(box.home, ".pi", "agent", "settings.json"), {
+      defaultProvider: "anthropic",
+      defaultModel: "claude-sonnet-5-5",
+      defaultThinkingLevel: "high",
+    });
+    const config = readCliEffort("picli", { home: box.home, env: {} });
+    expect(resolveCliEffort(config, "")).toMatchObject({
+      effort: "high",
+      model: "anthropic/claude-sonnet-5-5",
+    });
+    expect(config?.layers[0]?.source).toContain("defaultThinkingLevel");
+    // 换了目录就读那里的；~ 展开成 home
+    box.write(path.join(box.home, "pi-elsewhere", "settings.json"), {
+      defaultThinkingLevel: "off",
+    });
+    const moved = readPiCliEffort({
+      home: box.home,
+      env: { PI_CODING_AGENT_DIR: "~/pi-elsewhere" },
+    });
+    expect(moved.layers.map((layer) => layer.effort)).toEqual(["off"]);
+    expect(moved.defaultModel).toBeUndefined();
+    // 没有配置文件：什么层都没有；内置 Bee 的目录不读
+    box.write(path.join(box.home, ".superhive", "bee", "settings.json"), {
+      defaultThinkingLevel: "max",
+    });
+    expect(readPiCliEffort({ home: path.join(box.root, "nobody"), env: {} })).toEqual({
+      layers: [],
+      fallback: "unknown",
     });
   });
 

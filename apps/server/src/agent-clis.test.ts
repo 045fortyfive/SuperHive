@@ -686,6 +686,7 @@ describe("AgentCliManager detection", () => {
       "qwen",
       "codebuddy",
       "kiro",
+      "picli",
     ]);
     const codex = list.find((item) => item.tool === "codex")!;
     expect(codex).toMatchObject({
@@ -1082,9 +1083,12 @@ describe("AgentCliManager built-in Bee", () => {
     });
     expect(list.filter((item) => item.tool === "bee")).toHaveLength(1);
     expect(list.some((item) => (item.tool as string) === "pi")).toBe(false);
-    expect(fetchJson.mock.calls.some(([url]) => String(url).includes("earendil-works"))).toBe(
-      false,
-    );
+    // 用户自己装的 pi 是另一项（picli，查的是 pi 的 npm 包）；Bee 这一项不查 npm、不找 pi 命令
+    expect(list.find((item) => item.tool === "picli")).toMatchObject({
+      name: "pi",
+      package: "@earendil-works/pi-coding-agent",
+    });
+    expect(list.find((item) => item.tool === "picli")?.builtin).toBeUndefined();
     await expect(clis.start("bee", "upgrade", "anything")).rejects.toMatchObject({
       code: "AGENT_CLI_NOT_UPGRADABLE",
     });

@@ -528,9 +528,9 @@ describe("Bee card (agent setup step 1)", () => {
     expect(screen.getByRole("radio", { name: /Codex CLI/ }).getAttribute("aria-checked")).toBe(
       "false",
     );
-    // 单选项上照常用方向键换
+    // 单选项上照常用方向键换：Bee 的下一个是用户自己装的 pi
     fireEvent.keyDown(beeRadio(), { key: "ArrowRight" });
-    expect(screen.getByRole("radio", { name: /Codex CLI/ }).getAttribute("aria-checked")).toBe(
+    expect(document.querySelector('[data-provider="picli"]')?.getAttribute("aria-checked")).toBe(
       "true",
     );
   });
