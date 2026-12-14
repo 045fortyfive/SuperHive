@@ -120,3 +120,41 @@ describe("触屏侧栏：不选字", () => {
     expect(rule(panel!, ".rooms-panel")).toContain("-webkit-user-select: none;");
   });
 });
+
+describe("侧栏最后一行的图标角标（rd #782）", () => {
+  const top = lines(shell.replace(/@media[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, ""));
+  const touch = lines(mediaBlocks(shell, "(hover: none)").join("\n"));
+  const badge = ".sidebar-icon-badge";
+  const last = ".sidebar-tools > .sidebar-tool:last-of-type .sidebar-icon-badge";
+
+  it("一个图标一个角标，左边缘钉在图标右上角附近，往右长；原来并排两个的容器不要了", () => {
+    expect(shell).not.toContain(".sidebar-icon-badges");
+    const own = rule(top, badge);
+    expect(own).toContain("position: absolute;");
+    expect(own).toContain("left: 10px;");
+    expect(own).toContain("top: -9px;");
+    expect(own).not.toContain("right:");
+    expect(own).toContain("white-space: nowrap;");
+    expect(own).toContain("pointer-events: none;");
+    // 图标是 16px：一位数（15px 的圆）的圆心落在右上角稍外一点
+    expect(own).toContain("min-width: 15px;");
+    expect(own).toContain("height: 15px;");
+  });
+
+  it("实心琥珀底配深色字，深浅两套主题各有一份", () => {
+    const own = rule(top, badge);
+    expect(own).toContain("background: var(--badge-warning-bg);");
+    expect(own).toContain("color: var(--badge-warning-text);");
+    const tokens = readFileSync(path.join(import.meta.dirname, "tokens.css"), "utf8");
+    const dark = tokens.slice(tokens.indexOf(':root[data-theme="dark"]'));
+    for (const css of [tokens.slice(0, tokens.indexOf(':root[data-theme="dark"]')), dark]) {
+      expect(css).toMatch(/--badge-warning-bg: #[0-9a-f]{6};/);
+      expect(css).toMatch(/--badge-warning-text: #[0-9a-f]{6};/);
+    }
+  });
+
+  it("最右边那个长到 99+ 时往左让，不被侧栏边裁掉；触屏格子宽，不让", () => {
+    expect(rule(top, last)).toContain("translate: min(0px, calc(22px - 100%));");
+    expect(rule(touch, last)).toContain("translate: none;");
+  });
+});

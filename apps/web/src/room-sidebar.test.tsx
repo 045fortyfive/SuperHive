@@ -27,6 +27,19 @@ afterEach(() => {
 
 type Props = ComponentProps<typeof RoomSidebar>;
 
+/**
+ * 最后一行只留图标的入口上挂的角标：一个图标最多一个，只标要人处理的（rd #782）。
+ * 返回角标上的字；图标里不该再有整行入口用的 .sidebar-badge
+ */
+function iconBadges(entry: HTMLElement): string[] {
+  expect(entry.querySelector(".sidebar-badge")).toBeNull();
+  return [...entry.querySelectorAll(".sidebar-icon-badge")].map((badge) => {
+    expect(badge.getAttribute("aria-hidden")).toBe("true");
+    expect(badge.parentElement?.className).toBe("sidebar-icon-wrap");
+    return badge.textContent ?? "";
+  });
+}
+
 /** 菜单开关交给真实 state，测点击、点外面、Esc 的效果 */
 function StatefulSidebar(patch: Partial<Props>) {
   const [open, setOpen] = useState(false);
@@ -183,12 +196,10 @@ describe("sidebar 上的快捷键提示", () => {
   it("「连接器」平时不带数字；有邮箱授权码失效时图标右上角标黄色计数，读屏也念出来", () => {
     const { rerender } = render(<RoomSidebar {...props()} />);
     const entry = screen.getByRole("button", { name: "连接器" });
-    expect(entry.querySelector(".sidebar-badge")).toBeNull();
+    expect(iconBadges(entry)).toEqual([]);
     rerender(<RoomSidebar {...props({ connectorIssues: 2 })} />);
     const flagged = screen.getByRole("button", { name: "连接器，2 个需要处理" });
-    expect(
-      flagged.querySelector(".sidebar-icon-badges > .sidebar-badge.warning")?.textContent,
-    ).toBe("2");
+    expect(iconBadges(flagged)).toEqual(["2"]);
     expect(document.getElementById(flagged.getAttribute("aria-describedby")!)?.textContent).toBe(
       "2 个邮箱的授权码失效了，点开更新",
     );
@@ -333,7 +344,7 @@ describe("sidebar incident entry", () => {
     expect(entry.getAttribute("aria-haspopup")).toBe("dialog");
     // 触屏上图标下面写的短名字（平时 CSS 藏着）
     expect(entry.querySelector(".sidebar-tool-label")?.textContent).toBe("故障");
-    expect(entry.querySelector(".sidebar-badge")).toBeNull();
+    expect(iconBadges(entry)).toEqual([]);
     // 悬停提示第一行写名字，第二行平时写点开是什么；读屏不念名字两遍
     expect(document.getElementById(entry.getAttribute("aria-describedby")!)?.textContent).toBe(
       "故障单和慢操作",
@@ -344,10 +355,7 @@ describe("sidebar incident entry", () => {
     rerender(<RoomSidebar {...props({ incidentEntry: { count: 3, open } })} />);
     const counted = screen.getByRole("button", { name: "故障，3 条待处理" });
     expect(row.firstElementChild).toBe(counted);
-    expect(counted.querySelector(".sidebar-icon-badges")?.getAttribute("aria-hidden")).toBe("true");
-    expect(
-      counted.querySelector(".sidebar-icon-badges > .sidebar-badge.warning")?.textContent,
-    ).toBe("3");
+    expect(iconBadges(counted)).toEqual(["3"]);
     // 「3 条待处理」已经在读屏的名字里，不再挂说明；悬停、键盘聚焦时气泡里看得到
     expect(counted.getAttribute("aria-describedby")).toBeNull();
     act(() => counted.focus());
@@ -356,11 +364,7 @@ describe("sidebar incident entry", () => {
     expect(bubble.querySelector(".tooltip-row")?.textContent).toBe("3 条待处理");
 
     rerender(<RoomSidebar {...props({ incidentEntry: { count: 120, open } })} />);
-    expect(
-      screen
-        .getByRole("button", { name: "故障，120 条待处理" })
-        .querySelector(".sidebar-icon-badges > .sidebar-badge.warning")?.textContent,
-    ).toBe("99+");
+    expect(iconBadges(screen.getByRole("button", { name: "故障，120 条待处理" }))).toEqual(["99+"]);
   });
 
   it("opens the escalated incident from 「需要你处理」", () => {
@@ -514,30 +518,23 @@ describe("sidebar 快捷操作最后一行只留图标", () => {
 });
 
 describe("sidebar progress entry", () => {
-  const badgesOf = (entry: HTMLElement) =>
-    [...entry.querySelectorAll(".sidebar-badge")].map((badge) => [
-      badge.className,
-      badge.textContent,
-    ]);
-
   it("有阻塞才挂黄色角标，数的是所有房间的阻塞；进行中只写在读屏名字和悬停提示里", () => {
     const { rerender } = render(<RoomSidebar {...props()} />);
     const quiet = screen.getByRole("button", { name: "所有房间的进展" });
-    expect(badgesOf(quiet)).toEqual([]);
+    expect(iconBadges(quiet)).toEqual([]);
     expect(document.getElementById(quiet.getAttribute("aria-describedby")!)?.textContent).toBe(
       "各房间白板上的阻塞、进行中和里程碑",
     );
 
     rerender(<RoomSidebar {...props({ progressCounts: { blocked: 0, inProgress: 7 } })} />);
     const doing = screen.getByRole("button", { name: "所有房间的进展，7 个进行中的工作" });
-    expect(badgesOf(doing)).toEqual([]);
+    expect(iconBadges(doing)).toEqual([]);
 
     rerender(<RoomSidebar {...props({ progressCounts: { blocked: 3, inProgress: 15 } })} />);
     const blocked = screen.getByRole("button", {
       name: "所有房间的进展，3 个阻塞，15 个进行中的工作",
     });
-    expect(blocked.querySelector(".sidebar-icon-badges")?.getAttribute("aria-hidden")).toBe("true");
-    expect(badgesOf(blocked)).toEqual([["sidebar-badge warning", "3"]]);
+    expect(iconBadges(blocked)).toEqual(["3"]);
     expect(document.getElementById(blocked.getAttribute("aria-describedby")!)?.textContent).toBe(
       "3 个阻塞 · 15 个进行中的工作",
     );
@@ -547,8 +544,8 @@ describe("sidebar progress entry", () => {
     );
 
     rerender(<RoomSidebar {...props({ progressCounts: { blocked: 120, inProgress: 0 } })} />);
-    expect(badgesOf(screen.getByRole("button", { name: "所有房间的进展，120 个阻塞" }))).toEqual([
-      ["sidebar-badge warning", "99+"],
+    expect(iconBadges(screen.getByRole("button", { name: "所有房间的进展，120 个阻塞" }))).toEqual([
+      "99+",
     ]);
   });
 
@@ -572,30 +569,78 @@ describe("sidebar schedules entry", () => {
       badge.textContent,
     ]);
 
-  it("房主的图标右上角：灰色是待执行数，黄色另标新的失败和错过；读屏、悬停提示都写全", () => {
+  it("房主的图标上只挂一个黄色角标：没正常完成的个数；待执行是正常状态，只写在读屏名字和悬停提示里（rd #782）", () => {
     const { rerender } = render(
-      <RoomSidebar {...props({ scheduleCounts: { pending: 4, attention: 0 } })} />,
+      <RoomSidebar {...props({ scheduleCounts: { pending: 0, attention: 0 } })} />,
     );
+    const quiet = screen.getByRole("button", { name: "定时任务" });
+    expect(iconBadges(quiet)).toEqual([]);
+    expect(document.getElementById(quiet.getAttribute("aria-describedby")!)?.textContent).toBe(
+      "所有房间的定时任务",
+    );
+
+    // 只有待执行的：图标上什么都不挂，数在读屏名字和悬停提示里
+    rerender(<RoomSidebar {...props({ scheduleCounts: { pending: 4, attention: 0 } })} />);
     const pending = screen.getByRole("button", { name: "定时任务，4 个待执行" });
-    expect(pending.querySelector(".sidebar-icon-badges")?.getAttribute("aria-hidden")).toBe("true");
-    expect(badgesOf(pending)).toEqual([["sidebar-badge", "4"]]);
-
-    rerender(<RoomSidebar {...props({ scheduleCounts: { pending: 120, attention: 2 } })} />);
-    const flagged = screen.getByRole("button", {
-      name: "定时任务，120 个待执行，2 个没有正常完成",
-    });
-    expect(badgesOf(flagged)).toEqual([
-      ["sidebar-badge", "99+"],
-      ["sidebar-badge warning", "2"],
-    ]);
-    expect(document.getElementById(flagged.getAttribute("aria-describedby")!)?.textContent).toBe(
-      "120 个待执行 · 2 个没有正常完成",
+    expect(iconBadges(pending)).toEqual([]);
+    // 「4 个待执行」已经在读屏的名字里，不再挂说明；悬停、键盘聚焦时气泡里看得到
+    expect(pending.getAttribute("aria-describedby")).toBeNull();
+    act(() => pending.focus());
+    expect(screen.getByRole("tooltip").querySelector(".tooltip-row")?.textContent).toBe(
+      "4 个待执行",
     );
+    act(() => pending.blur());
 
-    // 只有失败、错过的：只标黄色那个
+    // 截图里那种：5 个待执行 + 1 个没正常完成，图标上只有黄色的 1，不再并成「51」
+    rerender(<RoomSidebar {...props({ scheduleCounts: { pending: 5, attention: 1 } })} />);
+    const flagged = screen.getByRole("button", { name: "定时任务，5 个待执行，1 个没有正常完成" });
+    expect(iconBadges(flagged)).toEqual(["1"]);
+    expect(document.getElementById(flagged.getAttribute("aria-describedby")!)?.textContent).toBe(
+      "5 个待执行 · 1 个没有正常完成",
+    );
+    act(() => flagged.focus());
+    const bubble = screen.getByRole("tooltip");
+    expect(bubble.querySelector(".tooltip-title")?.textContent).toBe("定时任务");
+    expect(bubble.querySelector(".tooltip-row")?.textContent).toBe("5 个待执行 · 1 个没有正常完成");
+
+    // 三位数写 99+，待执行再多也不上图标
+    rerender(<RoomSidebar {...props({ scheduleCounts: { pending: 120, attention: 120 } })} />);
+    expect(
+      iconBadges(
+        screen.getByRole("button", { name: "定时任务，120 个待执行，120 个没有正常完成" }),
+      ),
+    ).toEqual(["99+"]);
+
+    // 只有失败、错过的
     rerender(<RoomSidebar {...props({ scheduleCounts: { pending: 0, attention: 1 } })} />);
-    expect(badgesOf(screen.getByRole("button", { name: "定时任务，1 个没有正常完成" }))).toEqual([
-      ["sidebar-badge warning", "1"],
+    expect(iconBadges(screen.getByRole("button", { name: "定时任务，1 个没有正常完成" }))).toEqual([
+      "1",
+    ]);
+  });
+
+  it("最后一行每个图标最多一个角标：故障、定时任务、进展、连接器都有要处理的时各挂一个", () => {
+    render(
+      <RoomSidebar
+        {...props({
+          incidentEntry: { count: 2, open: vi.fn() },
+          scheduleCounts: { pending: 5, attention: 1 },
+          progressCounts: { blocked: 1, inProgress: 3 },
+          connectorIssues: 12,
+        })}
+      />,
+    );
+    const row = screen.getByRole("button", { name: "故障，2 条待处理" }).parentElement!;
+    expect(
+      [...row.querySelectorAll<HTMLElement>(".sidebar-tool")].map((tool) => [
+        tool.dataset.entry,
+        iconBadges(tool),
+      ]),
+    ).toEqual([
+      ["incidents", ["2"]],
+      ["schedules", ["1"]],
+      ["progress", ["1"]],
+      ["im", []],
+      ["connectors", ["12"]],
     ]);
   });
 

@@ -444,11 +444,7 @@ export function RoomSidebar({
                   ? t("{0} 个邮箱的授权码失效了，点开更新", { 0: connectorIssues })
                   : t("把邮箱等外部服务接到房间，让 Agent 能用")
               }
-              badges={
-                connectorIssues > 0 && (
-                  <span className="sidebar-badge warning">{badgeCount(connectorIssues)}</span>
-                )
-              }
+              count={connectorIssues}
               onClick={() => setConnectorsOpen(true)}
             />
           </div>
@@ -891,7 +887,8 @@ function badgeCount(count: number): string | number {
 
 /**
  * 只留图标的入口（左侧快捷操作最后一行）：名字放进悬停提示的第一行，第二行是说明或计数；
- * 计数挂在图标右上角。触屏上没有悬停，图标下面写一个短名字（CSS 只在 hover: none 时显示）
+ * 要人处理的个数挂在图标右上角，一个图标最多一个（rd #782：原来定时任务挂两个，并成一条读着像「51」）。
+ * 不用人管的数（待执行、进行中）只写在悬停提示和读屏名字里。触屏上没有悬停，图标下面写一个短名字（CSS 只在 hover: none 时显示）
  */
 function SidebarTool({
   entry,
@@ -900,7 +897,7 @@ function SidebarTool({
   caption = label,
   name = label,
   detail,
-  badges,
+  count = 0,
   onClick,
 }: {
   /** data-entry：截图脚本、测试按它找入口 */
@@ -914,8 +911,8 @@ function SidebarTool({
   name?: string | undefined;
   /** 悬停提示第二行：做什么用，或者现在有几个要处理 */
   detail: string;
-  /** 挂在图标右上角的计数 */
-  badges?: ReactNode;
+  /** 要人处理的个数（故障待处理、没正常完成、阻塞、授权失效）：挂在图标右上角，0 不挂；读屏念 name，这里不念 */
+  count?: number;
   onClick: (trigger: HTMLButtonElement) => void;
 }) {
   return (
@@ -929,11 +926,11 @@ function SidebarTool({
       >
         <span className="sidebar-icon-wrap">
           <Icon name={icon} size={16} />
-          {badges ? (
-            <span className="sidebar-icon-badges" aria-hidden="true">
-              {badges}
+          {count > 0 && (
+            <span className="sidebar-icon-badge" aria-hidden="true">
+              {badgeCount(count)}
             </span>
-          ) : null}
+          )}
         </span>
         <span className="sidebar-tool-label">{caption}</span>
       </Pressable>
@@ -958,7 +955,7 @@ function IncidentsEntry({
       label={t("故障")}
       name={count > 0 ? t("故障，{0} 条待处理", { 0: count }) : t("故障")}
       detail={count > 0 ? t("{0} 条待处理", { 0: count }) : t("故障单和慢操作")}
-      badges={count > 0 && <span className="sidebar-badge warning">{badgeCount(count)}</span>}
+      count={count}
       onClick={entry.open}
     />
   );
@@ -987,19 +984,16 @@ function ProgressEntry({
       caption={t("进展")}
       name={[t("所有房间的进展"), ...parts].join(t("，"))}
       detail={parts.length ? parts.join(" · ") : t("各房间白板上的阻塞、进行中和里程碑")}
-      badges={
-        counts.blocked > 0 && (
-          <span className="sidebar-badge warning">{badgeCount(counts.blocked)}</span>
-        )
-      }
+      count={counts.blocked}
       onClick={onOpen}
     />
   );
 }
 
 /**
- * 「定时任务」：待执行数是灰色计数，上次打开面板后才失败、错过的用黄色另标。
- * 房主的在最后一行只留图标（compact），访客那一行没有别的入口，照旧整行带字
+ * 「定时任务」：上次打开面板后才失败、错过的（没正常完成）是要人看的，用黄色标；待执行是正常状态。
+ * 房主的在最后一行只留图标（compact）：图标上只挂黄色那个数，待执行数写在悬停提示和读屏名字里（rd #782）。
+ * 访客那一行没有别的入口，照旧整行带字，地方够：待执行（灰）、没正常完成（黄）两个数并排在名字后面
  */
 function ScheduleEntry({
   counts,
@@ -1015,14 +1009,6 @@ function ScheduleEntry({
     counts.attention ? t("{0} 个没有正常完成", { 0: counts.attention }) : undefined,
   ].filter((part): part is string => Boolean(part));
   const name = [t("定时任务"), ...parts].join(t("，"));
-  const badges = (
-    <>
-      {counts.pending > 0 && <span className="sidebar-badge">{badgeCount(counts.pending)}</span>}
-      {counts.attention > 0 && (
-        <span className="sidebar-badge warning">{badgeCount(counts.attention)}</span>
-      )}
-    </>
-  );
   if (compact) {
     return (
       <SidebarTool
@@ -1031,7 +1017,7 @@ function ScheduleEntry({
         label={t("定时任务")}
         name={name}
         detail={parts.length ? parts.join(" · ") : t("所有房间的定时任务")}
-        badges={parts.length ? badges : undefined}
+        count={counts.attention}
         onClick={onOpen}
       />
     );
