@@ -3814,7 +3814,7 @@
   "上次扫完：{0}，找到 {1} 台": "Last scan finished: {0}, {1} found",
   "上次扫到一半停了：{0}，找到 {1} 台": "Last scan stopped partway: {0}, {1} found",
   "刚扫过，{0} 后可以再扫": "Just scanned. You can scan again after {0}.",
-  "同事 {0} {1} 扫过整个 {2}，他找到的网段已经记下了，打开面板时会一起找。": "{0} scanned all of {2} ({1}). The subnets they found are saved and checked when the panel opens.",
+  "同事 {0} {1} 扫过整个 {2}，他最近见过的网段会转告过来。": "{0} scanned all of {2} ({1}). Subnets they've seen recently get passed on to you.",
   "只接受邀请": "Invite only",
   "重新申请": "Ask again",
   "对方批准的就是这个名字，进去以后改不了。": "They approve this exact name, and you can't change it after joining.",

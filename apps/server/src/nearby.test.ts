@@ -2598,6 +2598,64 @@ describe("NearbyService", () => {
         await service.close();
       });
 
+      it("扫到一半平常的扫描插进来：状态里不写正在扫哪一段，扫完又写上、接着往下扫（不从头来）", async () => {
+        const { service, hello, events } = company();
+        await service.start();
+        const pending: Array<() => void> = [];
+        hello.mockImplementation(
+          () =>
+            new Promise((_resolve, reject) => {
+              pending.push(() => reject(new Error("connect ECONNREFUSED")));
+            }),
+        );
+        const lastWide = () => {
+          const event = [...events].reverse().find((item) => item.type === "state");
+          return event?.type === "state" ? event.state.wideScan : undefined;
+        };
+        const wideCalls = () =>
+          hello.mock.calls
+            .map(([target]) => target.address)
+            .filter((address) => !address.startsWith("10.253.205."));
+        service.startWideScan();
+        // 一开始推的那次就写着从哪一段开始，页面不会先闪一下「等这个网段先扫完」
+        expect(lastWide()).toMatchObject({ status: "running", current: "10.253.206.0" });
+        // 第一段问完，进了第二段（128 个一起问：问完两批正好在第二段中间）
+        for (let round = 0; round < 2; round += 1) {
+          for (const fail of pending.splice(0)) fail();
+          await flush();
+        }
+        const before = wideOf(service);
+        expect(before.current).toBe("10.253.204.0");
+        expect(before.done).toBeGreaterThan(0);
+        const askedBefore = wideCalls().length;
+        // 打开面板：平常的扫描先跑，扫更多网段停下来等。状态里没有 current，也马上推给页面
+        service.browse({ opened: true });
+        expect(service.state().scanning).toBe(true);
+        expect(wideOf(service).current).toBeUndefined();
+        expect(lastWide()).toMatchObject({ status: "running" });
+        expect(lastWide()!.current).toBeUndefined();
+        // 平常的扫描扫完之前一直没有，也没问扫更多网段的地址（已经发出去的那批问完照样算）
+        for (let round = 0; round < 10 && service.state().scanning; round += 1) {
+          for (const fail of pending.splice(0)) fail();
+          await flush();
+          if (service.state().scanning) expect(wideOf(service).current).toBeUndefined();
+        }
+        expect(service.state().scanning).toBeUndefined();
+        // 扫完那次推送就带上接着扫的那一段
+        expect(lastWide()).toMatchObject({ status: "running", current: "10.253.204.0" });
+        // 接着往下问：问过的不再问，扫完的段数接着涨
+        for (let round = 0; round < 4; round += 1) {
+          for (const fail of pending.splice(0)) fail();
+          await flush();
+        }
+        const asked = wideCalls();
+        expect(asked.length).toBeGreaterThan(askedBefore);
+        expect(new Set(asked).size).toBe(asked.length);
+        expect(wideOf(service).done!).toBeGreaterThan(before.done!);
+        expect(wideOf(service).current).toEqual(expect.stringMatching(/^10\.253\.\d+\.0$/));
+        await service.close();
+      });
+
       it("进度最多每秒推一次；正在扫哪一段、扫完几段跟着变；开始和结束马上推；Hive 退出时记成停下了", async () => {
         const { service, hello, events, store } = company();
         await service.start();

@@ -1806,6 +1806,19 @@ describe("扫更多网段", () => {
     );
     expect(screen.getByText("正在扫 10.253.180.x · 51/255 段 · 找到 4 台")).toBeTruthy();
     expect(bar.getAttribute("aria-valuenow")).toBe("20");
+    // 平常的扫描插进来、扫更多网段停下来等：Server 不带 current，不再写上一段
+    const paused = running({ done: 51, found: 4 });
+    delete paused.wideScan!.current;
+    act(() => emitNearbyEvent({ type: "nearby.state", state: paused }));
+    expect(screen.getByText("等这个网段先扫完 · 51/255 段 · 找到 4 台")).toBeTruthy();
+    expect(screen.queryByText(/正在扫 10\.253\.180\.x/)).toBeNull();
+    act(() =>
+      emitNearbyEvent({
+        type: "nearby.state",
+        state: running({ done: 52, found: 4, current: "10.253.180.0" }),
+      }),
+    );
+    expect(screen.getByText("正在扫 10.253.180.x · 52/255 段 · 找到 4 台")).toBeTruthy();
     // 停止
     await user.click(screen.getByRole("button", { name: "停止" }));
     expect(wideCalls(calls).map((call) => call.method)).toEqual(["POST", "DELETE"]);
@@ -1873,7 +1886,7 @@ describe("扫更多网段", () => {
     const { unmount } = renderInvite();
     expect(
       await screen.findByText(
-        `同事 xiaowang ${wideTimeText(heardAt, Date.now())} 扫过整个 10.253.x.x，他找到的网段已经记下了，打开面板时会一起找。`,
+        `同事 xiaowang ${wideTimeText(heardAt, Date.now())} 扫过整个 10.253.x.x，他最近见过的网段会转告过来。`,
       ),
     ).toBeTruthy();
     expect((screen.getByRole("button", { name: "扫更多网段" }) as HTMLButtonElement).disabled).toBe(

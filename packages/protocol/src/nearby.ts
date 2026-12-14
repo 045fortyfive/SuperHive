@@ -123,13 +123,13 @@ export const nearbyWideScanSchema = z.object({
   done: z.number().int().nonnegative().optional(),
   /** 找到几台 */
   found: z.number().int().nonnegative().optional(),
-  /** 正在扫哪一段：10.253.205.0。刚开始、等平常的扫描扫完时没有 */
+  /** 正在扫哪一段：10.253.205.0。平常的扫描（打开面板、点刷新）在跑、扫更多网段停下来等它时没有，等完接着扫时又有 */
   current: z.string().optional(),
   startedAt: z.string().datetime().optional(),
   endedAt: z.string().datetime().optional(),
   /** 扫完或停下以后，这之前不能再开 */
   nextAt: z.string().datetime().optional(),
-  /** 同事最近扫过同一个网络（hello 里转告来的），比这台上次扫的晚才有 */
+  /** 同事最近扫过同一个网络（hello 里转告来的，对方自己报的、没法证实），比这台上次扫的晚才有 */
   heard: z
     .object({
       /** 同事的名字（他进 Hive 时填的，没有就是电脑名） */

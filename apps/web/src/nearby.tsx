@@ -812,7 +812,7 @@ function NearbyWideScan({
       {cooling && <small>{t("刚扫过，{0} 后可以再扫", { 0: clockText(new Date(nextAt)) })}</small>}
       {wide.heard && (
         <small>
-          {t("同事 {0} {1} 扫过整个 {2}，他找到的网段已经记下了，打开面板时会一起找。", {
+          {t("同事 {0} {1} 扫过整个 {2}，他最近见过的网段会转告过来。", {
             0: wide.heard.by,
             1: wideTimeText(Date.parse(wide.heard.at), now),
             2: wideRangeText([wide.heard.range]),

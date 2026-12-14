@@ -2369,6 +2369,7 @@ export class NearbyService {
 
   /**
    * 同事扫完过整个网络（hello 里的 wide）：是本机所在的 /16、一周以内、比记着的新才记，只留最新的一条。
+   * 这是对方自己报的、没法证实（能发 hello 的都能报），只在面板上提一句，不影响扫哪些段。
    * by：同事的名字（他进 Hive 时填的，没有就是电脑名）
    */
   private noteWideHeard(note: NearbyWideNote | undefined, by: string): void {
@@ -2818,7 +2819,9 @@ export class NearbyService {
         total: running.total,
         done: running.done,
         found: running.found.size,
-        ...(running.current ? { current: running.current } : {}),
+        // 平常的扫描在跑时各个 worker 都停在 scanIdle 等（见 runWide），这时不说「正在扫哪一段」，页面写「等这个
+        // 网段先扫完」；平常的扫描开始、扫完都会推一次状态，扫完那次就又带上接着扫的那一段
+        ...(running.current && !this.scanning ? { current: running.current } : {}),
         startedAt: new Date(running.startedAt).toISOString(),
         ...heardNewer,
       };
@@ -2871,6 +2874,8 @@ export class NearbyService {
       total: plan.segments.length,
       done: 0,
       found: new Set(),
+      // 第一次推之前就写上从哪一段开始（runWide 里拿到第一段时也是它），页面不会先闪一下「等这个网段先扫完」
+      current: plan.segments[0]!,
       startedAt: now,
     };
     this.emitWideNow();
