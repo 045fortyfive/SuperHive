@@ -4981,8 +4981,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   /**
    * 任务目录按哪位发起人算：这一轮是人在回答这个 Agent 的提问时，按提问那件活的发起人算，和那位发起人亲自回答一样。
    * 房主常有几个名字（网页、桌面、飞书各一个）：rd 发起的活里提的问，rongding 来回答，不能因为换了名字就算成另一件活、
-   * 进不了原来的任务目录（be86c9d8）。回答的人不是访客、提问那件活也是本房间的房主发起的才这样算，
-   * 否则照旧按这一轮自己的发起人（访客回答的仍进不了任务目录）。只用于任务目录，别的房主权限照旧按 chainOwner
+   * 进不了原来的任务目录（be86c9d8）。回答的人不是访客、提问那件活是本房间的房主或开关打开的访客（trustedGuest）
+   * 发起的才这样算，否则照旧按这一轮自己的发起人（访客回答的不进房主那件活的任务目录）。
+   * 只用于任务目录，别的房主权限照旧按 chainOwner
    */
   function worktreeOwner(invocation: Invocation, agent: Participant, requester: Participant) {
     const message = database.getMessage(invocation.messageId);
