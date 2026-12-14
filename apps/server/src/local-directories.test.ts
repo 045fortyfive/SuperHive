@@ -3,6 +3,7 @@ import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  commonPlaces,
   expandHome,
   isDesktopInstallDirectory,
   launchDirectory,
@@ -44,6 +45,41 @@ describe("local directory browsing", () => {
     expect(listing.parent).toBe(path.dirname(resolvedRoot));
     expect(listing.truncated).toBe(false);
     expect(listing.defaults.launch).toBe(launchDirectory());
+  });
+
+  it("Windows: system folders like $Recycle.Bin and System Volume Information are left out", () => {
+    root = mkdtempSync(path.join(tmpdir(), "hive-dirs-"));
+    for (const name of [
+      "$Recycle.Bin",
+      "System Volume Information",
+      "Recovery",
+      "Projects",
+      "Users",
+    ])
+      mkdirSync(path.join(root, name));
+    expect(listDirectories(root, "win32").entries.map((entry) => entry.name)).toEqual([
+      "Projects",
+      "Users",
+    ]);
+    // macOS、Linux 上同名的文件夹照常列出
+    expect(listDirectories(root, "darwin").entries.map((entry) => entry.name)).toContain(
+      "Recovery",
+    );
+  });
+
+  it("offers Desktop, Documents and Downloads that exist; Windows also looks in OneDrive", () => {
+    root = mkdtempSync(path.join(tmpdir(), "hive-home-"));
+    const home = realpathSync(root);
+    mkdirSync(path.join(home, "Desktop"));
+    mkdirSync(path.join(home, "Downloads"));
+    expect(commonPlaces(home, "darwin")).toEqual({
+      desktop: path.join(home, "Desktop"),
+      downloads: path.join(home, "Downloads"),
+    });
+    mkdirSync(path.join(home, "OneDrive", "Documents"), { recursive: true });
+    expect(commonPlaces(home, "darwin").documents).toBeUndefined();
+    expect(commonPlaces(home, "win32").documents).toBe(path.join(home, "OneDrive", "Documents"));
+    expect(listDirectories(home).places).toEqual(commonPlaces());
   });
 
   it("defaults to the directory Hive was started in and reports the filesystem root", () => {

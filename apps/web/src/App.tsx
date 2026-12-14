@@ -470,7 +470,6 @@ export function App({
   const [roomDialogWorkspace, setRoomDialogWorkspace] = useState("");
   const [roomDialogLead, setRoomDialogLead] = useState("");
   const [roomDialogGuestFiles, setRoomDialogGuestFiles] = useState(false);
-  const [roomWorkspacePicking, setRoomWorkspacePicking] = useState(false);
   const [roomDialogError, setRoomDialogError] = useState<string>();
   const [roomDialogBusy, setRoomDialogBusy] = useState(false);
   const [worktreeNotices, setWorktreeNotices] = useState<
@@ -1559,7 +1558,6 @@ export function App({
       setRoomDialogGuestFiles(
         dialog.mode === "manage" && Boolean(dialog.room.workspaceFilesGuests),
       );
-      setRoomWorkspacePicking(false);
       setRoomDialog(dialog);
     },
     [],
@@ -4457,7 +4455,6 @@ export function App({
           roomDialogName={roomDialogName}
           roomDialogRef={roomDialogRef}
           roomDialogWorkspace={roomDialogWorkspace}
-          roomWorkspacePicking={roomWorkspacePicking}
           setArchiveConfirmOpen={setArchiveConfirmOpen}
           setClearConfirmOpen={setClearConfirmOpen}
           setClearWhiteboard={setClearWhiteboard}
@@ -4468,7 +4465,6 @@ export function App({
           setRoomDialogLead={setRoomDialogLead}
           setRoomDialogName={setRoomDialogName}
           setRoomDialogWorkspace={setRoomDialogWorkspace}
-          setRoomWorkspacePicking={setRoomWorkspacePicking}
           submitCreateRoom={submitCreateRoom}
           submitRenameRoom={submitRenameRoom}
           username={username}

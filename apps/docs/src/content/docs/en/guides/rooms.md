@@ -12,7 +12,7 @@ A room's workspace tells local agents which directory to work in, but the room i
 ## Create and organize rooms
 
 1. Create a room from the left sidebar as the room owner; ordinary guests can't create or manage rooms.
-2. Open "Manage room", check the name, and pick a working directory that actually exists if the room needs file operations.
+2. Open "Manage room" and check the name. If the room needs file operations, click "Choose folder…" under "Workspace (optional)" and pick a folder that exists; click "None" to clear it.
 3. Check the "Lead agent": it defaults to "Automatic", so the first agent to join the room becomes the lead. You can also pick an agent in the room yourself, or choose "None". The member list on the right marks it "Lead", and the input explains who receives messages without a mention.
 4. Rename, archive, or delete rooms as needed.
 5. Pin the rooms you use most: as the owner, right-click a room (long-press or tap "⋯" on touch screens) and choose "Pin". Pinned rooms sit at the top with a pin icon; drag them or use `Alt + ↑/↓` to reorder. Pins and their order are stored on the Server, so every device shows the same list.

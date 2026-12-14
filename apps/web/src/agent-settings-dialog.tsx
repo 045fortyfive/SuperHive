@@ -237,7 +237,7 @@ export function AgentSettingsDialog({
     LocalAgentsState,
     "mcpServers" | "updateSettings" | "act" | "canManage" | "logs" | "remove" | "models" | "rename"
   > &
-    Partial<Pick<LocalAgentsState, "directories" | "hostPlatform">>;
+    Partial<Pick<LocalAgentsState, "directories" | "hostPlatform" | "mode">>;
   onClose: () => void;
 }) {
   const [data, setData] = useState<LocalAgentMcpResponse | undefined>();

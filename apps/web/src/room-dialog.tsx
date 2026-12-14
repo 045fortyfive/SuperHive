@@ -1,11 +1,11 @@
 import { AUTO_LEAD, isAutoLead, leadChoiceOf } from "./lead-agent";
 import { t } from "./i18n";
 import { Icon } from "./app-icons";
-import { ControlRow } from "./control-row";
 import { Input } from "./input";
 import { Select } from "./select";
 import { AvatarGlyph } from "./avatar";
-import { DirectoryPicker, type LocalAgentsState } from "./local-agents";
+import { type LocalAgentsState } from "./local-agents";
+import { FolderField } from "./folder-field";
 import { useRef, type RefObject, type Dispatch, type SetStateAction } from "react";
 import type { RoomSummary } from "@superhive/protocol";
 import { Tooltip } from "./tooltip";
@@ -44,7 +44,6 @@ export function RoomDialog({
   roomDialogName,
   roomDialogRef,
   roomDialogWorkspace,
-  roomWorkspacePicking,
   setArchiveConfirmOpen,
   setClearConfirmOpen,
   setClearWhiteboard,
@@ -55,7 +54,6 @@ export function RoomDialog({
   setRoomDialogLead,
   setRoomDialogName,
   setRoomDialogWorkspace,
-  setRoomWorkspacePicking,
   submitCreateRoom,
   submitRenameRoom,
   username,
@@ -88,7 +86,6 @@ export function RoomDialog({
   roomDialogName: string;
   roomDialogRef: RefObject<HTMLDivElement | null>;
   roomDialogWorkspace: string;
-  roomWorkspacePicking: boolean;
   setArchiveConfirmOpen: Dispatch<SetStateAction<boolean>>;
   setClearConfirmOpen: Dispatch<SetStateAction<boolean>>;
   setClearWhiteboard: Dispatch<SetStateAction<boolean>>;
@@ -99,7 +96,6 @@ export function RoomDialog({
   setRoomDialogLead: Dispatch<SetStateAction<string>>;
   setRoomDialogName: Dispatch<SetStateAction<string>>;
   setRoomDialogWorkspace: Dispatch<SetStateAction<string>>;
-  setRoomWorkspacePicking: Dispatch<SetStateAction<boolean>>;
   submitCreateRoom: () => Promise<void>;
   submitRenameRoom: (room: RoomSummary) => Promise<void>;
   /** 自己在房间里的名字：手动删除旧消息时写进房间提示 */
@@ -200,37 +196,32 @@ export function RoomDialog({
             <small>{t("仅影响界面展示，可随时修改。")}</small>
           </label>
           {isOwner && (
-            <label className="room-field">
+            <div className="room-field">
               <span>{t("工作区（可选）")}</span>
-              <ControlRow>
-                <Input
-                  value={roomDialogWorkspace}
-                  onChange={(event) => setRoomDialogWorkspace(event.target.value)}
-                  maxLength={4096}
-                  placeholder={t("例如 ~/Coding/my-project，留空用各 Agent 自己的目录")}
-                  spellCheck={false}
-                  autoComplete="off"
-                />
-                {local.enabled && (
-                  <Button
-                    aria-expanded={roomWorkspacePicking}
-                    onClick={() => setRoomWorkspacePicking((current) => !current)}
-                  >
-                    {t("选择…")}
-                  </Button>
-                )}
-              </ControlRow>
+              <FolderField
+                label={t("工作区")}
+                value={roomDialogWorkspace}
+                onChange={setRoomDialogWorkspace}
+                load={local.enabled ? local.directories : undefined}
+                native={local.mode !== "device"}
+                optional
+                emptyText={t("没设置：每个 Agent 用自己的目录")}
+                placeholder={t("例如 ~/Coding/my-project")}
+              />
               <small>
                 {local.mode === "device"
                   ? t(
-                      "Server 所在电脑（{0}）上的目录。在网页上启动的本机 Agent 会在这个房间改到这里工作；用命令行手动接入的 Agent 只跟随它启动目录及其上一级（或 --allow-root 追加的目录）。修改后 Agent 等手上的任务做完再切换，并开始新会话。",
+                      "Server 所在电脑（{0}）上的文件夹。这个房间里的 Agent 在这里读写文件、运行命令。",
                       { 0: local.hostLabel ?? "" },
                     )
-                  : t(
-                      "这台电脑上的目录。在网页上启动的本机 Agent 会在这个房间改到这里工作；用命令行手动接入的 Agent 只跟随它启动目录及其上一级（或 --allow-root 追加的目录）。修改后 Agent 等手上的任务做完再切换，并开始新会话。",
-                    )}
+                  : t("这个房间里的 Agent 在这个文件夹里读写文件、运行命令。")}
               </small>
-            </label>
+              <small className="room-field-note">
+                {t(
+                  "改了以后，Agent 做完手上的任务再换过去，并开始新会话。用命令行接入的 Agent 只在它启动的目录及其上一级里跟着换。",
+                )}
+              </small>
+            </div>
           )}
           {isOwner && roomDialog.mode === "manage" && (
             <div className="room-field room-field-check">
@@ -324,17 +315,6 @@ export function RoomDialog({
               local={local}
               roomId={roomDialog.room.id}
               username={username ?? ""}
-            />
-          )}
-          {isOwner && roomWorkspacePicking && local.enabled && (
-            <DirectoryPicker
-              load={local.directories}
-              value={roomDialogWorkspace}
-              onPick={(picked) => {
-                setRoomDialogWorkspace(picked);
-                setRoomWorkspacePicking(false);
-              }}
-              onClose={() => setRoomWorkspacePicking(false)}
             />
           )}
           {roomDialogError && (

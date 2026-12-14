@@ -1046,6 +1046,11 @@
   line-height: 1.5;
 }
 
+/* 工作区下面那句「改了以后…」：次要说明，比上一句再淡一点 */
+.room-field small.room-field-note {
+  opacity: 0.85;
+}
+
 .room-field small.room-field-warning {
   color: var(--warning);
 }

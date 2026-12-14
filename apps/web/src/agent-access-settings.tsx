@@ -4,9 +4,8 @@ import { t } from "./i18n";
 import { AccessSelector } from "./access-selector";
 import type { AgentAccessMode } from "./agent-setup";
 import { Button } from "./button";
-import { ControlRow } from "./control-row";
-import { Input } from "./input";
-import { DirectoryPicker, type LocalAgentsState } from "./local-agents";
+import { FolderField } from "./folder-field";
+import type { LocalAgentsState } from "./local-agents";
 
 /**
  * Agent 设置里的「权限」：三档和接入时一样。权限是 Agent 进程的启动参数，所以不像模型那样选了就存，
@@ -19,13 +18,12 @@ export function AgentAccessSettings({
 }: {
   agent: LocalAgent;
   local: Pick<LocalAgentsState, "updateSettings" | "canManage"> &
-    Partial<Pick<LocalAgentsState, "directories" | "hostPlatform">>;
+    Partial<Pick<LocalAgentsState, "directories" | "hostPlatform" | "mode">>;
   /** 当前房间的工作区：从只读改成可写的档位时，没有原目录就先填它 */
   roomWorkspace?: string | undefined;
 }) {
   const [access, setAccess] = useState<AgentAccessMode>(agent.access);
   const [cwd, setCwd] = useState(agent.cwd ?? "");
-  const [picking, setPicking] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
   const [saved, setSaved] = useState(false);
@@ -62,7 +60,6 @@ export function AgentAccessSettings({
   function reset() {
     setAccess(agent.access);
     setCwd(agent.cwd ?? "");
-    setPicking(false);
     setError(undefined);
   }
 
@@ -76,7 +73,6 @@ export function AgentAccessSettings({
       });
       setAccess(updated.access);
       setCwd(updated.cwd ?? "");
-      setPicking(false);
       setSaved(true);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -109,41 +105,20 @@ export function AgentAccessSettings({
       />
       {writable && (
         <div className="local-launch-cwd">
-          <label>
-            <span>{t("工作目录")}</span>
-            <ControlRow>
-              <Input
-                value={cwd}
-                onChange={(event) => {
-                  setCwd(event.target.value);
-                  setSaved(false);
-                }}
-                placeholder={t("默认使用启动 Hive 的目录，也可输入 ~/project")}
-                aria-label={t("工作目录")}
-                disabled={!local.canManage || saving}
-              />
-              {directories && (
-                <Button
-                  aria-expanded={picking}
-                  disabled={!local.canManage || saving}
-                  onClick={() => setPicking((current) => !current)}
-                >
-                  {t("选择…")}
-                </Button>
-              )}
-            </ControlRow>
-          </label>
-          {picking && directories && (
-            <DirectoryPicker
-              load={directories}
-              value={cwd}
-              onPick={(picked) => {
-                setCwd(picked);
-                setPicking(false);
-              }}
-              onClose={() => setPicking(false)}
-            />
-          )}
+          <span>{t("工作目录")}</span>
+          <FolderField
+            label={t("工作目录")}
+            value={cwd}
+            onChange={(next) => {
+              setCwd(next);
+              setSaved(false);
+            }}
+            load={directories}
+            native={local.mode !== "device"}
+            emptyText={t("还没选文件夹，默认用启动 Hive 的目录")}
+            placeholder={t("例如 ~/project")}
+            disabled={!local.canManage || saving}
+          />
         </div>
       )}
       {agent.provider === "bee" && access === "workspace" && (
