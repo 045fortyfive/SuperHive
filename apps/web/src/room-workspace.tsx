@@ -17,9 +17,12 @@ import type {
   Invocation,
   MetaResponse,
   Participant,
+  RemoteSource,
   RoomSummary,
   WorkspaceOverview,
 } from "@superhive/protocol";
+import { RemoteContentProvider } from "./remote-content";
+import { WorkspaceRefsContext } from "./workspace-refs";
 import type { GuestAccess } from "./access-gate";
 import { agentAvatarKey } from "./avatar";
 import { previewGone, useRoomSide } from "./room-side-state";
@@ -44,6 +47,8 @@ import type { MobilePanel, SendShortcut, SidePanelTab } from "./app-storage";
 import { useComposer } from "./use-composer";
 import { Tooltip } from "./tooltip";
 import { Button } from "./button";
+import { Icon } from "./app-icons";
+import { Pressable } from "./pressable";
 import { getLocale, t } from "./i18n";
 import { TodoPanel } from "./todos";
 import { todoApi, todoFromMessage } from "./todo-api";
@@ -87,6 +92,11 @@ export type RoomSource = {
   self: { username: string; isOwner: boolean; guest?: GuestAccess | undefined };
   /** 第一步别人的房间都是只读；本机房间不设 */
   readOnly?: boolean;
+  /**
+   * 别人的房间：本机 Hive 回的 RemoteSource（对方地址、你在那边的名字、档位、能力）。有它时本机特有的东西
+   * （终端、代码 / 产物 / 任务目录面板、插件、邀请、带 Agent、本机 Agent 设置）一律不出现，只在这里按它判断
+   */
+  remote?: RemoteSource;
 };
 
 export type RoomWorkspaceOptions = {
@@ -139,8 +149,11 @@ export function useRoomWorkspace({
   setMobilePanel,
   setMembersCollapsed,
 }: RoomWorkspaceOptions) {
-  const { base, authToken, meta } = source;
+  const { base, authToken, meta, remote } = source;
   const { username, isOwner, guest: currentGuest } = source.self;
+  /** 按来源分开记的键：本机照旧是房间 ID（存着的右侧栏标签页不变），别人的带上来源 */
+  const sourceRoomKey =
+    source.id === LOCAL_SOURCE_ID ? currentRoomId : `${source.id}/${currentRoomId}`;
   const currentRoomIdRef = useRef(currentRoomId);
   currentRoomIdRef.current = currentRoomId;
   const currentRoomName = currentRoom?.name ?? currentRoomId;
@@ -169,7 +182,7 @@ export function useRoomWorkspace({
     [participants],
   );
   /* 右侧栏按房间记住：当前标签页、停靠的文件预览，切回来照旧（见 room-side-state） */
-  const roomSide = useRoomSide(username, currentRoomId);
+  const roomSide = useRoomSide(username, sourceRoomKey);
   const setSidePanelTab = roomSide.setTab;
   const setDockedPreview = roomSide.setPreview;
   /** 有新附件或撤回时加一，产物面板和入口角标据此刷新 */
@@ -222,8 +235,9 @@ export function useRoomWorkspace({
   const workspaceButtonRef = useRef<HTMLButtonElement>(null);
   /** 从任务卡片、成员菜单「看改动」打开时要切到的 Agent；nonce 让同一个 Agent 再点一次也生效 */
   const [workspaceFocus, setWorkspaceFocus] = useState<WorkspaceFocus>();
+  // 别人的房间：「代码」面板是本机的，不出现
   const canViewWorkspace =
-    Boolean(authToken) && (isOwner || Boolean(guestShowFiles && currentRoomWorkspace));
+    !remote && Boolean(authToken) && (isOwner || Boolean(guestShowFiles && currentRoomWorkspace));
   useEffect(() => {
     if (telemetryReady && workspaceOpen && canViewWorkspace) reportTelemetryFeature("code_panel");
   }, [telemetryReady, workspaceOpen, canViewWorkspace]);
@@ -238,10 +252,10 @@ export function useRoomWorkspace({
     (overview: WorkspaceOverview) =>
       setWorkspaceCounts((current) => {
         const count = overview.changeCount ?? 0;
-        if (current.get(currentRoomId) === count) return current;
-        return new Map(current).set(currentRoomId, count);
+        if (current.get(sourceRoomKey) === count) return current;
+        return new Map(current).set(sourceRoomKey, count);
       }),
-    [currentRoomId],
+    [sourceRoomKey],
   );
   useEffect(() => {
     if (!canViewWorkspace) setWorkspaceOpen(false);
@@ -264,7 +278,7 @@ export function useRoomWorkspace({
   // 「任务目录」面板：从「⎇ 分支」下拉底部打开，和「代码」「产物」一样是大面板，同时只开一个
   const [worktreesOpen, setWorktreesOpen] = useState(false);
   const worktreesTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const canManageWorktrees = isOwner && local.enabled && Boolean(currentRoomWorkspace);
+  const canManageWorktrees = !remote && isOwner && local.enabled && Boolean(currentRoomWorkspace);
   const openWorktrees = useCallback((trigger: HTMLButtonElement) => {
     worktreesTriggerRef.current = trigger;
     setArtifactsOpen(false);
@@ -327,7 +341,7 @@ export function useRoomWorkspace({
     workspaceOpen,
     workspaceRequest,
   ]);
-  const workspaceChangeCount = currentRoomWorkspace ? (workspaceCounts.get(currentRoomId) ?? 0) : 0;
+  const workspaceChangeCount = currentRoomWorkspace ? (workspaceCounts.get(sourceRoomKey) ?? 0) : 0;
   const isLeadAgent = (participant: Participant) =>
     participant.type === "agent" &&
     currentRoom?.leadAgent?.toLocaleLowerCase() === participant.username.toLocaleLowerCase();
@@ -377,7 +391,8 @@ export function useRoomWorkspace({
   const onPluginsChanged = useCallback(() => setPluginsVersion((value) => value + 1), []);
   const plugins = useRoomPlugins({
     base,
-    authToken,
+    // 别人的房间不取插件（本机转接不放行这个接口）
+    authToken: remote ? undefined : authToken,
     roomId: currentRoomId,
     version: pluginsVersion,
   });
@@ -654,7 +669,8 @@ export function useRoomWorkspace({
     roomId: currentRoomId,
     epoch: artifactsEpoch,
     // 面板开着时由面板顺带报数，不重复查
-    enabled: Boolean(meta) && !artifactsOpen,
+    // 别人的房间没有「产物」入口，不查
+    enabled: Boolean(meta) && !artifactsOpen && !remote,
   });
 
   /**
@@ -686,6 +702,8 @@ export function useRoomWorkspace({
 
   return {
     source,
+    remote,
+    readOnly: Boolean(source.readOnly),
     room,
     base,
     authToken,
@@ -786,8 +804,24 @@ type SidePanelProps = ComponentProps<typeof SidePanel>;
  * App 给右边那一块的东西：布局（两侧栏收没收、宽度、窄屏抽屉）、全局的状态和设置、
  * 本机特有的入口（终端、本机 Agent 的设置和恢复、代码面板里的房间设置）、菜单和提醒
  */
+/** 别人的房间（本机界面画）在 RoomWorkspace 上多出来的：标题旁的标签、出口、顶上的黄条、被移出时的提示 */
+export type RemoteWorkspaceView = {
+  /** 标题旁的「小明的 Hive · 访客」 */
+  label: string;
+  /** 悬停标签看到的：对方地址、你在那边的名字、到期时间 */
+  details: ReactNode;
+  /** 「在对方页面打开」：桌面端嵌页面或新窗口，浏览器用交接码开新标签页 */
+  openOnPeer: () => void;
+  /** 房间顶上的黄条（连不上、暂停实时更新、身份结束） */
+  banner?: ReactNode;
+  /** 你已经不在这个房间了（被移出、房间删了）：输入框收起，只写这一句 */
+  gone?: boolean;
+};
+
 export type RoomWorkspaceProps = {
   workspace: RoomWorkspaceState;
+  /** 别人的房间才给（workspace.remote 有值时）：见 RemoteWorkspaceView */
+  remoteView?: RemoteWorkspaceView;
   /** 「进展」大面板（所有房间的，App 管）：放在产物和任务目录面板之间，层叠顺序和原来一样 */
   progressOverview?: ReactNode;
   // 布局
@@ -857,6 +891,7 @@ export type RoomWorkspaceProps = {
 /** 右边那一块：对话栏、盖在上面的代码 / 产物 / 任务目录面板、右侧栏。状态都在 useRoomWorkspace 里 */
 export function RoomWorkspace({
   workspace,
+  remoteView,
   progressOverview,
   roomsCollapsed,
   setRoomsCollapsed,
@@ -985,6 +1020,8 @@ export function RoomWorkspace({
     actions,
     agentTaskSummary,
     openAgentTask,
+    remote,
+    readOnly,
   } = workspace;
   const { appendMention } = composer;
   const { extendAgentBudget, removeWhiteboardEntry, startNewTopic } = actions;
@@ -993,9 +1030,16 @@ export function RoomWorkspace({
   const offline = participants.filter(
     (participant) => participant.status === "offline" && !participant.hidden,
   );
-  return (
+  const openOnPeer = remoteView?.openOnPeer;
+  const remoteContent = useMemo(() => (openOnPeer ? { openOnPeer } : undefined), [openOnPeer]);
+  const view = (
     <>
-      <section className="chat-panel panel" id="main-content" tabIndex={-1}>
+      <section
+        className="chat-panel panel"
+        // 别人的房间叠在本机房间上面：跳到正文的链接、焦点还认本机那一块
+        {...(remote ? { "data-source": "remote" } : { id: "main-content" })}
+        tabIndex={-1}
+      >
         <ChatHeader
           roomsCollapsed={roomsCollapsed}
           setRoomsCollapsed={setRoomsCollapsed}
@@ -1030,8 +1074,17 @@ export function RoomWorkspace({
           membersCollapsed={membersCollapsed}
           setMembersCollapsed={setMembersCollapsed}
           setDockedPreview={setDockedPreview}
-          {...(desktopTerminal
+          {...(desktopTerminal && !remote
             ? { terminal: { open: desktopTerminal.open, toggle: desktopTerminal.toggle } }
+            : {})}
+          {...(remoteView
+            ? {
+                remote: {
+                  label: remoteView.label,
+                  details: remoteView.details,
+                  openOnPeer: remoteView.openOnPeer,
+                },
+              }
             : {})}
         />
         {/* 桌面端：对话和终端面板放在一起，终端可以在底部、右侧或铺满；浏览器里这两层是 display: contents */}
@@ -1063,6 +1116,7 @@ export function RoomWorkspace({
               dismissNotificationPrompt={dismissNotificationPrompt}
               ensureNotificationPermission={ensureNotificationPermission}
             />
+            {remoteView?.banner}
             <MessageList
               scroll={scroll}
               win={messageWindow}
@@ -1077,6 +1131,7 @@ export function RoomWorkspace({
               messagesLoaded={room.messagesLoaded}
               initialLoading={!room.hasLoadedRoomRef.current}
               loadingStatus={loadingStatus}
+              readOnly={readOnly}
               currentRoomName={currentRoomName}
               currentRoomId={currentRoomId}
               currentRoomWorkspace={currentRoomWorkspace}
@@ -1099,12 +1154,14 @@ export function RoomWorkspace({
               openSenderMenu={openSenderMenu}
               openContextMenu={setContextMenu}
               locateMessageFromMarkdown={locateMessageFromMarkdown}
-              onRecordTodo={isOwner && connectionState === "online" ? recordMessageTodo : undefined}
+              onRecordTodo={
+                isOwner && !readOnly && connectionState === "online" ? recordMessageTodo : undefined
+              }
               dockPreview={dockPreview}
               setRetryModelFor={setRetryModelFor}
               localAgentFor={localAgentFor}
               openAgentTerminal={openAgentTerminal}
-              {...(local.enabled ? { openProxySettings } : {})}
+              {...(local.enabled && !remote ? { openProxySettings } : {})}
               canViewWorkspace={canViewWorkspace}
               openWorkspaceFor={openWorkspaceFor}
               seenTargets={attention.seenTargets}
@@ -1116,31 +1173,41 @@ export function RoomWorkspace({
               currentRoomName={currentRoomName}
               agentAvatarByName={agentAvatarByName}
             />
-            <Composer
-              composer={composer}
-              showJumpToBottom={scroll.showJumpToBottom}
-              pendingNewMessages={scroll.pendingNewMessages}
-              jumpToLatest={scroll.jumpToLatest}
-              connectionState={connectionState}
-              sendShortcut={composerSendShortcut}
-              fingerTyping={fingerTyping}
-              richComposer={richComposer}
-              currentRoomId={currentRoomId}
-              onOpenSendSettings={openSendSettings}
-              status={
-                <RunningChips
-                  participants={participants}
-                  invocations={invocations}
-                  messages={messages}
-                  roomId={currentRoomId}
-                  username={username}
-                  isOwner={isOwner}
-                  jump={jump}
-                />
-              }
-            />
+            {readOnly ? (
+              <ReadOnlyComposer
+                gone={Boolean(remoteView?.gone)}
+                openOnPeer={remoteView?.openOnPeer}
+                showJumpToBottom={scroll.showJumpToBottom}
+                pendingNewMessages={scroll.pendingNewMessages}
+                jumpToLatest={scroll.jumpToLatest}
+              />
+            ) : (
+              <Composer
+                composer={composer}
+                showJumpToBottom={scroll.showJumpToBottom}
+                pendingNewMessages={scroll.pendingNewMessages}
+                jumpToLatest={scroll.jumpToLatest}
+                connectionState={connectionState}
+                sendShortcut={composerSendShortcut}
+                fingerTyping={fingerTyping}
+                richComposer={richComposer}
+                currentRoomId={currentRoomId}
+                onOpenSendSettings={openSendSettings}
+                status={
+                  <RunningChips
+                    participants={participants}
+                    invocations={invocations}
+                    messages={messages}
+                    roomId={currentRoomId}
+                    username={username}
+                    isOwner={isOwner}
+                    jump={jump}
+                  />
+                }
+              />
+            )}
           </div>
-          <TerminalDock state={desktopTerminal} cwd={currentRoomWorkspace} />
+          {!remote && <TerminalDock state={desktopTerminal} cwd={currentRoomWorkspace} />}
         </div>
       </section>
 
@@ -1209,6 +1276,7 @@ export function RoomWorkspace({
       )}
 
       <SidePanel
+        readOnly={readOnly}
         openProgressOverview={openProgressOverview}
         todoCount={[...room.todos.values()].filter((todo) => !todo.completed).length}
         todoPanel={
@@ -1310,5 +1378,61 @@ export function RoomWorkspace({
         }
       />
     </>
+  );
+  if (!remote) return view;
+  // 别人的房间：提交号、分支名不变成链接（指的是对方的仓库），外链图片点了才加载
+  return (
+    <WorkspaceRefsContext.Provider value={undefined}>
+      <RemoteContentProvider value={remoteContent}>{view}</RemoteContentProvider>
+    </WorkspaceRefsContext.Provider>
+  );
+}
+
+/**
+ * 只能看的房间里输入框的位置：一行说明和「在对方页面打开」；被移出、房间没了时只写「你已经不在这个房间了」。
+ * 回到最新、新消息数照常有
+ */
+function ReadOnlyComposer({
+  gone,
+  openOnPeer,
+  showJumpToBottom,
+  pendingNewMessages,
+  jumpToLatest,
+}: {
+  gone: boolean;
+  openOnPeer: (() => void) | undefined;
+  showJumpToBottom: boolean;
+  pendingNewMessages: number;
+  jumpToLatest: () => void;
+}) {
+  return (
+    <div className="composer composer-readonly">
+      {showJumpToBottom && (
+        <Tooltip content={t("回到最新消息")}>
+          <Pressable className="jump-to-bottom" aria-label={t("滚动到底部")} onClick={jumpToLatest}>
+            <Icon name="arrow-down" size={16} />
+          </Pressable>
+        </Tooltip>
+      )}
+      {pendingNewMessages > 0 && (
+        <Pressable className="jump-pill" onClick={jumpToLatest}>
+          {t("↓ {0} 条新消息", { 0: pendingNewMessages })}
+        </Pressable>
+      )}
+      <div className="readonly-note" role="note">
+        {gone ? (
+          <span>{t("你已经不在这个房间了")}</span>
+        ) : (
+          <>
+            <span>{t("这一版只能看。要说话，点『在对方页面打开』")}</span>
+            {openOnPeer && (
+              <Button size="sm" onClick={openOnPeer}>
+                {t("在对方页面打开")}
+              </Button>
+            )}
+          </>
+        )}
+      </div>
+    </div>
   );
 }

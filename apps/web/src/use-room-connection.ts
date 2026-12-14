@@ -98,6 +98,8 @@ export function useRoomConnection({
   onPluginsChanged,
   attentionRef,
   globalEventsRef,
+  onRemoteError,
+  onClosed,
 }: {
   /** 默认 "all"；别人的房间另开的连接传 "room"，见 RoomConnectionScope */
   scope?: RoomConnectionScope;
@@ -139,6 +141,13 @@ export function useRoomConnection({
   onPluginsChanged?: () => void;
   attentionRef: RefObject<ReturnType<typeof useAttention> | undefined>;
   globalEventsRef: RefObject<GlobalEvents>;
+  /**
+   * 别人的房间（本机 Hive 转接）断开前发来的 {type:"error", code:"REMOTE_…"}：交给调用方显示（连不上、暂停、
+   * 身份结束），不当普通错误弹。不给就照普通错误
+   */
+  onRemoteError?: (code: string, message: string) => void;
+  /** 连接关了（不是自己关的）：返回 false 就不再自动重连，比如 4401 身份结束、4409 暂停实时更新 */
+  onClosed?: (code: number) => boolean | void;
 }) {
   const {
     setParticipants,
@@ -177,6 +186,8 @@ export function useRoomConnection({
     roomName,
   });
   callbacksRef.current = { refreshRooms, switchRoom, showRoom, upsertRoom, onAccessLost, roomName };
+  const remoteCallbacksRef = useRef({ onRemoteError, onClosed });
+  remoteCallbacksRef.current = { onRemoteError, onClosed };
   const messagesLoadedRef = useRef(room.messagesLoaded);
   messagesLoadedRef.current = room.messagesLoaded;
   const messagesRef = useRef(room.messages);
@@ -744,6 +755,10 @@ export function useRoomConnection({
             ),
           );
         } else if (event.type === "error") {
+          if (event.code.startsWith("REMOTE_") && remoteCallbacksRef.current.onRemoteError) {
+            remoteCallbacksRef.current.onRemoteError(event.code, event.message);
+            return;
+          }
           // 发消息被拒：标在那条先显示出来的消息上（可重试、可放回输入框），不再另外弹错误
           if (
             event.clientMessageId &&
@@ -834,9 +849,15 @@ export function useRoomConnection({
           }
         }
       });
-      socket.addEventListener("close", () => {
+      socket.addEventListener("close", (closeEvent) => {
         clearTimeout(snapshotTimer);
         if (cancelled || !reconnectAllowed) return;
+        if (remoteCallbacksRef.current.onClosed?.(closeEvent.code) === false) {
+          reconnectAllowed = false;
+          socketRef.current = undefined;
+          setConnectionState("offline");
+          return;
+        }
         socketRef.current = undefined;
         setConnectionState(switchReconnect ? "connecting" : "offline");
         if (switchReconnect) {

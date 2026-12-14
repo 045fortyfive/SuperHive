@@ -3,6 +3,7 @@ import {
   useRef,
   useState,
   type Dispatch,
+  type ReactNode,
   type RefObject,
   type SetStateAction,
 } from "react";
@@ -70,6 +71,7 @@ export function ChatHeader({
   setMembersCollapsed,
   setDockedPreview,
   terminal,
+  remote,
 }: {
   roomsCollapsed: boolean;
   setRoomsCollapsed: Dispatch<SetStateAction<boolean>>;
@@ -111,6 +113,11 @@ export function ChatHeader({
   setDockedPreview: Dispatch<SetStateAction<DockedPreview | undefined>>;
   /** 内置终端开关：只有在桌面端里才传，浏览器里没有这个按钮 */
   terminal?: { open: boolean; toggle: () => void };
+  /**
+   * 别人的房间（本机界面画，只能看）：标题旁加「小明的 Hive · 访客」标签，悬停看对方地址、你在那边的名字、到期；
+   * 新话题、产物、代码、分享、终端这些不出现，「更多」里只放「在对方页面打开」
+   */
+  remote?: { label: string; details: ReactNode; openOnPeer: () => void };
 }) {
   const { shareMode, setShareMode, exitShareMode } = share;
   const [moreMenu, setMoreMenu] = useState<ContextMenuState>();
@@ -179,6 +186,13 @@ export function ChatHeader({
       )}
       <div className="chat-title">
         <h1>{currentRoomName}</h1>
+        {remote && (
+          <Tooltip content={remote.details}>
+            <span className="chat-title-remote" tabIndex={0}>
+              {remote.label}
+            </span>
+          </Tooltip>
+        )}
         <span className="chat-title-meta">
           <span className="chat-title-counts">
             {online.length} {t("位在线 ·")} {messages.length} {t("条消息")}
@@ -210,7 +224,8 @@ export function ChatHeader({
                 ))}
             </span>
           )}
-          {local.keepAwake &&
+          {!remote &&
+            local.keepAwake &&
             (local.keepAwake.status === "active" || local.keepAwake.status === "failed") && (
               <Tooltip content={keepAwakeSummary(local.keepAwake)}>
                 <Pressable
@@ -228,44 +243,48 @@ export function ChatHeader({
         </span>
       </div>
       <div className="chat-header-actions">
-        <Tooltip
-          content={t("开启新话题：房间里的 Agent 会丢弃之前的会话，从新会话开始；历史消息保留")}
-        >
-          <Pressable
-            className="header-button new-topic"
-            data-overflow="new-topic"
-            aria-label={t("新话题")}
-            disabled={newTopicDisabled}
-            onClick={startNewTopic}
+        {!remote && (
+          <Tooltip
+            content={t("开启新话题：房间里的 Agent 会丢弃之前的会话，从新会话开始；历史消息保留")}
           >
-            <Icon name="plus" size={16} />
-            <span className="header-button-label">{t("新话题")}</span>
-          </Pressable>
-        </Tooltip>
-        <Tooltip content={t("产物：房间里的图片和文件")}>
-          <Pressable
-            ref={artifactsButtonRef}
-            className={`header-button artifacts-toggle ${artifactsOpen ? "active" : ""}`}
-            aria-label={
-              artifactCount
-                ? t("产物：{0} 个图片和文件", { 0: artifactCount })
-                : t("产物：房间里的图片和文件")
-            }
-            aria-pressed={artifactsOpen}
-            onClick={() => {
-              setWorkspaceOpen(false);
-              setArtifactsOpen((current) => !current);
-            }}
-          >
-            <Icon name="files" size={16} />
-            <span className="header-button-label">{t("产物")}</span>
-            {artifactCount ? (
-              <span className="header-count" aria-hidden="true">
-                {artifactCount > 99 ? "99+" : artifactCount}
-              </span>
-            ) : null}
-          </Pressable>
-        </Tooltip>
+            <Pressable
+              className="header-button new-topic"
+              data-overflow="new-topic"
+              aria-label={t("新话题")}
+              disabled={newTopicDisabled}
+              onClick={startNewTopic}
+            >
+              <Icon name="plus" size={16} />
+              <span className="header-button-label">{t("新话题")}</span>
+            </Pressable>
+          </Tooltip>
+        )}
+        {!remote && (
+          <Tooltip content={t("产物：房间里的图片和文件")}>
+            <Pressable
+              ref={artifactsButtonRef}
+              className={`header-button artifacts-toggle ${artifactsOpen ? "active" : ""}`}
+              aria-label={
+                artifactCount
+                  ? t("产物：{0} 个图片和文件", { 0: artifactCount })
+                  : t("产物：房间里的图片和文件")
+              }
+              aria-pressed={artifactsOpen}
+              onClick={() => {
+                setWorkspaceOpen(false);
+                setArtifactsOpen((current) => !current);
+              }}
+            >
+              <Icon name="files" size={16} />
+              <span className="header-button-label">{t("产物")}</span>
+              {artifactCount ? (
+                <span className="header-count" aria-hidden="true">
+                  {artifactCount > 99 ? "99+" : artifactCount}
+                </span>
+              ) : null}
+            </Pressable>
+          </Tooltip>
+        )}
         {canViewWorkspace && (
           <Tooltip content={t("工作区文件与改动（只读）")}>
             <Pressable
@@ -304,22 +323,24 @@ export function ChatHeader({
             </Pressable>
           </Tooltip>
         )}
-        <Tooltip content={shareLabel}>
-          <Pressable
-            className={`header-button share-fab ${shareMode ? "active" : ""}`}
-            data-overflow="share"
-            aria-label={shareLabel}
-            aria-pressed={shareMode}
-            onClick={toggleShare}
-          >
-            <Icon name="share" size={16} />
-            <span className="header-button-label">{shareMode ? t("取消") : t("分享")}</span>
-          </Pressable>
-        </Tooltip>
+        {!remote && (
+          <Tooltip content={shareLabel}>
+            <Pressable
+              className={`header-button share-fab ${shareMode ? "active" : ""}`}
+              data-overflow="share"
+              aria-label={shareLabel}
+              aria-pressed={shareMode}
+              onClick={toggleShare}
+            >
+              <Icon name="share" size={16} />
+              <span className="header-button-label">{shareMode ? t("取消") : t("分享")}</span>
+            </Pressable>
+          </Tooltip>
+        )}
         <Tooltip content={moreMenu ? undefined : t("更多操作")}>
           <Pressable
             ref={moreButtonRef}
-            className={`header-button header-more${shareMode ? " active" : ""}`}
+            className={`header-button header-more${shareMode ? " active" : ""}${remote ? " header-more-remote" : ""}`}
             aria-label={t("更多操作")}
             aria-haspopup="menu"
             aria-expanded={Boolean(moreMenu)}
@@ -330,6 +351,17 @@ export function ChatHeader({
               if (moreWasOpen.current || moreMenu) {
                 moreWasOpen.current = false;
                 setMoreMenu(undefined);
+                return;
+              }
+              if (remote) {
+                const rect = event.currentTarget.getBoundingClientRect();
+                setMoreMenu({
+                  align: "end",
+                  x: rect.right,
+                  y: rect.bottom + 4,
+                  anchor: event.currentTarget,
+                  items: [{ label: t("在对方页面打开"), onSelect: remote.openOnPeer }],
+                });
                 return;
               }
               const buttons = [

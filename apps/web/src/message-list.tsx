@@ -1,3 +1,4 @@
+import { isUnknownMessageKind, UnknownMessageNote } from "./remote-content";
 import {
   Fragment,
   Suspense,
@@ -171,6 +172,7 @@ export function MessageList({
   messagesLoaded,
   initialLoading = false,
   loadingStatus,
+  readOnly = false,
   currentRoomName,
   currentRoomId,
   currentRoomWorkspace,
@@ -219,6 +221,8 @@ export function MessageList({
   messagesLoaded: boolean;
   initialLoading?: boolean;
   loadingStatus?: LoadingStatus;
+  /** 只能看（用本机界面看的别人的房间）：引用、@、撤回、答提问、停止、重试都不出现，复制照常 */
+  readOnly?: boolean;
   currentRoomName: string;
   currentRoomId: string;
   currentRoomWorkspace: string | undefined;
@@ -572,6 +576,8 @@ export function MessageList({
             </span>
             <small>{t("之前的消息不再作为 Agent 的上下文")}</small>
           </div>
+        ) : isUnknownMessageKind(message) ? (
+          <UnknownMessageNote messageId={message.id} />
         ) : message.kind === "notice" ? (
           // 服务端的房间提示（例如自动设了主 Agent）：一行居中的系统提示，不当成谁的发言
           <div className="room-notice" role="note" data-message-id={message.id}>
@@ -582,6 +588,7 @@ export function MessageList({
         ) : (
           <MessageItem
             message={message}
+            readOnly={readOnly}
             grouped={grouped}
             isMachine={isMachine}
             timeOptions={timeOptions}
@@ -819,6 +826,7 @@ export function MessageList({
 /** 对话流里的一条消息：头像与名字、正文（Agent 之间的往来默认收成一行）、附件、提问选项、任务状态和操作按钮 */
 function MessageItem({
   message,
+  readOnly,
   grouped,
   isMachine,
   timeOptions,
@@ -881,6 +889,7 @@ function MessageItem({
   jump: ReturnType<typeof useMessageJump>;
   share: ShareSelection;
   composer: ComposerState;
+  readOnly: boolean;
   actions: MessageActions;
   currentRoomWorkspace: string | undefined;
   username: string;
@@ -1016,7 +1025,7 @@ function MessageItem({
         senderName: message.senderName,
         selection,
         target: anchor ? {} : menuTargetOf(event.target, article),
-        quote: quoteThis,
+        quote: readOnly ? undefined : quoteThis,
         copyText: () => void copyMessageContent(message),
         // 只在触屏上给：长按打开的，或只用手指的设备上点「更多」打开的
         selectText:
@@ -1029,7 +1038,7 @@ function MessageItem({
           void copyPlainText(`[#${message.seq}](#message/${message.id}/${message.seq})`),
         copyValue: (value) => void copyPlainText(value),
         mention:
-          !self && (message.senderType === "human" || canMentionAgents)
+          !readOnly && !self && (message.senderType === "human" || canMentionAgents)
             ? () => appendMention(message.senderName)
             : undefined,
         showProcess: !traceAllowed
@@ -1046,8 +1055,8 @@ function MessageItem({
           message.senderType === "agent" && canViewWorkspace && currentRoomWorkspace
             ? () => openWorkspaceFor(message.senderName)
             : undefined,
-        recordTodo: onRecordTodo ? () => void onRecordTodo(message) : undefined,
-        retries: own
+        recordTodo: onRecordTodo && !readOnly ? () => void onRecordTodo(message) : undefined,
+        retries: (readOnly ? [] : own)
           .filter(
             (invocation) =>
               !isExtendableBlock(invocation) &&
@@ -1058,7 +1067,7 @@ function MessageItem({
             label: `${retryLabel(invocation)} @${invocation.agentName}`,
             run: () => retryInvocation(invocation),
           })),
-        stops: own
+        stops: (readOnly ? [] : own)
           .filter(
             (invocation) =>
               canCancelInvocation(invocation) &&
@@ -1068,15 +1077,18 @@ function MessageItem({
             label: t("停止 @{0}", { 0: invocation.agentName }),
             run: () => cancelInvocation(invocation),
           })),
-        recall: self
-          ? () => {
-              setRecallCandidateId(message.id);
-              // 确认条在操作条里：显示出来并把焦点放上去，键盘也能接着选
-              window.requestAnimationFrame(() =>
-                article.querySelector<HTMLButtonElement>(".message-recall-confirm button")?.focus(),
-              );
-            }
-          : undefined,
+        recall:
+          self && !readOnly
+            ? () => {
+                setRecallCandidateId(message.id);
+                // 确认条在操作条里：显示出来并把焦点放上去，键盘也能接着选
+                window.requestAnimationFrame(() =>
+                  article
+                    .querySelector<HTMLButtonElement>(".message-recall-confirm button")
+                    ?.focus(),
+                );
+              }
+            : undefined,
       }),
     });
   };
@@ -1404,6 +1416,7 @@ function MessageItem({
             }
             {...(message.withdrawn ? { withdrawn: message.withdrawn } : {})}
             allowOther={!message.approval}
+            readOnly={readOnly}
             pending={pendingAnswers.has(message.id) && !choiceAnswers.has(message.id)}
             {...(choiceAnswers.get(message.id) ? { answer: choiceAnswers.get(message.id)! } : {})}
             onSubmit={(selected, other) => submitChoice(message, selected, other)}
@@ -1414,6 +1427,7 @@ function MessageItem({
           message.withdrawn &&
           !message.deletedAt && <QuestionWithdrawnNote withdrawal={message.withdrawn} />}
         {!shareMode &&
+          !readOnly &&
           !message.question &&
           !message.withdrawn &&
           waitingInvocationForQuestion(message, invocations.values()) && (
@@ -1448,6 +1462,7 @@ function MessageItem({
                 : undefined;
             }}
             flashedIds={flash.invocationIds}
+            readOnly={readOnly}
             onRetry={(invocation) => retryInvocation(invocation)}
             onRetryWithModel={isOwner ? setRetryModelFor : undefined}
             onOpenProxySettings={
@@ -1532,14 +1547,16 @@ function MessageItem({
               </Button>
             </Tooltip>
           )}
-          <IconButton
-            size="sm"
-            label={t("引用回复 #{0}", { 0: message.seq })}
-            tooltip={t("引用")}
-            onClick={() => quoteThis()}
-          >
-            <Icon name="quote" size={13} />
-          </IconButton>
+          {!readOnly && (
+            <IconButton
+              size="sm"
+              label={t("引用回复 #{0}", { 0: message.seq })}
+              tooltip={t("引用")}
+              onClick={() => quoteThis()}
+            >
+              <Icon name="quote" size={13} />
+            </IconButton>
+          )}
           <IconButton
             size="sm"
             label={t("复制消息原文")}
@@ -1548,7 +1565,8 @@ function MessageItem({
           >
             <Icon name={copiedMessageId === message.id ? "check" : "copy"} size={13} />
           </IconButton>
-          {message.senderName.toLocaleLowerCase() !== username.toLocaleLowerCase() ? (
+          {readOnly ? null : message.senderName.toLocaleLowerCase() !==
+            username.toLocaleLowerCase() ? (
             <IconButton
               size="sm"
               label={t("在输入框中提及 {0}", { 0: message.senderName })}

@@ -10,7 +10,8 @@ export type MessageMenuOptions = {
   selection?: string | undefined;
   /** 右键点中的链接、代码、图片 */
   target?: MenuTarget;
-  quote: (selection?: string) => void;
+  /** 引用回复；只能看的房间里不给 */
+  quote?: ((selection?: string) => void) | undefined;
   copyText: () => void;
   /** 触屏长按打开时才有：让这条消息进入可选字状态，用系统的选择手柄挑一段 */
   selectText?: (() => void) | undefined;
@@ -44,11 +45,13 @@ export function messageMenuItems(options: MessageMenuOptions): ContextMenuItem[]
     targeted.push({ label: t("复制代码"), onSelect: () => options.copyValue(code) });
   }
   groups.push(targeted);
-  groups.push([
-    selection
-      ? { label: t("引用选中内容"), onSelect: () => options.quote(selection) }
-      : { label: t("引用回复"), onSelect: () => options.quote() },
-  ]);
+  const quote = options.quote;
+  if (quote)
+    groups.push([
+      selection
+        ? { label: t("引用选中内容"), onSelect: () => quote(selection) }
+        : { label: t("引用回复"), onSelect: () => quote() },
+    ]);
   groups.push([
     ...(selection
       ? [{ label: t("复制选中内容"), onSelect: () => options.copySelection(selection) }]

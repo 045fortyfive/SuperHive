@@ -418,7 +418,9 @@ function fetchAttachment(
   token: string,
   id: string,
 ): Promise<{ url: string; blob: Blob }> {
-  const cached = blobCache.get(id);
+  // 按「哪台 + 附件 ID」记：别人房间的附件（base 是 /remote/编号）和本机的 ID 撞了也不串
+  const key = `${base}\n${id}`;
+  const cached = blobCache.get(key);
   if (cached) return cached;
   const task = fetch(`${base}/api/attachments/${id}`, {
     headers: { Authorization: `Bearer ${token}` },
@@ -427,8 +429,8 @@ function fetchAttachment(
     const blob = await response.blob();
     return { url: URL.createObjectURL(blob), blob };
   });
-  blobCache.set(id, task);
-  task.catch(() => blobCache.delete(id));
+  blobCache.set(key, task);
+  task.catch(() => blobCache.delete(key));
   return task;
 }
 

@@ -513,6 +513,7 @@ export function InvocationChips({
   onOpenProxySettings,
   onViewProcess,
   flashedIds,
+  readOnly = false,
   recalled = false,
 }: {
   recalled?: boolean;
@@ -556,6 +557,8 @@ export function InvocationChips({
   onCancel: (invocation: Invocation) => void;
   onExtend: () => void;
   connectionState?: "online" | "connecting" | "offline";
+  /** 只能看（用本机界面看的别人的房间）：停止、重试、继续、改做这条一律不出现 */
+  readOnly?: boolean;
 }) {
   // 等人回答时在等谁：不知道自己是谁（没传 selfName）时照旧说「等你」
   const awaitsOf = (invocation: Invocation) =>
@@ -576,6 +579,7 @@ export function InvocationChips({
         {active.map((invocation) => {
           const stopping = invocation.status === "cancelling";
           const canStop =
+            !readOnly &&
             canCancelInvocation(invocation) &&
             (isOwner ||
               (selfName !== undefined &&
@@ -626,11 +630,12 @@ export function InvocationChips({
           const hint = !rawHint || rawHint === label ? undefined : rawHint;
           // 「重试 / 继续 / 换个模型重试」下的一句后果说明：只在真有这些按钮时显示
           const canRetry =
+            !readOnly &&
             !isExtendableBlock(invocation) &&
             canRetryInvocation(invocation, agentOnline) &&
             (invocation.blockReason !== "guest_approval" || isOwner);
           const canRetryWithModel = Boolean(
-            onRetryWithModel && isOwner && invocation.status === "failed",
+            !readOnly && onRetryWithModel && isOwner && invocation.status === "failed",
           );
           const consequence =
             canRetry || canRetryWithModel ? retryConsequence(invocation) : undefined;
@@ -767,7 +772,7 @@ export function InvocationChips({
                     </Button>
                   </Tooltip>
                 )}
-                {isExtendableBlock(invocation) ? (
+                {readOnly ? null : isExtendableBlock(invocation) ? (
                   <Button
                     size="sm"
                     aria-label={t("为 Agent 对话追加 {0} 轮，恢复 @{1}", {
@@ -853,7 +858,8 @@ export function InvocationChips({
                       </Button>
                     </Tooltip>
                   )}
-                {onSteer &&
+                {!readOnly &&
+                  onSteer &&
                   canSteerInvocation(
                     invocation,
                     allInvocations?.values() ?? invocations,
@@ -872,7 +878,8 @@ export function InvocationChips({
                       </Button>
                     </Tooltip>
                   )}
-                {onPreempt &&
+                {!readOnly &&
+                  onPreempt &&
                   isOwner &&
                   invocation.status === "queued" &&
                   invocation.requesterType === "human" &&
@@ -896,7 +903,8 @@ export function InvocationChips({
                       </Button>
                     </Tooltip>
                   )}
-                {canCancelInvocation(invocation) &&
+                {!readOnly &&
+                  canCancelInvocation(invocation) &&
                   (() => {
                     const all = allInvocations?.values() ?? invocations;
                     const siblings = turnSiblings(invocation, all);
