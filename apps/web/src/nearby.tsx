@@ -769,7 +769,7 @@ function NearbyWideScan({
       <div className="nearby-wide confirm" role="group" aria-label={t("扫更多网段")}>
         <p>
           {t(
-            "会挨个问你所在网络（{0}）里的每个地址，大约要几分钟，可以随时停；有的公司安全软件会把这种挨个问当成扫描。",
+            "会挨个问你所在网络（{0}）里的每个地址，大约要十几分钟，可以随时停；有的公司安全软件会把这种挨个问当成扫描。",
             { 0: range },
           )}
         </p>

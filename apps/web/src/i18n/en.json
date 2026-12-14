@@ -3809,7 +3809,7 @@
   "{0}/{1} 段": "{0}/{1} {1|subnet|subnets}",
   "找到 {0} 台": "{0} found",
   "关掉面板也会接着扫，扫到的人会出现在名单里，下次打开面板也会先找他们。": "It keeps going if you close the panel. People it finds show up in the list, and they're checked first next time the panel opens.",
-  "会挨个问你所在网络（{0}）里的每个地址，大约要几分钟，可以随时停；有的公司安全软件会把这种挨个问当成扫描。": "This asks every address on your network ({0}) one by one. It takes a few minutes and you can stop anytime. Some company security software treats this as a scan.",
+  "会挨个问你所在网络（{0}）里的每个地址，大约要十几分钟，可以随时停；有的公司安全软件会把这种挨个问当成扫描。": "This asks every address on your network ({0}) one by one. It takes about 10–15 minutes and you can stop anytime. Some company security software treats this as a scan.",
   "同事在别的网段、名单里没有？可以把整个 {0} 扫一遍。": "Colleagues on another subnet missing from the list? You can scan all of {0}.",
   "上次扫完：{0}，找到 {1} 台": "Last scan finished: {0}, {1} found",
   "上次扫到一半停了：{0}，找到 {1} 台": "Last scan stopped partway: {0}, {1} found",
