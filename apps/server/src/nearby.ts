@@ -20,9 +20,13 @@
  *   挨个问本网段（POST /api/nearby/hello，只问 Hive 的端口；第一遍等超时的再慢慢问一遍）；房主也能直接输入对方的
  *   地址；按地址找到过的记下来，下次先直接问；问的一方自己开着「让附近的人看到我」时带上自己，对方列表里也出现
  *   这一台，一边找到就够。对方只有开着「让附近的人看到我」才回名字，回的和 mDNS TXT 里的一样多。
- * - 跨网段（组播过不了路由器，本网段扫不到）：认识的人不在本网段时记下他所在的 /24（最多 16 个，一个月没见就忘），
- *   以后打开面板时本网段扫完接着扫这几段；hello 里还互相转告各自最近问通过的附近名单，收到的先自己问一遍 hello，
- *   问通了才列出来。所以一个网段里只要有一个人被手动加过、或者认识这边的谁，那个网段的其他人也会出现。
+ * - 跨网段（组播过不了路由器，本网段扫不到）：认识的人不在本网段时记下他所在的 /24（最多 64 个，一个月没见就忘，
+ *   平常打开面板时只扫最近见过的 16 段），以后打开面板时本网段扫完接着扫这几段；hello 里还互相转告各自最近问通过的
+ *   附近名单和记住的网段，收到的人先自己问一遍 hello，问通了才列出来；网段过滤以后合进记住的网段，排在自己见过的后面。
+ *   所以一个网段里只要有一个人被手动加过、或者认识这边的谁，那个网段的其他人也会出现。
+ * - 扫更多网段（rd-mini #1158）：房主点了才挨个问本机所在的整个 /16，从本机那一段往两边一段一段扩。在后台跑，
+ *   面板关了也不停，能停，Hive 退出时停；同一时间只跑一份，平常的扫描在跑时先等它；扫完或停下后 10 分钟内不能再开。
+ *   扫到的照常马上进名单（面板开着时）、记进找到过的人和记住的网段，进度最多每秒推一次。
  *
  * mDNS 的库（bonjour-service）只在 defaultNearbyMdns 里用到；测试注入假的，不真发组播。
  */
@@ -45,6 +49,7 @@ import {
   nearbyKnockStatusSchema,
   nearbyOfferPayloadSchema,
   nearbyRelayPeerSchema,
+  nearbyRelaySubnetSchema,
   nearbyVisibilitySchema,
   serverText,
   type ApproveNearbyKnockRequest,
@@ -60,8 +65,11 @@ import {
   type NearbyOutgoingKnock,
   type NearbyPeer,
   type NearbyRelayPeer,
+  type NearbyRelaySubnet,
   type NearbyState,
   type NearbyVisibility,
+  type NearbyWideNote,
+  type NearbyWideScan,
   type SendNearbyKnockRequest,
   type SendNearbyOfferRequest,
   type ServerText,
@@ -154,11 +162,17 @@ const SCAN_MIN_PREFIX = 22;
  */
 const SCAN_SKIP_INTERFACE =
   /vethernet|hyper-v|vmware|virtualbox|loopback|npcap|bluetooth|zerotier|tailscale|wireguard|openvpn|wintun|tap-windows|vpn|podman|cni|flannel|cali|cilium|lxc|lxd|incus|kube/i;
-/** 按地址找到的最多留几台；同一个 IP 上最多几台（不同端口） */
-const PROBED_MAX = 64;
+/**
+ * 按地址找到的最多留几台；同一个 IP 上最多几台（不同端口）。「扫更多网段」一下能找到上百台，名单里放得下一百多台，
+ * 每 15 秒每台问一遍
+ */
+const PROBED_MAX = 128;
 const PROBED_PER_ADDRESS = 4;
-/** 按地址找到过的记几台、记多久；见到时最多隔多久才写一次库 */
-const KNOWN_MAX = 30;
+/**
+ * 按地址找到过的记几台、记多久；见到时最多隔多久才写一次库。一台约 150～300 字节，100 台约 30KB；
+ * 满了先忘掉不是房主手动加的
+ */
+const KNOWN_MAX = 100;
 const KNOWN_KEEP_MS = 30 * 24 * 60 * 60_000;
 const KNOWN_TOUCH_MS = 60 * 60_000;
 /** 收 hello：同一个 IP 每分钟最多 30 次（它每 15 秒问一次），整个 Hive 每分钟最多 1200 次 */
@@ -166,14 +180,30 @@ const HELLO_WINDOW_MS = 60_000;
 const HELLOS_PER_SOURCE = 30;
 const HELLOS_PER_WINDOW = 1_200;
 /**
- * 记住的别的网段（认识的人所在的 /24）：最多几个、记多久、见到时最多隔多久才写一次库。打开面板时本网段扫完
- * 接着扫这几段，一段约 2 秒（跨网段时开着的电脑由路由器回，1 秒内就拒绝或回 hello；没人的地址等满 1.5 秒）
+ * 记住的别的网段（认识的人所在的 /24，「扫更多网段」扫到的也记在这里）：最多几个、记多久、见到时最多隔多久才写一次库。
+ * 一段约 80 字节，64 段约 5KB。平常打开面板时本网段扫完接着扫最近见过的 SUBNETS_PER_SCAN 段（自己见过的在前，
+ * 转告来的在后），一段约 2 秒（跨网段时开着的电脑由路由器回，1 秒内就拒绝或回 hello；没人的地址等满 1.5 秒）
  */
-const SUBNETS_MAX = 16;
+const SUBNETS_MAX = 64;
+const SUBNETS_PER_SCAN = 16;
 const SUBNET_KEEP_MS = KNOWN_KEEP_MS;
 const SUBNET_TOUCH_MS = KNOWN_TOUCH_MS;
 /** 一个网段里见过的 8787 以外的端口最多记几个（扫那一段时一起问） */
 const SUBNET_PORTS_MAX = 3;
+/**
+ * 转告来的网段：总共最多留几个、同一个来源（转告的那台的 IP）最多几个，满了先去掉最早见到的。
+ * 自己见过的占满 64 个时转告来的先让出来
+ */
+const RELAYED_SUBNETS_MAX = 32;
+const RELAYED_SUBNETS_PER_SOURCE = 16;
+/** hello 里一次最多带几个网段、看几个网段 */
+const SUBNET_RELAY_MAX = 16;
+/**
+ * hello 请求体按老版本的 4KB 上限算，留点余量：带了 from 和转告名单（最多 3KB）以后剩下的才给网段，
+ * 名字都是最长的中文时也不超。回答没有这个限制（对方最多读 16KB），网段另给 1KB
+ */
+const HELLO_BODY_BUDGET = 4 * 1024 - 128;
+const SUBNET_REPLY_BYTES = 1024;
 /**
  * 转告：一次最多带几台；带的名单 JSON 最多多大。老版本收 hello 的请求体限 4KB，名字是中文时一台要四百多字节，
  * 按字节截，带了 from 也不会超
@@ -193,6 +223,14 @@ const RELAY_RECHECK_MS = 10 * 60_000;
 const RELAY_PORTS_PER_ADDRESS = 2;
 /** 问过的地址最多记几个 */
 const RELAY_CHECKED_MAX = 1_024;
+/**
+ * 扫更多网段：扫完（或停下）以后多久不能再开；进度最多多久推一次。整个 /16 去掉本网段约 255 段、6.5 万个地址，
+ * 和扫记住的网段一样 128 个一起问、每个等 1.5 秒、只问一遍，见 docs/research/lan-nearby.md 的耗时估算
+ */
+export const NEARBY_WIDE_COOLDOWN_MS = 10 * 60_000;
+export const NEARBY_WIDE_PROGRESS_MS = 1_000;
+/** 同事扫过整个网络的消息：多久以内的才说 */
+const WIDE_HEARD_KEEP_MS = 7 * 24 * 60 * 60_000;
 
 const SERVICE_NAME = `_${NEARBY_SERVICE_TYPE}._tcp.local`;
 /**
@@ -414,6 +452,70 @@ function subnetInReach(subnet: { net: string; from: string }, ranges: readonly S
       range.cidr === subnet.from ||
       (!head.startsWith("192.168") && range.address.split(".").slice(0, 2).join(".") === head),
   );
+}
+
+/** 地址所在的 /16：10.253.0.0/16 */
+function wideRangeOf(address: string): string {
+  const [a, b] = address.split(".");
+  return `${a}.${b}.0.0/16`;
+}
+
+/** 这一段 /24（10.253.212.0）整段都在平常扫的本网段里：扫本网段时问过了 */
+function segmentCovered(net: string, ranges: readonly ScanRange[]): boolean {
+  const base = toNumber(ipv4Octets(net)!);
+  return ranges.some((range) => range.network <= base + 1 && range.broadcast >= base + 254);
+}
+
+/** 本机虚拟网卡（容器网桥、虚拟机、VPN）所在的网段：那里是本机自己的容器和虚拟机，不是同事 */
+function inVirtualNetwork(address: string, interfaces: Interfaces): boolean {
+  for (const [name, list] of Object.entries(interfaces)) {
+    if (!VIRTUAL_INTERFACE.test(name) && !SCAN_SKIP_INTERFACE.test(name)) continue;
+    for (const entry of list ?? []) {
+      if (entry.family !== "IPv4" || entry.internal) continue;
+      if (sameSubnet(entry.address, address, entry.netmask)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 扫更多网段扫哪几段、按什么顺序：每块参与扫描的网卡（和 scanRanges 同样的过滤）所在的整个 /16，按 /24 一段一段，
+ * 从这块网卡所在的那段往两边扩：先 +1、-1，再 +2、-2……碰到 0 或 255 那头就只往另一头走。好几块网卡时按离各自的远近
+ * 交错排。跳过整段都在平常扫的本网段里的、skip 里的（平常就会扫的记住的网段）、本机虚拟网卡所在的网段。
+ * ranges 是扫的是哪几块（10.253.0.0/16），segments 是要扫的 /24（10.253.206.0）
+ */
+export function wideScanPlan(
+  interfaces: Interfaces,
+  options: { only?: string | undefined; skip?: ReadonlySet<string> } = {},
+): { ranges: string[]; segments: string[] } {
+  const ranges = scanRanges(interfaces, options.only);
+  const heads: string[] = [];
+  const order = new Map<string, { distance: number; index: number; step: number }>();
+  let step = 0;
+  ranges.forEach((range, index) => {
+    const [a, b, c] = ipv4Octets(range.address)!;
+    const head = wideRangeOf(range.address);
+    if (!heads.includes(head)) heads.push(head);
+    for (let distance = 0; distance <= 255; distance += 1) {
+      for (const third of distance === 0 ? [c!] : [c! + distance, c! - distance]) {
+        if (third < 0 || third > 255) continue;
+        const net = `${a}.${b}.${third}.0`;
+        const seen = order.get(net);
+        if (!seen || seen.distance > distance) order.set(net, { distance, index, step });
+        step += 1;
+      }
+    }
+  });
+  const segments = [...order.entries()]
+    .filter(
+      ([net]) =>
+        !segmentCovered(net, ranges) &&
+        !options.skip?.has(net) &&
+        !inVirtualNetwork(net.replace(/\.0$/, ".1"), interfaces),
+    )
+    .sort(([, x], [, y]) => x.distance - y.distance || x.index - y.index || x.step - y.step)
+    .map(([net]) => net);
+  return { ranges: heads, segments };
 }
 
 /**
@@ -928,7 +1030,57 @@ type Stored = {
   known: KnownPeer[];
   /** 认识的人所在的别的网段（不在本机扫的本网段里）：打开面板时本网段扫完接着扫这几段 */
   subnets: RememberedSubnet[];
+  /** 上一次「扫更多网段」：扫完或停下时记下，重启以后照样显示、照样算 10 分钟 */
+  wide?: StoredWide;
+  /** 同事最近一次扫完同一个网络（hello 里转告来的），只留最新的一条 */
+  wideHeard?: { range: string; at: string; by: string };
 };
+
+type StoredWide = {
+  status: "done" | "stopped";
+  ranges: string[];
+  total: number;
+  done: number;
+  found: number;
+  startedAt: string;
+  endedAt: string;
+};
+
+/** 存下来的「扫的是哪一块」：10.253.0.0/16 */
+const WIDE_RANGE = /^\d{1,3}\.\d{1,3}\.0\.0\/16$/;
+
+function parseWide(value: unknown): StoredWide | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const item = value as Record<string, unknown>;
+  const count = (key: string) => {
+    const raw = item[key];
+    return typeof raw === "number" && Number.isInteger(raw) && raw >= 0 ? raw : undefined;
+  };
+  const time = (key: string) => {
+    const raw = item[key];
+    return typeof raw === "string" && Number.isFinite(Date.parse(raw)) ? raw : undefined;
+  };
+  const status = item.status === "done" || item.status === "stopped" ? item.status : undefined;
+  const ranges = Array.isArray(item.ranges)
+    ? item.ranges
+        .filter((range): range is string => typeof range === "string" && WIDE_RANGE.test(range))
+        .slice(0, 4)
+    : [];
+  const [total, done, found] = [count("total"), count("done"), count("found")];
+  const [startedAt, endedAt] = [time("startedAt"), time("endedAt")];
+  if (!status || total === undefined || done === undefined || found === undefined) return undefined;
+  if (!startedAt || !endedAt) return undefined;
+  return { status, ranges, total, done, found, startedAt, endedAt };
+}
+
+function parseWideHeard(value: unknown): Stored["wideHeard"] {
+  if (!value || typeof value !== "object") return undefined;
+  const { range, at, by } = value as Record<string, unknown>;
+  if (typeof range !== "string" || !WIDE_RANGE.test(range)) return undefined;
+  if (typeof at !== "string" || !Number.isFinite(Date.parse(at))) return undefined;
+  if (typeof by !== "string" || !nearbyDisplayNameSchema.safeParse(by).success) return undefined;
+  return { range, at, by };
+}
 
 type RememberedSubnet = {
   /** 那一段的 /24：10.253.212.0 */
@@ -938,6 +1090,8 @@ type RememberedSubnet = {
   at: string;
   /** 在那一段见过的 8787 以外的端口 */
   ports?: number[];
+  /** 别的 Hive 转告来的（转告的那台的 IP）：自己还没在那一段见过人。平常扫的时候排在自己见过的后面 */
+  relayedBy?: string;
 };
 
 function parseSubnets(value: unknown): RememberedSubnet[] {
@@ -945,7 +1099,7 @@ function parseSubnets(value: unknown): RememberedSubnet[] {
   const result: RememberedSubnet[] = [];
   for (const item of value as Array<Record<string, unknown>>) {
     if (!item || typeof item !== "object") continue;
-    const { net, from, at, ports } = item;
+    const { net, from, at, ports, relayedBy } = item;
     if (typeof net !== "string" || subnetOf(net) !== net) continue;
     if (typeof from !== "string" || !/^\d{1,3}(?:\.\d{1,3}){3}\/\d{1,2}$/.test(from)) continue;
     if (typeof at !== "string" || !Number.isFinite(Date.parse(at))) continue;
@@ -957,9 +1111,42 @@ function parseSubnets(value: unknown): RememberedSubnet[] {
           )
           .slice(0, SUBNET_PORTS_MAX)
       : [];
-    result.push({ net, from, at, ...(kept.length ? { ports: kept } : {}) });
+    const relayed = typeof relayedBy === "string" && subnetOf(relayedBy) ? relayedBy : undefined;
+    result.push({
+      net,
+      from,
+      at,
+      ...(kept.length ? { ports: kept } : {}),
+      ...(relayed ? { relayedBy: relayed } : {}),
+    });
   }
-  return result.slice(-SUBNETS_MAX);
+  return trimSubnets(result);
+}
+
+/**
+ * 记住的网段的上限：转告来的同一个来源最多 RELAYED_SUBNETS_PER_SOURCE 个、总共最多 RELAYED_SUBNETS_MAX 个；
+ * 总数超过 SUBNETS_MAX 时先让出转告来的，再去掉自己见过的里最早的。都是先去掉最早见到的，剩下的顺序不变
+ */
+function trimSubnets(list: readonly RememberedSubnet[]): RememberedSubnet[] {
+  const dropped = new Set<RememberedSubnet>();
+  const relayed = () => list.filter((item) => item.relayedBy && !dropped.has(item));
+  const dropOldest = (items: RememberedSubnet[], count: number) => {
+    if (count <= 0) return;
+    for (const item of [...items].sort((a, b) => a.at.localeCompare(b.at)).slice(0, count))
+      dropped.add(item);
+  };
+  for (const source of new Set(relayed().map((item) => item.relayedBy))) {
+    const same = relayed().filter((item) => item.relayedBy === source);
+    dropOldest(same, same.length - RELAYED_SUBNETS_PER_SOURCE);
+  }
+  dropOldest(relayed(), relayed().length - RELAYED_SUBNETS_MAX);
+  const over = () => list.length - dropped.size - SUBNETS_MAX;
+  dropOldest(relayed(), over());
+  dropOldest(
+    list.filter((item) => !item.relayedBy),
+    over(),
+  );
+  return list.filter((item) => !dropped.has(item));
 }
 
 type KnownPeer = {
@@ -984,7 +1171,21 @@ function parseKnown(value: unknown): KnownPeer[] {
     if (typeof at !== "string" || !Number.isFinite(Date.parse(at))) continue;
     result.push({ id, name, address, port, at, ...(manual === true ? { manual: true } : {}) });
   }
-  return result.slice(-KNOWN_MAX);
+  return trimKnown(result);
+}
+
+/** 找到过的人的上限：超了先忘掉最早见到的、不是房主手动加的（「扫更多网段」一下能扫到上百台，别把手动加的挤掉） */
+function trimKnown(list: readonly KnownPeer[]): KnownPeer[] {
+  const over = list.length - KNOWN_MAX;
+  if (over <= 0) return [...list];
+  const dropped = new Set(
+    [...list]
+      .sort(
+        (a, b) => Number(a.manual ?? false) - Number(b.manual ?? false) || a.at.localeCompare(b.at),
+      )
+      .slice(0, over),
+  );
+  return list.filter((item) => !dropped.has(item));
 }
 
 function parseStored(raw: string | undefined): Partial<Stored> {
@@ -1015,6 +1216,8 @@ function parseStored(raw: string | undefined): Partial<Stored> {
         : {}),
       known: parseKnown(value.known),
       subnets: parseSubnets(value.subnets),
+      ...(parseWide(value.wide) ? { wide: parseWide(value.wide)! } : {}),
+      ...(parseWideHeard(value.wideHeard) ? { wideHeard: parseWideHeard(value.wideHeard)! } : {}),
     };
   } catch {
     return {};
@@ -1086,6 +1289,17 @@ const VIA_RANK: Record<NonNullable<NearbyPeer["via"]>, number> = {
 
 /** 问通过（或 mDNS 看到）的一台：转告给别人用，at 是最后一次确认的时间 */
 type Verified = NearbyRelayPeer & { at: number };
+
+/** 正在扫的那一遍「扫更多网段」 */
+type WideRunning = {
+  ranges: string[];
+  total: number;
+  done: number;
+  /** 扫到的 Hive ID */
+  found: Set<string>;
+  current?: string;
+  startedAt: number;
+};
 
 type PendingOffer = NearbyOffer & {
   token: string;
@@ -1199,6 +1413,18 @@ export class NearbyService {
   /** 只扫那几段时要扫的：扫的路上又手动加了别的网段的一台，也放进来 */
   private readonly subnetQueue = new Set<string>();
   private scannedAt: number | undefined;
+  /** 扫更多网段：在扫的这一遍；扫完、停下以后结果存进 stored.wide，这里清掉 */
+  private wide: WideRunning | undefined;
+  /** 第几遍扫更多网段：停下、Hive 退出时加一，还在跑的那遍看到对不上就停 */
+  private wideRun = 0;
+  /** 扫更多网段的进度：攒着，最多每秒推一次 */
+  private wideEmitTimer: NodeJS.Timeout | undefined;
+  private lastWideEmit = 0;
+  /** 等平常的扫描扫完（扫更多网段先让打开面板、点刷新的那一遍跑完，别两边一起打满） */
+  private readonly scanIdleWaiters = new Set<() => void>();
+  /** 收转告来的网段：同一个来源 10 分钟最多改 2 次，整个 Hive 每分钟最多改 30 次（每次改都要写库） */
+  private readonly subnetRelayRate = new WindowCounter(RELAY_RECHECK_MS, 2);
+  private readonly subnetRelayRateTotal = new WindowCounter(HELLO_WINDOW_MS, 30);
   private readonly helloRate = new WindowCounter(HELLO_WINDOW_MS, HELLOS_PER_SOURCE);
   private readonly helloRateTotal = new WindowCounter(HELLO_WINDOW_MS, HELLOS_PER_WINDOW);
   /** 问通过（或 mDNS 看到）的，按 Hive ID：转告给别人。面板关了也留着，过了 RELAY_FRESH_MS 不再往外说 */
@@ -1249,6 +1475,8 @@ export class NearbyService {
       seen: loaded.seen ?? {},
       known: loaded.known ?? [],
       subnets: loaded.subnets ?? [],
+      ...(loaded.wide ? { wide: loaded.wide } : {}),
+      ...(loaded.wideHeard ? { wideHeard: loaded.wideHeard } : {}),
     };
     // 新生成的 ID、换成了新默认的老文件：都马上写回去
     if (!loaded.id || !loaded.v) this.save();
@@ -1280,6 +1508,8 @@ export class NearbyService {
     clearTimeout(this.browseIdleTimer);
     clearInterval(this.requeryTimer);
     this.scanRun += 1;
+    // 扫更多网段扫到一半：记成停下了（重启以后照样显示、照样算 10 分钟）
+    this.finishWide("stopped");
     for (const offer of this.offers.values()) clearTimeout(offer.timer);
     this.offers.clear();
     this.handled.clear();
@@ -1381,6 +1611,7 @@ export class NearbyService {
       ...(this.scannedAt !== undefined
         ? { scannedAt: new Date(this.scannedAt).toISOString() }
         : {}),
+      ...(this.loopback ? {} : { wideScan: this.wideView() }),
     };
   }
 
@@ -1690,6 +1921,7 @@ export class NearbyService {
     this.scanRun += 1;
     const wasScanning = this.scanning;
     this.scanning = false;
+    this.wakeScanIdle();
     this.subnetQueue.clear();
     this.probed.clear();
     this.stopMdnsBrowsing();
@@ -1922,15 +2154,16 @@ export class NearbyService {
   /**
    * 问一个地址是不是开着「让附近的人看到我」的 SuperHive，是就放进名单。
    * 自己开着「让附近的人看到我」时带上自己，对方名单里也出现这一台。
-   * peers 总是带上（空的也算）：表示认得转告，对方回答里会带它的名单。自己的名单只在 share 时带（问的是已经
-   * 问通过的 Hive；扫网段时问的多半不是 Hive，不往那些端口上发），自己关着「让附近的人看到我」时也不带
+   * peers、subnets 总是带上（空的也算）：表示认得转告，对方回答里会带它的名单和记住的网段。自己的名单、网段只在
+   * share 时带（问的是已经问通过的 Hive；扫网段时问的多半不是 Hive，不往那些端口上发），自己关着
+   * 「让附近的人看到我」时也不带。background：扫更多网段在后台问的，面板关着也记下找到过的人和网段，只是不上名单
    */
   private async probe(
     address: string,
     port: number,
     via: Probed["via"],
     timeoutMs: number,
-    options: { share?: boolean } = {},
+    options: { share?: boolean; background?: boolean } = {},
   ): Promise<
     | { kind: "found"; peer: Probed; newSubnet?: true }
     | { kind: "self" }
@@ -1938,10 +2171,14 @@ export class NearbyService {
     | { kind: "unreachable"; timedOut?: true }
   > {
     const visible = this.visible && !this.loopback;
-    const body: NearbyHelloPayload = {
-      ...(visible ? { from: this.helloSelf() } : {}),
-      peers: visible && options.share ? this.relayList({ address, port }) : [],
-    };
+    const share = visible && options.share === true;
+    const body = this.helloBody(
+      {
+        ...(visible ? { from: this.helloSelf() } : {}),
+        peers: share ? this.relayList({ address, port }) : [],
+      },
+      share,
+    );
     let result: NearbyHttpResult;
     try {
       result = await this.hello(this.target(address, port), body, timeoutMs);
@@ -1951,8 +2188,9 @@ export class NearbyService {
     const reply = result.status === 200 ? nearbyHelloReplySchema.safeParse(result.body) : undefined;
     if (!reply?.success || reply.data.v !== NEARBY_PROTOCOL_VERSION) return { kind: "hidden" };
     if (reply.data.id === this.stored.id) return { kind: "self" };
-    // 面板已经关了（问的路上）：不记，房主输入的除外（接口那边马上要用）
-    if (this.closed || (!this.active && via !== "address")) return { kind: "hidden" };
+    // 面板已经关了（问的路上）：不上名单，房主输入的除外（接口那边马上要用）；扫更多网段问到的照样记下来
+    const listed = this.active || via === "address";
+    if (this.closed || (!listed && !options.background)) return { kind: "hidden" };
     const peer: Probed = {
       id: reply.data.id,
       name: reply.data.name,
@@ -1967,7 +2205,7 @@ export class NearbyService {
     };
     let newSubnet = false;
     try {
-      this.noteProbed(peer);
+      if (listed) this.noteProbed(peer);
       this.noteVerified(peer, peer.lastSeen);
       this.rememberPeer(peer, via === "address");
       newSubnet = this.rememberSubnet(address, port);
@@ -1976,8 +2214,12 @@ export class NearbyService {
       // rejection，整个 Server 会退出
       this.options.log?.warn({ err: error }, "nearby probe bookkeeping failed");
     }
-    // 拉黑的那台转告来的名单不看
-    if (!this.isBlocked(peer.id, address)) this.considerRelayed(reply.data.peers, address);
+    // 拉黑的那台转告来的名单、网段不看
+    if (!this.isBlocked(peer.id, address)) {
+      this.considerRelayed(reply.data.peers, address);
+      this.considerRelayedSubnets(reply.data.subnets, address);
+      this.noteWideHeard(reply.data.wide, reply.data.user ?? reply.data.name);
+    }
     return newSubnet ? { kind: "found", peer, newSubnet: true } : { kind: "found", peer };
   }
 
@@ -2032,6 +2274,125 @@ export class NearbyService {
       list.push(peer);
     }
     return list;
+  }
+
+  /**
+   * hello 请求体：share 时带上记住的网段和「扫完过整个网络」，不带时 subnets 给空的（表示认得，对方回答里带它的）。
+   * 整个请求体按老版本的 4KB 上限算（HELLO_BODY_BUDGET）：网段排在名单后面，放不下的不带
+   */
+  private helloBody(
+    base: { from?: NearbyHelloPeer; peers: NearbyRelayPeer[] },
+    share: boolean,
+  ): NearbyHelloPayload {
+    const wide = share ? this.wideNote() : undefined;
+    const head: NearbyHelloPayload = { ...base, subnets: [], ...(wide ? { wide } : {}) };
+    if (!share) return head;
+    const room = HELLO_BODY_BUDGET - Buffer.byteLength(JSON.stringify(head));
+    return { ...head, subnets: this.relaySubnets(room) };
+  }
+
+  /** 转告出去的网段：自己见过有 Hive 的（转告来的不再往外传），最近见过的在前，最多 SUBNET_RELAY_MAX 个、bytes 字节 */
+  private relaySubnets(bytes: number): NearbyRelaySubnet[] {
+    const list: NearbyRelaySubnet[] = [];
+    let used = 0;
+    const own = this.liveSubnets()
+      .filter((subnet) => !subnet.relayedBy)
+      .sort((a, b) => b.at.localeCompare(a.at));
+    for (const subnet of own) {
+      if (list.length >= SUBNET_RELAY_MAX) break;
+      const item = { net: subnet.net, at: subnet.at };
+      const size = Buffer.byteLength(JSON.stringify(item)) + 1;
+      if (used + size > bytes) break;
+      used += size;
+      list.push(item);
+    }
+    return list;
+  }
+
+  /** 自己扫完过整个网络（一周以内）：hello 里转告给同事，同事面板上写「xx 扫过」 */
+  private wideNote(): NearbyWideNote | undefined {
+    const last = this.stored.wide;
+    if (!last || last.status !== "done" || last.ranges.length === 0) return undefined;
+    if (this.now() - Date.parse(last.endedAt) > WIDE_HEARD_KEEP_MS) return undefined;
+    return { ranges: last.ranges, at: last.endedAt };
+  }
+
+  /**
+   * 别人转告来的网段：只收私有网段的 /24、和本机某块参与扫描的网卡在同一个 /16 的；本网段、本机虚拟网卡所在的不收；
+   * 一个月以前的、自己见过的（自己见过的为准）、不比记着的新的不收。一次最多看 SUBNET_RELAY_MAX 个；收下的标上
+   * 来源，同一个来源最多 RELAYED_SUBNETS_PER_SOURCE 个、总共最多 RELAYED_SUBNETS_MAX 个。每次收下都要写库，
+   * 同一个来源 10 分钟最多改 2 次、整个 Hive 每分钟最多改 30 次。source：转告的那台的 IP
+   */
+  private considerRelayedSubnets(list: readonly unknown[] | undefined, source: string): void {
+    if (!list?.length || this.closed || this.loopback || !subnetOf(source)) return;
+    try {
+      const interfaces = this.interfaces();
+      const ranges = scanRanges(interfaces, this.specificListen());
+      const from = ranges[0]?.cidr;
+      if (!from) return;
+      const heads = new Set(ranges.map((range) => wideRangeOf(range.address)));
+      const now = this.now();
+      const live = this.liveSubnets();
+      const accepted = new Map<string, RememberedSubnet>();
+      for (const raw of list.slice(0, SUBNET_RELAY_MAX)) {
+        const parsed = nearbyRelaySubnetSchema.safeParse(raw);
+        if (!parsed.success) continue;
+        const net = parsed.data.net;
+        if (subnetOf(net) !== net || !heads.has(wideRangeOf(net))) continue;
+        if (segmentCovered(net, ranges) || inVirtualNetwork(net.replace(/0$/, "1"), interfaces))
+          continue;
+        const at = Math.min(Date.parse(parsed.data.at), now);
+        if (!Number.isFinite(at) || now - at >= SUBNET_KEEP_MS) continue;
+        const existing = live.find((item) => item.net === net);
+        if (existing && (!existing.relayedBy || Date.parse(existing.at) >= at)) continue;
+        accepted.set(net, {
+          net,
+          from,
+          at: new Date(at).toISOString(),
+          ...(existing?.ports ? { ports: existing.ports } : {}),
+          relayedBy: source,
+        });
+      }
+      if (accepted.size === 0) return;
+      if (!this.subnetRelayRate.take(source, now) || !this.subnetRelayRateTotal.take("*", now))
+        return;
+      this.stored.subnets = trimSubnets([
+        ...this.stored.subnets.filter((item) => !accepted.has(item.net)),
+        ...accepted.values(),
+      ]);
+      this.save();
+    } catch (error) {
+      // 写库出错：不影响 hello 本身
+      this.options.log?.warn({ err: error }, "nearby relayed subnets failed");
+    }
+  }
+
+  /**
+   * 同事扫完过整个网络（hello 里的 wide）：是本机所在的 /16、一周以内、比记着的新才记，只留最新的一条。
+   * 这是对方自己报的、没法证实（能发 hello 的都能报），只在面板上提一句，不影响扫哪些段。
+   * by：同事的名字（他进 Hive 时填的，没有就是电脑名）
+   */
+  private noteWideHeard(note: NearbyWideNote | undefined, by: string): void {
+    if (!note || this.closed) return;
+    try {
+      const now = this.now();
+      const at = Math.min(Date.parse(note.at), now);
+      if (!Number.isFinite(at) || now - at > WIDE_HEARD_KEEP_MS) return;
+      const heads = new Set(
+        scanRanges(this.interfaces(), this.specificListen()).map((range) =>
+          wideRangeOf(range.address),
+        ),
+      );
+      const range = note.ranges.find((item) => heads.has(item));
+      if (!range) return;
+      const previous = this.stored.wideHeard;
+      if (previous && Date.parse(previous.at) >= at) return;
+      if (!this.subnetRelayRateTotal.take("*", now)) return;
+      this.stored.wideHeard = { range, at: new Date(at).toISOString(), by };
+      this.save();
+    } catch (error) {
+      this.options.log?.warn({ err: error }, "nearby wide note failed");
+    }
   }
 
   /**
@@ -2115,13 +2476,7 @@ export class NearbyService {
       scanInterfaces(interfaces).some((entry) => sameSubnet(entry.address, address, entry.netmask))
     )
       return true;
-    for (const [name, list] of Object.entries(interfaces)) {
-      if (!VIRTUAL_INTERFACE.test(name) && !SCAN_SKIP_INTERFACE.test(name)) continue;
-      for (const entry of list ?? []) {
-        if (entry.family !== "IPv4" || entry.internal) continue;
-        if (sameSubnet(entry.address, address, entry.netmask)) return false;
-      }
-    }
+    if (inVirtualNetwork(address, interfaces)) return false;
     if (subnetOf(relayer) === net) return true;
     if (this.liveSubnets().some((item) => item.net === net && subnetInReach(item, ranges)))
       return true;
@@ -2139,6 +2494,19 @@ export class NearbyService {
       (item) => now - Date.parse(item.at) < SUBNET_KEEP_MS,
     );
     return this.stored.subnets;
+  }
+
+  /**
+   * 平常扫记住的网段按什么顺序：换了网络的不扫；自己见过的在前、转告来的在后，各自最近见过的在前。
+   * 一遍只扫前 SUBNETS_PER_SCAN 段（扫更多网段也就跳过这几段）
+   */
+  private scanSubnets(ranges: readonly ScanRange[]): RememberedSubnet[] {
+    const live = this.liveSubnets().filter((subnet) => subnetInReach(subnet, ranges));
+    const newest = (a: RememberedSubnet, b: RememberedSubnet) => b.at.localeCompare(a.at);
+    return [
+      ...live.filter((subnet) => !subnet.relayedBy).sort(newest),
+      ...live.filter((subnet) => subnet.relayedBy).sort(newest),
+    ];
   }
 
   /**
@@ -2165,27 +2533,30 @@ export class NearbyService {
     if (
       existing &&
       existing.from === from &&
+      !existing.relayedBy &&
       !newPort &&
       now - Date.parse(existing.at) < SUBNET_TOUCH_MS
     )
       return false;
     const ports = newPort ? [...known, port!] : known;
+    // 转告来的那一段自己也见到人了：从此算自己见过的
     const entry: RememberedSubnet = {
       net,
       from,
       at: new Date(now).toISOString(),
       ...(ports.length ? { ports } : {}),
     };
-    this.stored.subnets = [...this.stored.subnets.filter((item) => item.net !== net), entry].slice(
-      -SUBNETS_MAX,
-    );
+    this.stored.subnets = trimSubnets([
+      ...this.stored.subnets.filter((item) => item.net !== net),
+      entry,
+    ]);
     this.save();
-    return !existing;
+    return !existing || Boolean(existing.relayedBy);
   }
 
   /**
-   * 记住的别的网段里下一段要问的：最近见过的先问，skip 里的（这一遍扫过的）跳过，换了网络的不问；
-   * 每段问 8787 和在那一段见过的端口。only 给了就只看那几段。
+   * 记住的别的网段里下一段要问的：按 scanSubnets 的顺序（自己最近见过的先问，转告来的在后），skip 里的（这一遍扫过的）
+   * 跳过；每段问 8787 和在那一段见过的端口。only 给了就只看那几段。
    * 本网段比 /24 小（10.0.0.10/26）时，记住的 10.0.0.0/24 有一块就是本网段：那一块扫本网段时问过了，只问剩下的
    */
   private nextSubnet(
@@ -2195,9 +2566,8 @@ export class NearbyService {
     const interfaces = this.interfaces();
     const ranges = scanRanges(interfaces, this.specificListen());
     const own = new Set(scanInterfaces(interfaces).map((entry) => entry.address));
-    for (const subnet of [...this.liveSubnets()].sort((a, b) => b.at.localeCompare(a.at))) {
+    for (const subnet of this.scanSubnets(ranges)) {
       if (skip.has(subnet.net) || (only !== undefined && !only.has(subnet.net))) continue;
-      if (!subnetInReach(subnet, ranges)) continue;
       const base = toNumber(ipv4Octets(subnet.net)!);
       const ports = [...new Set([NEARBY_DEFAULT_PORT, ...(subnet.ports ?? [])])];
       const jobs: Array<{ address: string; port: number }> = [];
@@ -2254,9 +2624,10 @@ export class NearbyService {
       at: new Date(now).toISOString(),
       ...(manual || existing?.manual ? { manual: true } : {}),
     };
-    this.stored.known = [...this.stored.known.filter((item) => item.id !== peer.id), entry].slice(
-      -KNOWN_MAX,
-    );
+    this.stored.known = trimKnown([
+      ...this.stored.known.filter((item) => item.id !== peer.id),
+      entry,
+    ]);
     this.save();
   }
 
@@ -2387,9 +2758,10 @@ export class NearbyService {
       // 记住的别的网段：本网段问完再扫，名单先出本网段和记住的人。跨网段时本机只 ARP 网关，开着的电脑由路由器
       // 转过去，1 秒内就拒绝或回 hello；没人的地址第二遍等 3 秒也一样等不到（2026-12 在公司网络上测：
       // 10.253.212.0/24 一下子问 128 个、等 1.5 秒和 32 个、等 3 秒问到的一样多），所以只问一遍
-      // 一段一段地挑：扫的路上新记上的（房主手动加的、转告来问通的）这一遍也扫到。一遍最多扫 SUBNETS_MAX 段
+      // 一段一段地挑：扫的路上新记上的（房主手动加的、转告来问通的）这一遍也扫到。一遍最多扫 SUBNETS_PER_SCAN 段
+      // （最近见过的先扫，转告来的排在自己见过的后面）：「扫更多网段」以后记住的有几十段，不每次都全扫一遍
       const swept = new Set<string>();
-      while (this.scanRun === run && !this.closed && swept.size < SUBNETS_MAX) {
+      while (this.scanRun === run && !this.closed && swept.size < SUBNETS_PER_SCAN) {
         const next = this.nextSubnet(swept, kind === "subnets" ? this.subnetQueue : undefined);
         if (!next) break;
         swept.add(next.net);
@@ -2404,6 +2776,7 @@ export class NearbyService {
       if (this.scanRun === run && !this.closed) {
         this.scanning = false;
         this.scannedAt = this.now();
+        this.wakeScanIdle();
         try {
           this.emitState();
         } catch {
@@ -2411,6 +2784,268 @@ export class NearbyService {
         }
       }
     }
+  }
+
+  /* ----- 扫更多网段（rd-mini #1158） ----- */
+
+  /** 现在在扫的、或者点了会扫的那几块（10.253.0.0/16） */
+  private wideRanges(): string[] {
+    return [
+      ...new Set(
+        scanRanges(this.interfaces(), this.specificListen()).map((range) =>
+          wideRangeOf(range.address),
+        ),
+      ),
+    ];
+  }
+
+  /** 给页面看的扫更多网段：在扫的这一遍，或者上一次的结果（重启以后也在）；同事最近扫过同一个网络的也带上 */
+  private wideView(): NearbyWideScan {
+    const running = this.wide;
+    const last = this.stored.wide;
+    const ranges = running?.ranges ?? this.wideRanges();
+    const heard = this.stored.wideHeard;
+    const heardNewer =
+      heard &&
+      ranges.includes(heard.range) &&
+      this.now() - Date.parse(heard.at) <= WIDE_HEARD_KEEP_MS &&
+      (!last || Date.parse(heard.at) > Date.parse(last.endedAt))
+        ? { heard: { by: heard.by, at: heard.at, range: heard.range } }
+        : {};
+    if (running)
+      return {
+        status: "running",
+        ranges,
+        total: running.total,
+        done: running.done,
+        found: running.found.size,
+        // 平常的扫描在跑时各个 worker 都停在 scanIdle 等（见 runWide），这时不说「正在扫哪一段」，页面写「等这个
+        // 网段先扫完」；平常的扫描开始、扫完都会推一次状态，扫完那次就又带上接着扫的那一段
+        ...(running.current && !this.scanning ? { current: running.current } : {}),
+        startedAt: new Date(running.startedAt).toISOString(),
+        ...heardNewer,
+      };
+    if (!last) return { status: "idle", ranges, ...heardNewer };
+    return {
+      status: last.status,
+      ranges,
+      total: last.total,
+      done: last.done,
+      found: last.found,
+      startedAt: last.startedAt,
+      endedAt: last.endedAt,
+      nextAt: new Date(Date.parse(last.endedAt) + NEARBY_WIDE_COOLDOWN_MS).toISOString(),
+      ...heardNewer,
+    };
+  }
+
+  /**
+   * 房主点「扫更多网段」：在后台挨个问本机所在的整个 /16（见 wideScanPlan），面板关了也不停。正在扫就只回现在的状态，
+   * 不新开；扫完或停下后 NEARBY_WIDE_COOLDOWN_MS 内不能再开。平常（打开面板、点刷新）就会扫的本网段和最近见过的
+   * SUBNETS_PER_SCAN 段跳过
+   */
+  startWideScan(): NearbyState {
+    if (this.closed || this.loopback)
+      throw new HiveError("NEARBY_LOOPBACK", serverText("error.nearby.loopback"));
+    if (this.wide) return this.state();
+    const now = this.now();
+    const last = this.stored.wide;
+    const nextAt = last ? Date.parse(last.endedAt) + NEARBY_WIDE_COOLDOWN_MS : 0;
+    if (now < nextAt)
+      throw new HiveError(
+        "NEARBY_WIDE_COOLDOWN",
+        serverText("error.nearby.wide.cooldown", {
+          minutes: Math.max(1, Math.ceil((nextAt - now) / 60_000)),
+        }),
+      );
+    const interfaces = this.interfaces();
+    const ranges = scanRanges(interfaces, this.specificListen());
+    const skip = new Set(
+      this.scanSubnets(ranges)
+        .slice(0, SUBNETS_PER_SCAN)
+        .map((subnet) => subnet.net),
+    );
+    const plan = wideScanPlan(interfaces, { only: this.specificListen(), skip });
+    if (plan.segments.length === 0)
+      throw new HiveError("NEARBY_WIDE_NOTHING", serverText("error.nearby.wide.nothing"));
+    const run = ++this.wideRun;
+    this.wide = {
+      ranges: plan.ranges,
+      total: plan.segments.length,
+      done: 0,
+      found: new Set(),
+      // 第一次推之前就写上从哪一段开始（runWide 里拿到第一段时也是它），页面不会先闪一下「等这个网段先扫完」
+      current: plan.segments[0]!,
+      startedAt: now,
+    };
+    this.emitWideNow();
+    void this.runWide(run, plan.segments);
+    return this.state();
+  }
+
+  /** 点「停止」：扫到一半的记成停下了，也算 10 分钟。已经发出去的那几个问完照样记下来（最多等 1.5 秒） */
+  stopWideScan(): NearbyState {
+    this.finishWide("stopped");
+    return this.state();
+  }
+
+  /** 一段里要问的：每个地址（不问本机的、本网段里的）问本机端口、8787 和在那一段见过的端口 */
+  private segmentJobs(net: string): Array<{ address: string; port: number }> {
+    const interfaces = this.interfaces();
+    const ranges = scanRanges(interfaces, this.specificListen());
+    const own = new Set(scanInterfaces(interfaces).map((entry) => entry.address));
+    const remembered = this.stored.subnets.find((subnet) => subnet.net === net);
+    const ports = [
+      ...new Set([this.options.port, NEARBY_DEFAULT_PORT, ...(remembered?.ports ?? [])]),
+    ];
+    const base = toNumber(ipv4Octets(net)!);
+    const jobs: Array<{ address: string; port: number }> = [];
+    for (let host = 1; host < 255; host += 1) {
+      const address = fromNumber(base + host);
+      if (own.has(address) || inScanRanges(address, ranges)) continue;
+      for (const port of ports) jobs.push({ address, port });
+    }
+    return jobs;
+  }
+
+  /**
+   * 后台一段一段地问：和扫记住的网段一样 128 个一起问、每个等 1.5 秒、只问一遍。各段接着问，不等上一段的
+   * 最后几个超时；平常的扫描在跑时先停下来等它（别两边一起把网络打满）。一段问完 done 加一，进度最多每秒推一次。
+   * 不会 reject（在后台跑，没人接）
+   */
+  private async runWide(run: number, segments: readonly string[]): Promise<void> {
+    const wide = this.wide!;
+    const alive = () => this.wideRun === run && !this.closed;
+    let next = 0;
+    let jobs: Array<{ address: string; port: number }> = [];
+    let jobIndex = 0;
+    let net = "";
+    /** 每段还没问完的 */
+    const left = new Map<string, number>();
+    const segmentDone = () => {
+      wide.done += 1;
+      this.emitWideProgress();
+    };
+    const take = () => {
+      while (jobIndex >= jobs.length) {
+        if (next >= segments.length) return undefined;
+        net = segments[next]!;
+        next += 1;
+        jobs = this.segmentJobs(net);
+        jobIndex = 0;
+        wide.current = net;
+        this.emitWideProgress();
+        if (jobs.length === 0) segmentDone();
+        else left.set(net, jobs.length);
+      }
+      jobIndex += 1;
+      return { job: jobs[jobIndex - 1]!, net };
+    };
+    const worker = async () => {
+      for (;;) {
+        while (alive() && this.scanning) await this.scanIdle();
+        if (!alive()) return;
+        const item = take();
+        if (!item) return;
+        try {
+          const already = this.probed.get(`${item.job.address}|${item.job.port}`);
+          if (already) wide.found.add(already.id);
+          else {
+            const result = await this.probe(
+              item.job.address,
+              item.job.port,
+              "scan",
+              SCAN_TIMEOUT_MS,
+              {
+                background: true,
+              },
+            );
+            if (result.kind === "found" && alive()) {
+              wide.found.add(result.peer.id);
+              this.emitWideProgress();
+            }
+          }
+        } finally {
+          const remaining = (left.get(item.net) ?? 1) - 1;
+          if (remaining > 0) left.set(item.net, remaining);
+          else {
+            left.delete(item.net);
+            if (alive()) segmentDone();
+          }
+        }
+      }
+    };
+    try {
+      await Promise.all(Array.from({ length: SCAN_CONCURRENCY }, () => worker()));
+    } catch (error) {
+      this.options.log?.warn({ err: error }, "nearby wide scan failed");
+    }
+    if (alive()) this.finishWide(wide.done >= wide.total ? "done" : "stopped");
+  }
+
+  /** 扫完、停下、Hive 退出：结果存下来（重启以后照样显示、照样算 10 分钟），马上推一次 */
+  private finishWide(status: "done" | "stopped"): void {
+    const wide = this.wide;
+    if (!wide) return;
+    this.wide = undefined;
+    this.wideRun += 1;
+    clearTimeout(this.wideEmitTimer);
+    this.wideEmitTimer = undefined;
+    this.stored.wide = {
+      status,
+      ranges: wide.ranges,
+      total: wide.total,
+      done: wide.done,
+      found: wide.found.size,
+      startedAt: new Date(wide.startedAt).toISOString(),
+      endedAt: new Date(this.now()).toISOString(),
+    };
+    // 在等平常的扫描扫完的那几个 worker：叫醒，它们看到停了就退出
+    this.wakeScanIdle();
+    try {
+      this.save();
+    } catch (error) {
+      this.options.log?.warn({ err: error }, "nearby wide scan save failed");
+    }
+    if (!this.closed) this.emitWideNow();
+  }
+
+  /** 扫更多网段开始、结束：马上推，攒着的进度不用再推 */
+  private emitWideNow(): void {
+    clearTimeout(this.wideEmitTimer);
+    this.wideEmitTimer = undefined;
+    this.lastWideEmit = this.now();
+    this.emitState();
+  }
+
+  /** 扫更多网段的进度：最多每 NEARBY_WIDE_PROGRESS_MS 推一次，中间变了的攒到下一次 */
+  private emitWideProgress(): void {
+    if (this.wideEmitTimer || this.closed) return;
+    const wait = this.lastWideEmit + NEARBY_WIDE_PROGRESS_MS - this.now();
+    if (wait <= 0) {
+      this.lastWideEmit = this.now();
+      this.emitState();
+      return;
+    }
+    this.wideEmitTimer = setTimeout(() => {
+      this.wideEmitTimer = undefined;
+      if (this.closed) return;
+      this.lastWideEmit = this.now();
+      this.emitState();
+    }, wait);
+    this.wideEmitTimer.unref();
+  }
+
+  /** 等平常的扫描扫完（面板关了、扫完、Hive 退出、扫更多网段停了都会叫醒；叫醒以后自己再看一眼还在不在扫） */
+  private scanIdle(): Promise<void> {
+    if (!this.scanning || this.closed) return Promise.resolve();
+    return new Promise((resolve) => this.scanIdleWaiters.add(resolve));
+  }
+
+  private wakeScanIdle(): void {
+    const waiters = [...this.scanIdleWaiters];
+    this.scanIdleWaiters.clear();
+    for (const wake of waiters) wake();
   }
 
   /**
@@ -2449,8 +3084,11 @@ export class NearbyService {
         this.options.log?.warn({ err: error }, "nearby subnet save failed");
       }
     }
-    // 对方转告的：面板开着才去问，问通了才列（拉黑的上面已经回了 404）
+    // 对方转告的：面板开着才去问，问通了才列（拉黑的上面已经回了 404）。网段先过滤再记下；「扫完过整个网络」要报了自己才认
     this.considerRelayed(body.data.peers, source);
+    this.considerRelayedSubnets(body.data.subnets, source);
+    if (from) this.noteWideHeard(body.data.wide, from.user ?? from.name);
+    const wide = body.data.subnets !== undefined ? this.wideNote() : undefined;
     return {
       status: 200,
       body: {
@@ -2463,6 +3101,10 @@ export class NearbyService {
                 from ? { address: source, port: from.port, id: from.id } : { address: source },
               ),
             }
+          : {}),
+        // 网段也一样：对方带了 subnets 才回
+        ...(body.data.subnets !== undefined
+          ? { subnets: this.relaySubnets(SUBNET_REPLY_BYTES), ...(wide ? { wide } : {}) }
           : {}),
       },
     };

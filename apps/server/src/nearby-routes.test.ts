@@ -471,6 +471,47 @@ describe("附近的 SuperHive：两个 Hive 之间发邀请", () => {
     ]);
   });
 
+  it("扫更多网段：房主才能开、停；扫完 10 分钟内回 429；扫完的消息经 hello 转告给同事", async () => {
+    const { a, b } = await pair();
+    const put = (app: typeof a, payload: object) =>
+      app.inject({ method: "PUT", url: "/api/nearby/settings", headers: OWNER, payload });
+    await put(a, { visibility: "always" });
+    await put(b, { visibility: "always" });
+    const wide = (method: "POST" | "DELETE", headers: Record<string, string> = OWNER) =>
+      a.inject({ method, url: "/api/nearby/wide-scan", headers });
+    const stateOf = async (app: typeof a) =>
+      (
+        (
+          await app.inject({ method: "GET", url: "/api/nearby", headers: OWNER })
+        ).json() as NearbyStateResponse
+      ).state;
+    expect((await stateOf(a)).wideScan).toEqual({ status: "idle", ranges: ["192.168.0.0/16"] });
+    expect((await wide("POST", {})).statusCode).toBe(401);
+    const started = await wide("POST");
+    expect(started.statusCode).toBe(202);
+    expect(started.json()).toMatchObject({
+      state: { wideScan: { status: "running", ranges: ["192.168.0.0/16"], total: 255 } },
+    });
+    // 在扫时再点只回状态见 nearby.test.ts（这里假的 hello 一下就问完了）
+    await vi.waitFor(async () => expect((await stateOf(a)).wideScan?.status).toBe("done"));
+    const refused = await wide("POST");
+    expect(refused.statusCode).toBe(429);
+    expect(refused.json()).toMatchObject({ code: "NEARBY_WIDE_COOLDOWN" });
+    // 不在扫时点停止：照样回状态
+    expect((await wide("DELETE")).json()).toMatchObject({
+      state: { wideScan: { status: "done" } },
+    });
+    expect((await wide("DELETE", {})).statusCode).toBe(401);
+    // B 扫本网段问到 A：A 的回答里带着「扫完过 192.168.0.0/16」，B 的面板上写出来
+    await b.inject({ method: "POST", url: "/api/nearby/scan", headers: OWNER });
+    await vi.waitFor(async () =>
+      expect((await stateOf(b)).wideScan?.heard).toMatchObject({
+        by: "rd 的 Mac mini",
+        range: "192.168.0.0/16",
+      }),
+    );
+  });
+
   it("输入对方的地址：问到就进名单；写错 400、连不上 502；房主才能用", async () => {
     const { a, b } = await pair();
     await b.inject({

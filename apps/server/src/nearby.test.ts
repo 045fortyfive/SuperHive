@@ -20,12 +20,14 @@ import {
   NEARBY_REQUERY_MS,
   NEARBY_RETRY_MS,
   NEARBY_STALE_MS,
+  NEARBY_WIDE_COOLDOWN_MS,
   NearbyService,
   ownLanAddresses,
   parsePeerAddress,
   scanRanges,
   scanTargets,
   subnetOf,
+  wideScanPlan,
   parseNearbyInviteUrl,
   checkOfferRequest,
   decodeTxt,
@@ -1081,7 +1083,8 @@ describe("NearbyService", () => {
       expect(service.state().scanning).toBeUndefined();
       expect(service.state().scannedAt).toBe(new Date(now).toISOString());
       // 没开「让附近的人看到我」：问的时候不带自己；peers 是空的（表示认得转告，扫网段时不往外发名单）
-      expect(hello.mock.calls[0]![1]).toEqual({ peers: [] });
+      // peers、subnets 是空的（表示认得转告，扫网段时不往外发名单和网段）
+      expect(hello.mock.calls[0]![1]).toEqual({ peers: [], subnets: [] });
       expect(hello.mock.calls[0]![2]).toBe(1_500);
     });
 
@@ -1103,6 +1106,7 @@ describe("NearbyService", () => {
           port: 8797,
         },
         peers: [],
+        subnets: [],
       });
     });
 
@@ -1858,11 +1862,11 @@ describe("NearbyService", () => {
       ).toEqual([]);
     });
 
-    it("记住的网段最多 16 个，按最近见到的留；一个月没见的忘掉，不再扫", async () => {
+    it("记住的网段最多 64 个，按最近见到的留；一个月没见的忘掉，不再扫", async () => {
       const { service, store } = create();
       await service.start();
       service.update({ visibility: "always" });
-      for (let index = 0; index < 20; index += 1) {
+      for (let index = 0; index < 68; index += 1) {
         now += 1_000;
         service.receiveHello({
           headers: {},
@@ -1871,10 +1875,10 @@ describe("NearbyService", () => {
         });
       }
       const nets = (subnetsIn(store) as Array<{ net: string }>).map((item) => item.net);
-      expect(nets).toHaveLength(16);
+      expect(nets).toHaveLength(64);
       expect(nets).not.toContain("10.21.3.0");
       expect(nets).toContain("10.21.4.0");
-      expect(nets).toContain("10.21.19.0");
+      expect(nets).toContain("10.21.67.0");
       await service.close();
       // 过了一个月：不扫，下次写库时也去掉
       now += 31 * 24 * 60 * 60_000;
@@ -1961,9 +1965,9 @@ describe("NearbyService", () => {
       hello.mockClear();
       await pass(NEARBY_REQUERY_MS);
       expect(hello.mock.calls.map(([, body]) => body)).toEqual([
-        { peers: [] },
-        { peers: [] },
-        { peers: [] },
+        { peers: [], subnets: [] },
+        { peers: [], subnets: [] },
+        { peers: [], subnets: [] },
       ]);
     });
 
@@ -2311,6 +2315,609 @@ describe("NearbyService", () => {
       expect(hi({ peers: [{ id: "坏的" }] })).toMatchObject({
         status: 200,
         body: { peers: [{ id: PEER_ID }, { id: OTHER_ID }] },
+      });
+    });
+
+    describe("扫更多网段", () => {
+      /** 公司网络：10.253.205.40/16（整段 6 万多个地址），另有 docker0 10.253.100.1/24 和 Tailscale */
+      const COMPANY: Interfaces = {
+        en0: [
+          {
+            address: "10.253.205.40",
+            netmask: "255.255.0.0",
+            family: "IPv4",
+            mac: "aa:bb:cc:dd:ee:ff",
+            internal: false,
+            cidr: "10.253.205.40/16",
+          },
+        ],
+        docker0: [
+          {
+            address: "10.253.100.1",
+            netmask: "255.255.255.0",
+            family: "IPv4",
+            mac: "02:42:00:00:00:01",
+            internal: false,
+            cidr: "10.253.100.1/24",
+          },
+        ],
+        utun4: INTERFACES.utun4!,
+      };
+      const company = (options: Partial<NearbyServiceOptions> = {}) =>
+        create({ interfaces: () => COMPANY, ...options });
+      const wideOf = (service: NearbyService) => service.state().wideScan!;
+      /** 整个 /16 去掉本机那一段、docker0 那一段：254 段，每段 254 个地址 */
+      const SEGMENTS = 254;
+
+      it("扫哪几段：本机所在的 /16 从自己那段往两边扩（+1、-1、+2、-2…），碰到 0 或 255 只往另一头走；跳过本网段、记住的、虚拟网卡所在的", () => {
+        const plan = wideScanPlan(COMPANY);
+        expect(plan.ranges).toEqual(["10.253.0.0/16"]);
+        expect(plan.segments.slice(0, 6)).toEqual([
+          "10.253.206.0",
+          "10.253.204.0",
+          "10.253.207.0",
+          "10.253.203.0",
+          "10.253.208.0",
+          "10.253.202.0",
+        ]);
+        // 本机那段、docker0 那段不扫
+        expect(plan.segments).toHaveLength(SEGMENTS);
+        expect(plan.segments).not.toContain("10.253.205.0");
+        expect(plan.segments).not.toContain("10.253.100.0");
+        // 205 往上只有 50 段：+50 以后只往下走
+        expect(plan.segments.slice(98, 104)).toEqual([
+          "10.253.255.0",
+          "10.253.155.0",
+          "10.253.154.0",
+          "10.253.153.0",
+          "10.253.152.0",
+          "10.253.151.0",
+        ]);
+        expect(plan.segments.at(-1)).toBe("10.253.0.0");
+        // 靠近 0 那头：10.253.1.x 先扫 2、0，再一直往上
+        const low = wideScanPlan({
+          en0: [{ ...COMPANY.en0![0]!, address: "10.253.1.9", cidr: "10.253.1.9/16" }],
+        });
+        expect(low.segments.slice(0, 5)).toEqual([
+          "10.253.2.0",
+          "10.253.0.0",
+          "10.253.3.0",
+          "10.253.4.0",
+          "10.253.5.0",
+        ]);
+        expect(low.segments).toHaveLength(255);
+        // 平常就会扫的记住的网段跳过
+        const skipped = wideScanPlan(COMPANY, { skip: new Set(["10.253.206.0", "10.253.10.0"]) });
+        expect(skipped.segments[0]).toBe("10.253.204.0");
+        expect(skipped.segments).toHaveLength(SEGMENTS - 2);
+        // /22 的网段整段平常就扫：那 4 段都不再扫
+        const quad = wideScanPlan({
+          en0: [{ ...INTERFACES.en0![0]!, address: "10.9.4.20", netmask: "255.255.252.0" }],
+        });
+        expect(quad.segments).toHaveLength(252);
+        // 还是从本机那段（10.9.4）往外数：5、6、7 在本网段里，跳过
+        expect(quad.segments.slice(0, 5)).toEqual([
+          "10.9.3.0",
+          "10.9.2.0",
+          "10.9.1.0",
+          "10.9.8.0",
+          "10.9.0.0",
+        ]);
+        // VPN、Tailscale 不扫；只连着 VPN 的没东西可扫
+        expect(wideScanPlan({ utun4: INTERFACES.utun4! }).segments).toEqual([]);
+      });
+
+      it("点了在后台扫整个 /16：扫到的马上进名单、记下来；扫完写明找到几台，重启以后也在", async () => {
+        const { service, hello, hellos, store, events } = company();
+        await service.start();
+        hellos.set("10.253.206.7:8787", helloReply(PEER_ID, "隔一段的小王"));
+        hellos.set("10.253.12.200:8787", helloReply(OTHER_ID, "很远的小李"));
+        service.browse({ opened: true });
+        await flush();
+        hello.mockClear();
+        expect(wideOf(service)).toEqual({ status: "idle", ranges: ["10.253.0.0/16"] });
+        const started = service.startWideScan().wideScan!;
+        expect(started).toMatchObject({
+          status: "running",
+          ranges: ["10.253.0.0/16"],
+          total: SEGMENTS,
+          done: 0,
+          found: 0,
+          startedAt: new Date(now).toISOString(),
+        });
+        expect(events.at(-1)).toMatchObject({
+          type: "state",
+          state: { wideScan: { status: "running" } },
+        });
+        await flush();
+        // 每段 254 个地址，只问 8787（本机端口也是 8787），每个等 1.5 秒；本网段不问
+        expect(hello).toHaveBeenCalledTimes(SEGMENTS * 254);
+        expect(askedIn(hello, "10.253.205.")).toEqual([]);
+        expect(askedIn(hello, "10.253.100.")).toEqual([]);
+        expect(hello.mock.calls[0]![0].address).toBe("10.253.206.1");
+        expect(new Set(hello.mock.calls.map((call) => call[2]))).toEqual(new Set([1_500]));
+        expect(service.peers()).toHaveLength(2);
+        expect(service.peers()).toEqual(
+          expect.arrayContaining([
+            // 网卡真正的网段就是 /16：同一个 /16 里的不标「其他网段」
+            expect.objectContaining({ id: OTHER_ID, address: "10.253.12.200", via: "scan" }),
+            expect.objectContaining({ id: PEER_ID, address: "10.253.206.7", via: "scan" }),
+          ]),
+        );
+        const finished = wideOf(service);
+        expect(finished).toMatchObject({
+          status: "done",
+          total: SEGMENTS,
+          done: SEGMENTS,
+          found: 2,
+          endedAt: new Date(now).toISOString(),
+          nextAt: new Date(now + NEARBY_WIDE_COOLDOWN_MS).toISOString(),
+        });
+        expect(finished.current).toBeUndefined();
+        // 扫到的网段、人都记下来了
+        const nets = (subnetsIn(store) as Array<{ net: string }>).map((item) => item.net).sort();
+        expect(nets).toEqual(["10.253.12.0", "10.253.206.0"]);
+        const known = (JSON.parse(store.value!) as { known: Array<{ id: string }> }).known;
+        expect(known.map((item) => item.id).sort()).toEqual([PEER_ID, OTHER_ID].sort());
+        // 重启：上次的结果还在，10 分钟也照样算
+        await service.close();
+        const again = company({ store } as Partial<NearbyServiceOptions>);
+        expect(wideOf(again.service)).toMatchObject({ status: "done", found: 2, done: SEGMENTS });
+        expect(() => again.service.startWideScan()).toThrow(
+          expect.objectContaining({ code: "NEARBY_WIDE_COOLDOWN" }),
+        );
+      });
+
+      it("同一时间只跑一份：在扫时再点只回现在的状态；扫完、停下后 10 分钟内服务端拦着，过了才能再扫", async () => {
+        const { service, hello } = company();
+        await service.start();
+        const pending: Array<() => void> = [];
+        hello.mockImplementation(
+          () =>
+            new Promise((_resolve, reject) => {
+              pending.push(() => reject(new Error("connect ECONNREFUSED")));
+            }),
+        );
+        const first = service.startWideScan().wideScan!;
+        await flush();
+        expect(pending).toHaveLength(128);
+        // 连着点：不新开，问的还是那 128 个
+        const second = service.startWideScan().wideScan!;
+        service.startWideScan();
+        await flush();
+        expect(second.startedAt).toBe(first.startedAt);
+        expect(pending).toHaveLength(128);
+        expect(hello).toHaveBeenCalledTimes(128);
+        // 停下：已经发出去的问完也不再往下问
+        now += 30_000;
+        expect(service.stopWideScan().wideScan).toMatchObject({
+          status: "stopped",
+          done: 0,
+          endedAt: new Date(now).toISOString(),
+        });
+        for (const fail of pending.splice(0)) fail();
+        await flush();
+        expect(hello).toHaveBeenCalledTimes(128);
+        expect(pending).toEqual([]);
+        // 10 分钟内再点：拦着，写明还要几分钟
+        now += NEARBY_WIDE_COOLDOWN_MS - 61_000;
+        let refused: unknown;
+        try {
+          service.startWideScan();
+        } catch (error) {
+          refused = error;
+        }
+        expect(refused).toBeInstanceOf(HiveError);
+        expect(refused).toMatchObject({
+          code: "NEARBY_WIDE_COOLDOWN",
+          text: { key: "error.nearby.wide.cooldown", params: { minutes: 2 } },
+        });
+        now += 61_000;
+        hello.mockImplementation(async () => {
+          throw new Error("connect ECONNREFUSED");
+        });
+        expect(service.startWideScan().wideScan?.status).toBe("running");
+        await flush();
+        expect(wideOf(service).status).toBe("done");
+      });
+
+      it("面板关了也不停：扫到的不上名单（面板没开），但记下找到过的人和网段，下次打开面板先直接问", async () => {
+        const { service, hello, hellos, store } = company();
+        await service.start();
+        hellos.set("10.253.180.33:8787", helloReply(PEER_ID, "楼上的小王"));
+        // 面板开过又关了（2 分钟没人要名单）
+        service.browse({ opened: true });
+        await flush();
+        await pass(NEARBY_BROWSE_IDLE_MS);
+        hello.mockClear();
+        service.startWideScan();
+        await flush();
+        expect(hello).toHaveBeenCalledTimes(SEGMENTS * 254);
+        expect(service.peers()).toEqual([]);
+        expect(wideOf(service)).toMatchObject({ status: "done", found: 1 });
+        expect((subnetsIn(store) as Array<{ net: string }>).map((item) => item.net)).toEqual([
+          "10.253.180.0",
+        ]);
+        // 打开面板：记住的先直接问，那一段也接着扫
+        hello.mockClear();
+        service.browse({ opened: true });
+        expect(hello.mock.calls[0]![0]).toMatchObject({ address: "10.253.180.33", port: 8787 });
+        await flush();
+        expect(service.peers()).toEqual([expect.objectContaining({ id: PEER_ID })]);
+        expect(askedIn(hello, "10.253.180.")).toHaveLength(254);
+      });
+
+      it("平常的扫描在跑时先等它扫完：两边不一起问；面板关了（平常的扫描停了）接着扫", async () => {
+        const { service, hello } = company();
+        await service.start();
+        const pending: Array<() => void> = [];
+        hello.mockImplementation(
+          () =>
+            new Promise((_resolve, reject) => {
+              pending.push(() => reject(new Error("connect ECONNREFUSED")));
+            }),
+        );
+        service.browse({ opened: true });
+        await flush();
+        expect(pending).toHaveLength(128);
+        service.startWideScan();
+        await flush();
+        // 只有本网段的那 128 个
+        expect(hello.mock.calls.every(([target]) => target.address.startsWith("10.253.205."))).toBe(
+          true,
+        );
+        expect(wideOf(service)).toMatchObject({ status: "running", done: 0 });
+        // 本网段扫完（第一遍都被拒，不再问第二遍）：接着扫更多网段
+        while (pending.length > 0) {
+          for (const fail of pending.splice(0)) fail();
+          await flush();
+          if (hello.mock.calls.some(([target]) => !target.address.startsWith("10.253.205."))) break;
+        }
+        expect(service.state().scanning).toBeUndefined();
+        expect(askedIn(hello, "10.253.206.")).not.toEqual([]);
+        // 扫更多网段的路上又打开面板（点刷新）：平常的那遍先扫，扫更多网段停在原地
+        hello.mockClear();
+        service.scanNow();
+        for (const fail of pending.splice(0)) fail();
+        await flush();
+        const calls = hello.mock.calls.map(([target]) => target.address);
+        const firstLocal = calls.findIndex((address) => address.startsWith("10.253.205."));
+        expect(firstLocal).toBeGreaterThanOrEqual(0);
+        expect(calls.slice(firstLocal).every((address) => address.startsWith("10.253.205."))).toBe(
+          true,
+        );
+        // 面板关了：平常的扫描停了，扫更多网段接着扫
+        await pass(NEARBY_BROWSE_IDLE_MS);
+        hello.mockClear();
+        for (const fail of pending.splice(0)) fail();
+        await flush();
+        expect(hello.mock.calls.some(([target]) => !target.address.startsWith("10.253.205."))).toBe(
+          true,
+        );
+        expect(wideOf(service).status).toBe("running");
+        await service.close();
+      });
+
+      it("扫到一半平常的扫描插进来：状态里不写正在扫哪一段，扫完又写上、接着往下扫（不从头来）", async () => {
+        const { service, hello, events } = company();
+        await service.start();
+        const pending: Array<() => void> = [];
+        hello.mockImplementation(
+          () =>
+            new Promise((_resolve, reject) => {
+              pending.push(() => reject(new Error("connect ECONNREFUSED")));
+            }),
+        );
+        const lastWide = () => {
+          const event = [...events].reverse().find((item) => item.type === "state");
+          return event?.type === "state" ? event.state.wideScan : undefined;
+        };
+        const wideCalls = () =>
+          hello.mock.calls
+            .map(([target]) => target.address)
+            .filter((address) => !address.startsWith("10.253.205."));
+        service.startWideScan();
+        // 一开始推的那次就写着从哪一段开始，页面不会先闪一下「等这个网段先扫完」
+        expect(lastWide()).toMatchObject({ status: "running", current: "10.253.206.0" });
+        // 第一段问完，进了第二段（128 个一起问：问完两批正好在第二段中间）
+        for (let round = 0; round < 2; round += 1) {
+          for (const fail of pending.splice(0)) fail();
+          await flush();
+        }
+        const before = wideOf(service);
+        expect(before.current).toBe("10.253.204.0");
+        expect(before.done).toBeGreaterThan(0);
+        const askedBefore = wideCalls().length;
+        // 打开面板：平常的扫描先跑，扫更多网段停下来等。状态里没有 current，也马上推给页面
+        service.browse({ opened: true });
+        expect(service.state().scanning).toBe(true);
+        expect(wideOf(service).current).toBeUndefined();
+        expect(lastWide()).toMatchObject({ status: "running" });
+        expect(lastWide()!.current).toBeUndefined();
+        // 平常的扫描扫完之前一直没有，也没问扫更多网段的地址（已经发出去的那批问完照样算）
+        for (let round = 0; round < 10 && service.state().scanning; round += 1) {
+          for (const fail of pending.splice(0)) fail();
+          await flush();
+          if (service.state().scanning) expect(wideOf(service).current).toBeUndefined();
+        }
+        expect(service.state().scanning).toBeUndefined();
+        // 扫完那次推送就带上接着扫的那一段
+        expect(lastWide()).toMatchObject({ status: "running", current: "10.253.204.0" });
+        // 接着往下问：问过的不再问，扫完的段数接着涨
+        for (let round = 0; round < 4; round += 1) {
+          for (const fail of pending.splice(0)) fail();
+          await flush();
+        }
+        const asked = wideCalls();
+        expect(asked.length).toBeGreaterThan(askedBefore);
+        expect(new Set(asked).size).toBe(asked.length);
+        expect(wideOf(service).done!).toBeGreaterThan(before.done!);
+        expect(wideOf(service).current).toEqual(expect.stringMatching(/^10\.253\.\d+\.0$/));
+        await service.close();
+      });
+
+      it("进度最多每秒推一次；正在扫哪一段、扫完几段跟着变；开始和结束马上推；Hive 退出时记成停下了", async () => {
+        const { service, hello, events, store } = company();
+        await service.start();
+        const pending: Array<() => void> = [];
+        hello.mockImplementation(
+          () =>
+            new Promise((_resolve, reject) => {
+              pending.push(() => reject(new Error("connect ECONNREFUSED")));
+            }),
+        );
+        service.startWideScan();
+        const startedAt = now;
+        const pushes = () =>
+          events.filter(
+            (event) => event.type === "state" && event.state.wideScan?.status === "running",
+          );
+        expect(pushes()).toHaveLength(1);
+        // 5 秒里每 100 毫秒问完一批
+        for (let step = 0; step < 50; step += 1) {
+          for (const fail of pending.splice(0)) fail();
+          await pass(100);
+        }
+        const running = pushes();
+        expect(running.length).toBeGreaterThanOrEqual(5);
+        expect(running.length).toBeLessThanOrEqual(6);
+        const last = running.at(-1)!;
+        expect(last.type === "state" && last.state.wideScan).toMatchObject({
+          current: expect.stringMatching(/^10\.253\.\d+\.0$/),
+          done: expect.any(Number),
+        });
+        const done = last.type === "state" ? last.state.wideScan!.done! : 0;
+        expect(done).toBeGreaterThan(0);
+        expect(done).toBeLessThan(SEGMENTS);
+        // Hive 退出：停下，结果存下来
+        now += 1_000;
+        await service.close();
+        expect(JSON.parse(store.value!).wide).toMatchObject({
+          status: "stopped",
+          startedAt: new Date(startedAt).toISOString(),
+          endedAt: new Date(now).toISOString(),
+        });
+        const count = hello.mock.calls.length;
+        for (const fail of pending.splice(0)) fail();
+        await flush();
+        expect(hello.mock.calls.length).toBe(count);
+      });
+
+      it("平常打开面板只扫最近见过的 16 段：自己见过的在前、转告来的在后；扫更多网段跳过这 16 段", async () => {
+        const at = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
+        const own = Array.from({ length: 12 }, (_, index) => ({
+          net: `10.253.${index + 1}.0`,
+          from: "10.253.205.0/16",
+          at: at(100 - index),
+        }));
+        const relayed = Array.from({ length: 8 }, (_, index) => ({
+          net: `10.253.${index + 50}.0`,
+          from: "10.253.205.0/16",
+          at: at(10 - index),
+          relayedBy: "10.253.206.7",
+        }));
+        const { service, hello } = company({
+          store: storedWith({ subnets: [...own, ...relayed] }),
+        });
+        await service.start();
+        service.browse({ opened: true });
+        await flush();
+        const swept = [
+          ...new Set(
+            hello.mock.calls
+              .map(([target]) => target.address)
+              .filter((address) => !address.startsWith("10.253.205."))
+              .map((address) => subnetOf(address)),
+          ),
+        ];
+        // 自己见过的 12 段（最近见过的先扫），再是转告来的里最近的 4 段
+        expect(swept).toEqual([
+          ...own.map((item) => item.net).reverse(),
+          "10.253.57.0",
+          "10.253.56.0",
+          "10.253.55.0",
+          "10.253.54.0",
+        ]);
+        hello.mockClear();
+        expect(service.startWideScan().wideScan?.total).toBe(SEGMENTS - 16);
+        await flush();
+        expect(askedIn(hello, "10.253.1.")).toEqual([]);
+        expect(askedIn(hello, "10.253.54.")).toEqual([]);
+        expect(askedIn(hello, "10.253.53.")).toHaveLength(254);
+      });
+
+      it("hello 里转告记住的网段：问通过的那几台才带、只带自己见过的、最近的在前；对方带了 subnets 才在回答里带；整个请求体不超过老版本的 4KB", async () => {
+        const at = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
+        const own = Array.from({ length: 20 }, (_, index) => ({
+          net: `10.253.${index + 1}.0`,
+          from: "10.253.205.0/16",
+          at: at(100 - index),
+        }));
+        const relayed = [
+          { net: "10.253.99.0", from: "10.253.205.0/16", at: at(1), relayedBy: "10.253.206.7" },
+        ];
+        const { service, hello, hellos } = company({
+          store: storedWith({ subnets: [...own, ...relayed] }),
+        });
+        await service.start();
+        service.update({ visibility: "always" });
+        hellos.set("10.253.205.41:8787", helloReply(PEER_ID, "隔壁桌"));
+        service.browse({ opened: true });
+        await flush();
+        hello.mockClear();
+        await pass(NEARBY_REQUERY_MS);
+        const body = hello.mock.calls.find(([target]) => target.address === "10.253.205.41")![1];
+        expect(body.subnets).toEqual(
+          own
+            .slice(-16)
+            .reverse()
+            .map((item) => ({ net: item.net, at: item.at })),
+        );
+        // 回答：对方带了 subnets（空的也算）才带；老版本不带的不给
+        const hi = (payload: unknown) =>
+          service.receiveHello({ headers: {}, remoteAddress: "10.253.205.50", body: payload });
+        expect(hi({ peers: [], subnets: [] }).body.subnets).toHaveLength(16);
+        expect(hi({ peers: [] }).body).not.toHaveProperty("subnets");
+        expect(hi({}).body).not.toHaveProperty("subnets");
+        // 名字都是最长的中文、名单塞满：网段放不下的不带，整个请求体不超过 4KB
+        const longName = "测".repeat(64);
+        for (let index = 0; index < 20; index += 1) {
+          const id = index.toString(16).padStart(32, "e");
+          hellos.set(`10.253.205.${60 + index}:8787`, helloReply(id, longName));
+        }
+        service.update({ name: longName, user: "用".repeat(32) });
+        service.scanNow();
+        await flush();
+        hello.mockClear();
+        await pass(NEARBY_REQUERY_MS);
+        for (const [, sent] of hello.mock.calls)
+          expect(Buffer.byteLength(JSON.stringify(sent))).toBeLessThanOrEqual(4 * 1024);
+      });
+
+      it("收到转告的网段先过滤：只收私有、和本机网卡同一个 /16 的；本网段、虚拟网卡所在的、过期的、坏的不收；每个来源最多 16 段，自己见过的为准", async () => {
+        const { service, store } = company();
+        await service.start();
+        service.update({ visibility: "always" });
+        const fresh = new Date(now - 60_000).toISOString();
+        const hi = (source: string, subnets: unknown) =>
+          service.receiveHello({
+            headers: {},
+            remoteAddress: source,
+            body: { from: { id: PEER_ID, name: "小王", caps: [], port: 8787 }, peers: [], subnets },
+          });
+        expect(
+          hi("10.253.206.7", [
+            { net: "10.253.7.0", at: fresh },
+            // 公网、别的 /16、本网段、docker0、169.254、不是 /24 的写法、过期的、坏的
+            { net: "8.8.8.0", at: fresh },
+            { net: "10.99.1.0", at: fresh },
+            { net: "10.253.205.0", at: fresh },
+            { net: "10.253.100.0", at: fresh },
+            { net: "169.254.3.0", at: fresh },
+            { net: "10.253.8.5", at: fresh },
+            { net: "10.253.9.0", at: new Date(now - 31 * 24 * 60 * 60_000).toISOString() },
+            { net: "10.253.10.0" },
+            "坏的",
+          ]),
+        ).toMatchObject({ status: 200 });
+        const relayedIn = () =>
+          (subnetsIn(store) as Array<{ net: string; relayedBy?: string }>).filter(
+            (item) => item.relayedBy,
+          );
+        // 问过来的那一台自己所在的那段是自己见过的（hello 报上来的），另一段是转告来的
+        expect(subnetsIn(store)).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ net: "10.253.206.0" }),
+            {
+              net: "10.253.7.0",
+              from: "10.253.0.0/16",
+              at: fresh,
+              relayedBy: "10.253.206.7",
+            },
+          ]),
+        );
+        expect(relayedIn().map((item) => item.net)).toEqual(["10.253.7.0"]);
+        // 自己见过的那段不会被转告盖掉
+        hi("10.253.207.8", [{ net: "10.253.206.0", at: new Date(now).toISOString() }]);
+        expect(
+          (subnetsIn(store) as Array<{ net: string; relayedBy?: string }>).find(
+            (item) => item.net === "10.253.206.0",
+          )?.relayedBy,
+        ).toBeUndefined();
+        // 一个来源最多 16 段（一次也最多看 16 条）
+        now += 11 * 60_000;
+        hi(
+          "10.253.208.9",
+          Array.from({ length: 30 }, (_, index) => ({
+            net: `10.253.${index + 20}.0`,
+            at: new Date(now - index * 1_000).toISOString(),
+          })),
+        );
+        expect(relayedIn().filter((item) => item.relayedBy === "10.253.208.9")).toHaveLength(16);
+        // 不在 10.253 的 Hive（问过来的就是别的 /16 的）转告的也只收 10.253 的
+        expect(relayedIn().every((item) => item.net.startsWith("10.253."))).toBe(true);
+      });
+
+      it("扫完以后告诉问通过的同事：他们面板上写「xx 扫过」；比自己上次扫的早的不说", async () => {
+        const { service, hellos } = company();
+        await service.start();
+        service.update({ visibility: "always", user: "rd" });
+        // 一台：没开面板也认得，只看它回的 hello
+        hellos.set("10.253.205.41:8787", {
+          status: 200,
+          body: {
+            ...helloReply(PEER_ID, "小王的 MacBook").body,
+            user: "xiaowang",
+            subnets: [{ net: "10.253.30.0", at: new Date(now - 60_000).toISOString() }],
+            wide: { ranges: ["10.253.0.0/16"], at: new Date(now - 60_000).toISOString() },
+          },
+        });
+        service.browse({ opened: true });
+        await flush();
+        expect(wideOf(service).heard).toEqual({
+          by: "xiaowang",
+          at: new Date(now - 60_000).toISOString(),
+          range: "10.253.0.0/16",
+        });
+        // 别的网络（192.168）扫完的不说
+        const other = create();
+        await other.service.start();
+        other.hellos.set("192.168.1.40:8787", {
+          status: 200,
+          body: {
+            ...helloReply(OTHER_ID, "家里的").body,
+            wide: { ranges: ["10.253.0.0/16"], at: new Date(now).toISOString() },
+          },
+        });
+        other.service.browse({ opened: true });
+        await flush();
+        expect(other.service.state().wideScan?.heard).toBeUndefined();
+        // 自己扫完：同事扫的比自己的早，不再说；问过来的同事收到「rd 扫过」
+        service.startWideScan();
+        await flush();
+        expect(wideOf(service).heard).toBeUndefined();
+        const reply = service.receiveHello({
+          headers: {},
+          remoteAddress: "10.253.205.41",
+          body: { peers: [], subnets: [] },
+        });
+        expect(reply.body.wide).toEqual({
+          ranges: ["10.253.0.0/16"],
+          at: new Date(now).toISOString(),
+        });
+      });
+
+      it("只听本机地址时不给扫；没有能扫的局域网时说清楚", async () => {
+        const loop = company({ listenHost: "127.0.0.1" });
+        expect(loop.service.state().wideScan).toBeUndefined();
+        expect(() => loop.service.startWideScan()).toThrow(
+          expect.objectContaining({ code: "NEARBY_LOOPBACK" }),
+        );
+        const vpn = create({ interfaces: () => ({ utun4: INTERFACES.utun4! }) });
+        expect(vpn.service.state().wideScan).toEqual({ status: "idle", ranges: [] });
+        expect(() => vpn.service.startWideScan()).toThrow(
+          expect.objectContaining({ code: "NEARBY_WIDE_NOTHING" }),
+        );
       });
     });
   });

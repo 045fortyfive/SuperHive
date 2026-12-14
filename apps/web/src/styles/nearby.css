@@ -440,6 +440,48 @@
   color: var(--danger);
 }
 
+/* ---------- 扫更多网段：一行说明 + 按钮；扫的时候是进度条和「停止」 ---------- */
+
+.nearby-wide {
+  display: grid;
+  gap: 6px;
+  border-radius: var(--radius-lg);
+  padding: 8px 12px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.55;
+}
+
+.nearby-wide p {
+  margin: 0;
+}
+
+.nearby-wide small {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.nearby-wide-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+
+.nearby-wide-text {
+  flex: 1;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.nearby-wide-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 /* ---------- 底下一行：找不到对方？按地址添加 · 我的地址 ---------- */
 
 .nearby-panel-foot {

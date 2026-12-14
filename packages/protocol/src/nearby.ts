@@ -109,6 +109,38 @@ export const nearbyBlockedPeerSchema = z.object({
 });
 export type NearbyBlockedPeer = z.infer<typeof nearbyBlockedPeerSchema>;
 
+/**
+ * 「扫更多网段」（rd-mini #1158）：房主点了才挨个问本机所在的整个 /16（10.253.0.0/16），从本机那一段往两边扩。
+ * 在后台跑，面板关了也不停；同一时间只跑一份，扫完或停下后 10 分钟内不能再开
+ */
+export const nearbyWideScanSchema = z.object({
+  /** idle=这台还没扫过（第一次点要先确认）；running=在扫；done=扫完了；stopped=扫到一半停了（点了停止、Hive 退出） */
+  status: z.enum(["idle", "running", "done", "stopped"]),
+  /** 在扫的是哪几块（10.253.0.0/16）；不在扫时是现在点了会扫的。没有能扫的网卡时是空的 */
+  ranges: z.array(z.string()),
+  /** 一共几段 /24、扫完了几段（不含平常就会扫的本网段和记住的网段） */
+  total: z.number().int().nonnegative().optional(),
+  done: z.number().int().nonnegative().optional(),
+  /** 找到几台 */
+  found: z.number().int().nonnegative().optional(),
+  /** 正在扫哪一段：10.253.205.0。平常的扫描（打开面板、点刷新）在跑、扫更多网段停下来等它时没有，等完接着扫时又有 */
+  current: z.string().optional(),
+  startedAt: z.string().datetime().optional(),
+  endedAt: z.string().datetime().optional(),
+  /** 扫完或停下以后，这之前不能再开 */
+  nextAt: z.string().datetime().optional(),
+  /** 同事最近扫过同一个网络（hello 里转告来的，对方自己报的、没法证实），比这台上次扫的晚才有 */
+  heard: z
+    .object({
+      /** 同事的名字（他进 Hive 时填的，没有就是电脑名） */
+      by: z.string(),
+      at: z.string().datetime(),
+      range: z.string(),
+    })
+    .optional(),
+});
+export type NearbyWideScan = z.infer<typeof nearbyWideScanSchema>;
+
 export const nearbyStateSchema = z.object({
   /** 这台的 Hive ID */
   id: z.string(),
@@ -140,6 +172,8 @@ export const nearbyStateSchema = z.object({
   scanning: z.boolean().optional(),
   /** 上一次按地址问完本网段的时间 */
   scannedAt: z.string().datetime().optional(),
+  /** 「扫更多网段」：老版本 Server、只听本机地址时没有（页面不出这个按钮） */
+  wideScan: nearbyWideScanSchema.optional(),
 });
 export type NearbyState = z.infer<typeof nearbyStateSchema>;
 
@@ -171,19 +205,39 @@ export const nearbyRelayPeerSchema = nearbyHelloPeerSchema.extend({
 });
 export type NearbyRelayPeer = z.infer<typeof nearbyRelayPeerSchema>;
 /**
- * hello 里的 peers：带了（空数组也算）表示认得转告，对方回答里也带上它的名单。这里只收成 unknown，
+ * 转告的网段（hello 的 subnets 里一条）：自己见过有 Hive 的 /24（10.253.212.0）和最后一次见到的时间。
+ * 收的一方只收私有网段、和自己某块网卡在同一个 /16 的，合进「记住的网段」，标成转告来的
+ */
+export const nearbyRelaySubnetSchema = z.object({
+  net: z.string().min(7).max(15),
+  at: z.string().datetime(),
+});
+export type NearbyRelaySubnet = z.infer<typeof nearbyRelaySubnetSchema>;
+/** 发的一方自己扫完过整个网络（「扫更多网段」）：扫的是哪几块（10.253.0.0/16）、什么时候扫完的 */
+export const nearbyWideNoteSchema = z.object({
+  ranges: z.array(z.string().max(18)).min(1).max(4),
+  at: z.string().datetime(),
+});
+export type NearbyWideNote = z.infer<typeof nearbyWideNoteSchema>;
+/**
+ * hello 里的 peers、subnets：带了（空数组也算）表示认得转告，对方回答里也带上它的名单。这里只收成 unknown，
  * 一条一条校验，坏的一条不连累整个 hello；整个不是数组当没带
  */
 const nearbyRelayListSchema = z.array(z.unknown()).max(64).optional().catch(undefined);
 export const nearbyHelloPayloadSchema = z.object({
   from: nearbyHelloPeerSchema.optional(),
   peers: nearbyRelayListSchema,
+  /** 记住的网段（老版本没有，也不认：多出来的字段它直接丢掉） */
+  subnets: nearbyRelayListSchema,
+  wide: nearbyWideNoteSchema.optional().catch(undefined),
 });
 export type NearbyHelloPayload = z.infer<typeof nearbyHelloPayloadSchema>;
 /** hello 的回答：v 是附近协议的版本，和 mDNS TXT 里的 v 一样，对不上的不列 */
 export const nearbyHelloReplySchema = nearbyHelloPeerSchema.extend({
   v: z.string().max(8),
   peers: nearbyRelayListSchema,
+  subnets: nearbyRelayListSchema,
+  wide: nearbyWideNoteSchema.optional().catch(undefined),
 });
 export type NearbyHelloReply = z.infer<typeof nearbyHelloReplySchema>;
 

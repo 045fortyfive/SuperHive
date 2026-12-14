@@ -1483,6 +1483,18 @@ export const serverTexts = {
     zh: "{address} 上没有找到能看到的 SuperHive：对方要在设置里打开「让附近的人看到我」，端口也要对。",
     en: "No visible SuperHive at {address}. They need to turn on “Let people nearby see me” in Settings, and the port must be right.",
   },
+  "error.nearby.wide.cooldown": {
+    zh: "刚扫过更多网段，{minutes} 分钟后可以再扫。",
+    en: {
+      one: "Other subnets were just scanned. You can scan again in {minutes} minute.",
+      other: "Other subnets were just scanned. You can scan again in {minutes} minutes.",
+    },
+    plural: "minutes",
+  },
+  "error.nearby.wide.nothing": {
+    zh: "这台没有连着能扫的局域网（只认私有网段的 IPv4，VPN 和虚拟网卡不扫）。",
+    en: "This computer isn't on a local network that can be scanned (only private IPv4; VPN and virtual adapters are skipped).",
+  },
   "error.invocation.mayStillRun": {
     zh: "上一次执行可能还在进行。先停止，等 Agent 确认停下后再重试。",
     en: "The previous run may still be going. Stop it and wait for the agent to confirm before retrying.",
