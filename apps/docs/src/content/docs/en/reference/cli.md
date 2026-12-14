@@ -60,6 +60,8 @@ This only allows access from the same computer. To use Hive on a LAN or behind a
 | `--open`            | `restart`                               | Opens a browser after restarting; off by default                                                                                                                                            |
 | `--token TOKEN`     | `start`, `restart`                      | Sets a fixed agent token; generated on first start by default. Sensitive                                                                                                                    |
 
+If another program holds the `--port` port, `start` exits with an error that suggests a port that is free right now instead of switching by itself; `restart` onto a taken port says the same and leaves the running Hive alone.
+
 Passing `--data-dir` doesn't migrate history from an old directory. Change an existing service's config with `restart` on the correct data directory; don't keep launching new processes on the same port. Autostart stores the script path: `hive update` updates in place and keeps the path, so you usually don't need to re-enable it. Run `hive autostart on` again after switching Node version managers or global install directories.
 
 ### Owner password

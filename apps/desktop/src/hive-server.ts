@@ -129,8 +129,8 @@ export function loopbackOrigin(healthUrl: string): string {
   return `http://${host}:${url.port || "80"}`;
 }
 
-/** 端口能不能用：在通配地址上试着监听一下 */
-export function portFree(port: number, host = "0.0.0.0"): Promise<boolean> {
+/** 在 host:port 上试着监听一下，能监听就马上关掉 */
+function canListen(port: number, host: string): Promise<boolean> {
   return new Promise((resolve) => {
     const server = net.createServer();
     server.unref();
@@ -139,6 +139,24 @@ export function portFree(port: number, host = "0.0.0.0"): Promise<boolean> {
       server.close(() => resolve(true));
     });
   });
+}
+
+/**
+ * 自带的 Hive 会听的地址：允许局域网访问时 0.0.0.0，关着时 127.0.0.1（见 lan-access.ts）；窗口和健康检查都走 127.0.0.1。
+ * 不试 IPv6 的 ::1：自带的 Hive 只听 IPv4，别的程序只占了 ::1（Node 里 listen("localhost") 常落在这）碍不着它，不白白换端口
+ */
+const OWN_HOSTS = ["0.0.0.0", "127.0.0.1"] as const;
+
+/**
+ * 端口能不能用：两个地址挨个试，都能监听才算空着。只试 0.0.0.0 不够：Mac 上别的程序只占了 127.0.0.1:端口
+ * （ssh -L 端口转发、只听本机的开发服务器）时，0.0.0.0 照样绑得上，可窗口和健康检查连到的是那个程序
+ */
+export async function portFree(
+  port: number,
+  hosts: readonly string[] = OWN_HOSTS,
+): Promise<boolean> {
+  for (const host of hosts) if (!(await canListen(port, host))) return false;
+  return true;
 }
 
 /** 等开发版 Hive（pnpm dev）没等到：桌面端换个端口自己起，不占它的端口 */

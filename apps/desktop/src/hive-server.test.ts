@@ -1,4 +1,5 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -7,6 +8,7 @@ import {
   discover,
   displayPath,
   loopbackOrigin,
+  portFree,
   serverEnv,
   startServer,
   statePathFor,
@@ -100,6 +102,77 @@ describe("discover", () => {
       isPortFree: async (port) => port >= 8789,
     });
     expect(result).toEqual({ kind: "start", port: 8789 });
+  });
+});
+
+/** 让一个「别的程序」在 host 上占一个随机高位端口，返回端口和关掉它的办法 */
+async function occupy(host: string): Promise<{ port: number; close: () => Promise<void> }> {
+  const sockets = new Set<net.Socket>();
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+    socket.end("not a hive\n");
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen({ host, port: 0 }, () => resolve());
+  });
+  return {
+    port: (server.address() as net.AddressInfo).port,
+    close: () =>
+      new Promise<void>((resolve) => {
+        for (const socket of sockets) socket.destroy();
+        server.close(() => resolve());
+      }),
+  };
+}
+
+describe("port checks with real sockets", () => {
+  const opened: Array<() => Promise<void>> = [];
+  afterEach(async () => {
+    await Promise.all(opened.splice(0).map((close) => close()));
+  });
+
+  it("counts a port that another program holds only on 127.0.0.1 as taken", async () => {
+    // ssh -L 端口转发、只听本机的开发服务器就是这样。Mac 上 0.0.0.0 照样绑得上，只试它会误判成空着
+    const other = await occupy("127.0.0.1");
+    opened.push(other.close);
+    await expect(portFree(other.port)).resolves.toBe(false);
+  });
+
+  it("counts a port held on 0.0.0.0 as taken", async () => {
+    const other = await occupy("0.0.0.0");
+    opened.push(other.close);
+    await expect(portFree(other.port)).resolves.toBe(false);
+  });
+
+  it("does not skip a port that another program holds only on IPv6 ::1", async (context) => {
+    // Node 里 listen("localhost") 常落在 ::1。自带的 Hive 只听 IPv4、窗口走 127.0.0.1，碰不到它，不用白白换端口
+    let other: Awaited<ReturnType<typeof occupy>>;
+    try {
+      other = await occupy("::1");
+    } catch {
+      context.skip(); // 这台机器没有 IPv6 回环
+      return;
+    }
+    opened.push(other.close);
+    await expect(portFree(other.port)).resolves.toBe(true);
+  });
+
+  it("starts on the next port instead of the one held on 127.0.0.1", async () => {
+    dir = mkdtempSync(path.join(os.tmpdir(), "hive-discover-"));
+    const other = await occupy("127.0.0.1");
+    opened.push(other.close);
+    const result = await discover({
+      dataDir: dir,
+      preferredPort: other.port,
+      devMarker: () => undefined,
+      alive: () => false,
+      // 占着端口的不是 Hive
+      health: async () => undefined,
+    });
+    expect(result.kind).toBe("start");
+    expect(result.kind === "start" && result.port).toBeGreaterThan(other.port);
   });
 });
 

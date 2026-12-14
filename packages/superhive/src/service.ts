@@ -18,6 +18,7 @@ import { sqliteLoadError, sqliteMissingMessage } from "./server-deps.js";
 import { spawnBackground } from "./background-process.js";
 import { devMarkerFor, waitForDevHive, type DevMarker, type DevWait } from "./dev-marker.js";
 import { acquireStartLock } from "./start-lock.js";
+import { hostsToCheck, nextFreePort, portInUse } from "./port-check.js";
 import {
   askBusyChoice,
   handoverBlocker,
@@ -277,6 +278,53 @@ export async function guardDevPort(options: {
     );
 }
 
+/**
+ * 端口被别的程序占着时不起 Server：报一句人话，给一个现在空着的端口。命令行版不自动换端口：端口是用户定的，
+ * hive restart、开机自启都沿用它，悄悄换了，别人手里的地址和邀请链接就打不开了。
+ * 端口上是一个 Hive 时说明是它、该打开哪里（同一份数据的在这之前就认出来直接用了，到这里的用的是别的数据目录）
+ */
+export async function portTakenError(options: {
+  port: number;
+  /** 要试的地址，见 hostsToCheck */
+  hosts: readonly string[];
+  healthUrl: string;
+  dataDir: string;
+  /** hive restart 换端口：正在运行的 Hive 没停，还在这个端口上 */
+  keptOn?: number;
+  inUse?: typeof portInUse;
+  isHive?: (healthUrl: string) => Promise<boolean>;
+}): Promise<Error | undefined> {
+  const { port, keptOn } = options;
+  const inUse = options.inUse ?? portInUse;
+  if (!(await inUse(port, options.hosts))) return undefined;
+  const next = await nextFreePort(port, options.hosts, { inUse });
+  const change = next ? `加 --port ${next} 换个端口（${next} 现在空着）` : "加 --port 换个端口";
+  const kept = keptOn ? `没有重启，Hive 还在端口 ${keptOn} 上照常运行` : undefined;
+  if (await (options.isHive ?? healthy)(options.healthUrl)) {
+    const origin = new URL(options.healthUrl).origin;
+    return new Error(
+      kept
+        ? `端口 ${port} 上已经有另一个 Hive 在跑（用的不是 ${options.dataDir} 的数据，打开 ${origin} 就是它），${kept}。${change}。`
+        : `端口 ${port} 上已经有一个 Hive 在跑，用的不是 ${options.dataDir} 的数据，不另起一个：打开 ${origin} 就是它。要用这份数据另起一个，${change}。`,
+    );
+  }
+  return new Error(
+    `端口 ${port} 已经被别的程序占用了，${kept ?? "Hive 没有启动"}。${change}；想用 ${port}，先关掉占着它的程序。`,
+  );
+}
+
+/** 健康检查和本机浏览器走的地址：听通配地址时走回环地址 */
+function probeHostFor(host: string): string {
+  return host === "0.0.0.0" ? "127.0.0.1" : host === "::" ? "::1" : host;
+}
+
+function healthUrlFor(probeHost: string, port: number): string {
+  return `http://${probeHost.includes(":") ? `[${probeHost}]` : probeHost}:${port}/health`;
+}
+
+/** Server 进程没等到健康检查就退了（多半是端口绑不上，日志里有原因） */
+class ServerExitedEarly extends Error {}
+
 async function waitUntilReady(healthUrl: string, instanceId: string): Promise<void> {
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
@@ -473,15 +521,17 @@ async function startLocked(
   const stale = readState(servicePaths.statePath);
   if (stale) removeStateIf(servicePaths.statePath, stale.instanceId);
 
-  const probeHost =
-    parsed.values.host === "0.0.0.0"
-      ? "127.0.0.1"
-      : parsed.values.host === "::"
-        ? "::1"
-        : parsed.values.host;
-  const formattedProbeHost = probeHost.includes(":") ? `[${probeHost}]` : probeHost;
-  const healthUrl = `http://${formattedProbeHost}:${port}/health`;
+  const probeHost = probeHostFor(parsed.values.host);
+  const healthUrl = healthUrlFor(probeHost, port);
   await guardDevPort({ port, healthUrl, dataDir: servicePaths.dataDir });
+  const portCheck = {
+    port,
+    hosts: hostsToCheck(parsed.values.host, probeHost),
+    healthUrl,
+    dataDir: servicePaths.dataDir,
+  };
+  const portError = await portTakenError(portCheck);
+  if (portError) throw portError;
 
   const serverEntry = fileURLToPath(new URL("./server/index.js", import.meta.url));
   const staticDir = fileURLToPath(new URL("../web", import.meta.url));
@@ -559,7 +609,7 @@ async function startLocked(
       `无法创建 Hive Server 后台进程：${(error as Error).message}。日志：${servicePaths.logPath}`,
     );
   }
-  const exitError = (detail: string) => new Error(`Server 进程提前退出（${detail}）。`);
+  const exitError = (detail: string) => new ServerExitedEarly(`Server 进程提前退出（${detail}）。`);
   const childExited = new Promise<void>((_resolve, reject) => {
     const child = launched.child;
     if (child) {
@@ -603,6 +653,9 @@ async function startLocked(
     // 没起来是因为这份数据已经有别的 Server 在用（不认启动锁的旧版桌面端恰好同时起了一个）：用它
     const other = await runningState(servicePaths.statePath);
     if (other) return alreadyRunning(other);
+    // 检查完端口、起 Server 的这一会儿被别的程序抢先占了
+    const taken = error instanceof ServerExitedEarly ? await portTakenError(portCheck) : undefined;
+    if (taken) throw taken;
     throw new Error(`${(error as Error).message}日志：${servicePaths.logPath}`);
   }
   state.publicUrl = await fetchPublicUrl(healthUrl, fallbackPublicUrl);
@@ -763,6 +816,21 @@ export async function restartService(args = process.argv.slice(3)): Promise<void
     console.log("[hive] 正在启动 Hive Server…");
     await startService(startArgs);
     return;
+  }
+
+  // 换端口重启：新端口被别的程序占着，就别先把正在跑的停了（停了再起不来，Hive 就没了）
+  const nextPort = Number.parseInt(port, 10);
+  const currentPort = previousOptions?.port ?? 8787;
+  if (Number.isSafeInteger(nextPort) && nextPort !== currentPort) {
+    const probeHost = probeHostFor(host);
+    const taken = await portTakenError({
+      port: nextPort,
+      hosts: hostsToCheck(host, probeHost),
+      healthUrl: healthUrlFor(probeHost, nextPort),
+      dataDir: servicePaths.dataDir,
+      keptOn: currentPort,
+    });
+    if (taken) throw taken;
   }
 
   // 能交接就交接：本机 Agent 不下线，正在跑的任务继续，由新 Server 接管
