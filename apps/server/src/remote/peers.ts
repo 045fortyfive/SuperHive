@@ -184,6 +184,11 @@ export class RemotePeers {
     this.timeoutMs = options.timeoutMs ?? PEER_TIMEOUT_MS;
     this.perSecond = options.requestsPerSecond ?? PEER_REQUESTS_PER_SECOND;
     this.extraHeaders = { ...options.headers };
+    // 忘掉了、身份结束了：断开这台的连接，清缓存（附件缓存等经 onPurge 一起清）
+    options.store.onChange((origin) => {
+      const entry = options.store.get(origin);
+      if (!entry || !entry.token || entry.status === "ended") this.purge(remoteKeyOf(origin));
+    });
     this.guard = {
       selfPorts: options.selfPorts,
       ...(options.resolve ? { resolve: options.resolve } : {}),

@@ -734,17 +734,22 @@ D 抽 RoomWorkspace（2 天，不等块 0）─▶ E 只读界面和入口（2.5
 
   不在表里的回 404。
 
-- **`remote/relay-routes.ts`**：`registerRemoteRoutes(app, { peers, authorize, cache, onViewed })`。
-  - **只认房主凭据**：和 `/api/local/guest-rooms*` 一样，本机来的带 `x-hive-owner`（`/api/local/session` 给的 ownerToken），或者房主设备令牌 `hod_…`。为了让网页现有的 ``fetch(`${base}/api/…`, { Authorization: `Bearer ${token}` })`` 不用改，这两样放在 `Authorization: Bearer` 里也认。
+- **`remote/relay-routes.ts`**（已做）：`registerRemoteRoutes(app, { peers, isOwner, attachments, onViewed })`，在 `local-routes.ts` 里挨着 `registerGuestRoomsRoutes` 注册，`isOwner` 也在那里写（它要用本次的房主令牌）。
+  - **只认房主凭据**：和 `/api/local/guest-rooms*` 一样，本机来的带 `x-hive-owner`（`/api/local/session` 给的 ownerToken），或者房主设备令牌 `hod_…`。为了让网页现有的 ``fetch(`${base}/api/…`, { Authorization: `Bearer ${token}` })`` 不用改，这两样放在 `Authorization: Bearer` 里也认。本机房主令牌只在本机请求里认：别的电脑带过来的、别的网站的页面（跨站）带过来的都不认。
   - **不认 `joinToken`**：本机 Agent 起的时候拿的就是它（`local-agents.ts` 2460 行的 `HIVE_AGENT_TOKEN`），`principalForToken`（2488 行）会把它当房主。认了它，本机 Agent 就能用转接。
-- **`remote/ws-relay.ts`**：`app.get("/remote/:key/ws", { websocket: true })`，和 `/ws`（11132 行）一样的写法。
-  - 网页发来的第一条 `participant.join`：`token` 按上面的房主凭据核对，`username` 要和 `guest-rooms.json` 里记的一样。然后本机 Hive 开一条到对方 `/ws` 的连接，用访客令牌发 `participant.join`，不带 `background`：这条就是「你在看」。
-  - 网页在看哪个房间（加入时、`room.switch` 时），调 `onViewed(key, roomId)`，app.ts 把它接到 C 的 `RemoteLinks.viewed`。
+  - 回包：`/api/access` 对方回的是房主（同一台电脑上、没带 `x-forwarded-for` 时会这样，里面有对方的令牌）的不转；`/api/meta` 只留 `name`、`roomId`、三个地址（换成本机的）、`version`、`hiveId`、`federation`。
+  - 出错时回给网页的（`remote/errors.ts`）：`{ error, text, code }`，`code` 是 `REMOTE_OWNER_ONLY`（403）、`REMOTE_UNKNOWN`（404，编号对不上）、`REMOTE_NOT_FOUND`（404，不在白名单）、`REMOTE_INVALID`（400，参数不对）、`REMOTE_LEGACY`（409，老版本加入、没有访客身份）、`REMOTE_ENDED`（410）、`REMOTE_BLOCKED`（403，地址不让连）、`REMOTE_UNREACHABLE`（502）、`REMOTE_TIMEOUT`（504）、`REMOTE_BAD_RESPONSE`（502，回的不像 Hive、回跳转、5xx）、`REMOTE_TOO_LARGE`（502）、`REMOTE_RATE_LIMITED`（429）、`REMOTE_UNSUPPORTED`（415，附件不是图片）、`REMOTE_MISMATCH`（502，附件 SHA-256 对不上）。对方自己回的 4xx 状态照转，带对方的 `code` 和当纯文本的 `error`，再加 `remote: true`。
+  - `GET /remote/:key/source` 回 `RemoteSource`：`tier`、`features` 来自 `RemotePeers.info`（10 分钟缓存），`hiveName`、`username` 来自 `guest-rooms.json`。
+- **`remote/ws-relay.ts`**（已做）：`app.get("/remote/:key/ws", { websocket: true })`，和 `/ws`（11132 行）一样的写法。
+  - 网页发来的第一条 `participant.join`：`token` 按上面的房主凭据核对，`username` 要和 `guest-rooms.json` 里记的一样。然后本机 Hive 开一条到对方 `/ws` 的连接，用访客令牌发 `participant.join`，不带 `background`：这条就是「你在看」。10 秒内不发加入的断开。
+  - 网页在看哪个房间（加入时、`room.switch` 时），调 `onViewed(key, roomId)`，app.ts 把它接到 C 的 `RemoteLinks.viewed`（C 来接，现在没接）。
   - 网页发来的：第一步只放行 `room.switch`、心跳、`message.ack`，别的丢掉。
-  - 对方推来的：按 `serverEventSchema` 校验，不认识的类型丢掉。
+  - 对方推来的（`remote/events.ts`）：按 `serverEventSchema` 校验，只转看房间用得到的这些：`room.snapshot`、`message.created/deleted/updated`、`room.cleared`、`messages.pruned`、`invocation.updated`、`whiteboard.updated/removed`、`todo.updated/removed`、`presence.changed`、`rooms.changed`、`room.deleted`、`room.access-ended`、`room.activity`、`mention`、`read-state.changed`、`error`。本机才有的（附近的 SuperHive、故障单、慢操作、插件、邮箱、`guest-rooms.changed`、`remote.mention`）、给 Agent 的、执行过程（第三步再加）都丢掉，免得对方冒充本机给网页推东西。快照里某一条坏了只丢那一条。
   - 每条连接每秒最多转 50 个事件，超了断开，网页重连后补拉。每台对方最多 4 条看房间的连接，多了断最早的那条，关闭码 4409、原因 `remote-paused`，网页据此显示「已暂停实时更新，点一下继续」。
-- **`remote/attachments.ts`**：附件经本机取，边收边给，20MB 封顶；消息里写了 SHA-256 的，收完核对。缓存在数据目录 `remote-cache/<编号>/<sha256>`，300MB、7 天，满了先删最久没用的；`purge(key)` 整台删。
-- **共用的假对方**：起两台 Hive 的那段（照 `guest-room-post.test.ts` 104–193 行）写成 `apps/server/src/remote/test-pair.ts`，C、E 的服务端测试照用。
+  - 给网页的关闭码：4401 `remote-ended`（身份结束、这台被忘掉，不要重连）、4403 `remote-forbidden`（不是房主、名字不对）、4404 `remote-unknown`（编号对不上、没有访客身份）、4400 `remote-rejected`（对方拒绝加入，看前面那条 error）、4408 `remote-join-timeout`、4409 `remote-paused`、4429 `remote-flood`（重连后补拉）、4502 `remote-closed` / `remote-unreachable`（按退避重连）。断开前会先发一条 `{ type: "error", code: "REMOTE_…" }`。
+- **`remote/attachments.ts`**（已做）：附件经本机取，20MB 封顶；按收到的内容认图片类型，不信对方说的；对方在 `X-Hive-Attachment-Sha256` 里写了 SHA-256 的（和消息里附件的 `sha256` 是同一个），收完核对。**和原来写的不一样**：是收完、核对完再给网页，不是边收边给，这样才做得到「对不上就不给」；图片局域网里很快。缓存在数据目录 `remote-cache/<编号>/<sha256>`（和 `guest-rooms.json` 同一个目录），300MB、7 天，满了先删最久没用的；`purge(key)` 整台删。「附件 ID → 内容」只在内存里。
+- **忘掉、身份结束时一起清**：`GuestRoomsStore` 加了 `onChange`，`RemotePeers` 看到某台被忘掉、没了令牌或者标成 ended，就 `purge` 它：断开看房间的连接（4401），清能力缓存，附件缓存经 `onPurge` 整台删。
+- **共用的假对方**（已做）：`apps/server/src/remote/test-pair.ts`。`startPeerHive()` 起对方，`startLocalHive(records)` 起本机这台（`guest-rooms.json` 事先记好、连对方带 `x-forwarded-for`、给出本机房主令牌和 joinToken），`peer.upload()` 传附件。C、E 的服务端测试照用。
 - **依赖**：块 0。不等 A：对方是 0.9.6、没有 `federation` 的，按 `basic` 档照样转。
 - **验收和测试**（`apps/server/src/remote/*.test.ts`）：
   - 读的接口都能转，回包和直接问对方的一样（去掉多余的字段）；

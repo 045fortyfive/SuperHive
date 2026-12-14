@@ -145,6 +145,7 @@ function parseRecord(value: unknown): GuestRecord | undefined {
 export class GuestRoomsStore {
   private servers: GuestRecord[] = [];
   private forgotten: Forgotten[] = [];
+  private readonly listeners = new Set<(origin: string) => void>();
 
   constructor(
     private readonly file: string,
@@ -184,6 +185,18 @@ export class GuestRoomsStore {
     return this.forgotten.some((entry) => entry.origin === origin);
   }
 
+  /** 某一台改了、被忘掉了（本机转接据此断开连接、清附件缓存，见 remote/peers.ts）；返回取消登记 */
+  onChange(listener: (origin: string) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private changed(origin: string): void {
+    for (const listener of this.listeners) listener(origin);
+  }
+
   /** 改一条（没有就新加在最前）；joined 的同时去掉「已忘掉」 */
   update(
     origin: string,
@@ -203,6 +216,7 @@ export class GuestRoomsStore {
       : [next, ...this.servers].slice(0, MAX_SERVERS);
     if (options.unforget) this.forgotten = this.forgotten.filter((item) => item.origin !== origin);
     this.save();
+    this.changed(origin);
     return next;
   }
 
@@ -215,6 +229,7 @@ export class GuestRoomsStore {
       ...this.forgotten.filter((item) => item.origin !== origin),
     ].slice(0, MAX_FORGOTTEN);
     this.save();
+    this.changed(origin);
     return had;
   }
 

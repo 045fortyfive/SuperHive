@@ -204,6 +204,8 @@ import {
   GuestRoomsStore,
   type GuestRoomTarget,
 } from "./guest-rooms.js";
+import { RemoteAttachments } from "./remote/attachments.js";
+import { RemotePeers, type RemotePeersOptions } from "./remote/peers.js";
 import { GuestPostError, type GuestSocketFactory } from "./guest-room-post.js";
 import type { RemoteFetch } from "./remote-join-core.js";
 import {
@@ -446,6 +448,16 @@ export type BuildAppOptions = {
   guestRoomsSocket?: GuestSocketFactory;
   /** 发到别的 Hive 上的房间最多等多久（测试里缩短；省略 20 秒） */
   guestRoomsPostTimeoutMs?: number;
+  /**
+   * 别人的房间经本机转接（/remote/…）时连对方用的设置：测试里给请求多带 x-forwarded-for（见 remote/test-pair.ts）、
+   * 缩短超时；省略用默认的
+   */
+  remotePeers?: Pick<
+    RemotePeersOptions,
+    "headers" | "timeoutMs" | "requestsPerSecond" | "resolve" | "localAddresses"
+  >;
+  /** 别人房间附件的缓存目录；省略放在 guest-rooms.json 旁边的 remote-cache */
+  remoteCacheDir?: string;
   /** 本机系统：连不上别的 Hive 时只在 Mac 上提本地网络权限（测试注入；省略用 process.platform） */
   platform?: NodeJS.Platform;
   /**
@@ -2114,6 +2126,26 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       })
     : undefined;
 
+  /** 别人的房间用本机界面来画：连对方、经本机取附件（/remote/…，见 remote/relay-routes.ts） */
+  const remotePeers =
+    guestRooms && guestRoomsFile
+      ? new RemotePeers({
+          store: guestRooms.store,
+          selfPorts: () => {
+            const address = app.server.address();
+            return address && typeof address === "object" ? [address.port] : [];
+          },
+          ...options.remotePeers,
+        })
+      : undefined;
+  const remoteAttachments =
+    remotePeers && guestRoomsFile
+      ? new RemoteAttachments({
+          dir: options.remoteCacheDir ?? path.join(path.dirname(guestRoomsFile), "remote-cache"),
+          peers: remotePeers,
+        })
+      : undefined;
+
   /** 这个请求看来哪些地址就是本机 Hive：粘贴自己的邀请链接时直接打开，不当别人的房间加入 */
   function localOrigins(request: FastifyRequest): string[] {
     const origins = new Set<string>();
@@ -2487,6 +2519,14 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     ...(options.publicUrlSetting ? { publicUrl: options.publicUrlSetting } : {}),
     ...(options.remoteJoins && !sandbox ? { remoteJoins: options.remoteJoins } : {}),
     ...(guestRooms ? { guestRooms: { service: guestRooms, localOrigins } } : {}),
+    ...(remotePeers
+      ? {
+          remote: {
+            peers: remotePeers,
+            ...(remoteAttachments ? { attachments: remoteAttachments } : {}),
+          },
+        }
+      : {}),
     ...(agentTunnels ? { agentTunnels } : {}),
     ...(telemetry ? { telemetry } : {}),
   });

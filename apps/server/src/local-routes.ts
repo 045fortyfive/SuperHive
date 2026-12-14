@@ -92,6 +92,7 @@ import type { NpmUpdates } from "./npm-updates.js";
 import { registerRemoteJoinRoutes, type RunJoinCli } from "./remote-join-routes.js";
 import { registerGuestRoomsRoutes } from "./guest-rooms-routes.js";
 import type { GuestRooms } from "./guest-rooms.js";
+import { registerRemoteRoutes, type RemoteRoutesOptions } from "./remote/relay-routes.js";
 import { registerTelemetryRoutes } from "./telemetry-routes.js";
 import type { Telemetry } from "./telemetry.js";
 
@@ -316,6 +317,8 @@ export type LocalRoomActions = {
     /** 这个请求看来，哪些地址就是本机 Hive */
     localOrigins: (request: FastifyRequest) => readonly string[];
   };
+  /** 别人的房间经本机转接（/remote/…，见 remote/relay-routes.ts）；只认房主凭据，由这里核对 */
+  remote?: Omit<RemoteRoutesOptions, "isOwner">;
   /** 接入的远端 Agent（Hive 连出去的长连接）；没有时接口 404 */
   agentTunnels?: AgentTunnelManager;
   /**
@@ -479,6 +482,33 @@ export function registerLocalAgentRoutes(
       return undefined;
     }
     return { kind: "local" };
+  }
+
+  /**
+   * /remote/…（别人的房间）只认房主凭据：本机来的本次房主令牌（x-hive-owner，或者放在 Authorization: Bearer 里，
+   * 网页现有的 fetch 不用改），或者有效的房主设备令牌 hod_。不认 joinToken（本机 Agent 起的时候拿的就是它），
+   * 也不认访客令牌。token 给了就只核对它（WebSocket 的 participant.join 里带的）
+   */
+  function isRemoteOwner(request: FastifyRequest, token?: string): boolean {
+    let candidate = token;
+    if (candidate === undefined) {
+      const header = request.headers[OWNER_HEADER];
+      const authorization = request.headers.authorization;
+      candidate =
+        typeof header === "string"
+          ? header
+          : authorization?.startsWith("Bearer ")
+            ? authorization.slice(7)
+            : undefined;
+    }
+    if (!candidate) return false;
+    if (candidate.startsWith("hod_")) return Boolean(rooms.ownerDevices?.resolve(candidate));
+    const buffer = Buffer.from(candidate);
+    return (
+      buffer.length === ownerBuffer.length &&
+      timingSafeEqual(buffer, ownerBuffer) &&
+      isLocal(request).local
+    );
   }
 
   /**
@@ -990,6 +1020,10 @@ export function registerLocalAgentRoutes(
         ...(rooms.remoteJoins.runJoinCli ? { runJoinCli: rooms.remoteJoins.runJoinCli } : {}),
       });
     }
+  }
+
+  if (rooms.remote) {
+    registerRemoteRoutes(app, { ...rooms.remote, isOwner: isRemoteOwner });
   }
 
   if (rooms.guestRooms) {
