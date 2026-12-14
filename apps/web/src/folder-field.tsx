@@ -108,11 +108,11 @@ export function FolderBrowser({
   // 只认最后一次点的：「此电脑」要等各个盘查完（最多 1.5 秒），晚回来的不能盖掉后点的
   const latest = useRef(0);
   const browse = useCallback(
-    (target?: string, options?: { drives?: boolean }) => {
+    (target?: string, options?: { drives?: boolean; start?: boolean; notice?: string }) => {
       const ticket = ++latest.current;
-      setError(undefined);
+      setError(options?.notice);
       setLoading(true);
-      load(target, options).then(
+      load(target, options?.drives ? { drives: true } : undefined).then(
         (next) => {
           if (ticket !== latest.current) return;
           setListing(next);
@@ -120,14 +120,22 @@ export function FolderBrowser({
         },
         (cause: unknown) => {
           if (ticket !== latest.current) return;
-          setError(cause instanceof Error ? cause.message : String(cause));
+          const message = cause instanceof Error ? cause.message : String(cause);
+          // 一打开就失败（原来的文件夹被删了、手输了相对路径）：说一声，从默认位置开始选，不卡在空面板上
+          if (options?.start && target) {
+            browse(undefined, {
+              notice: t("打不开「{0}」（{1}），先从默认位置开始选。", { 0: target, 1: message }),
+            });
+            return;
+          }
+          setError(message);
           setLoading(false);
         },
       );
     },
     [load],
   );
-  useEffect(() => browse(value || undefined), [browse, value]);
+  useEffect(() => browse(value || undefined, { start: true }), [browse, value]);
 
   const home = listing?.defaults.home ?? "";
   const windowsHost = isWindowsPath(home) || Boolean(listing?.drives || listing?.drivesAbove);
@@ -143,9 +151,12 @@ export function FolderBrowser({
         ...(listing.places?.downloads
           ? [{ key: "downloads", label: t("下载"), path: listing.places.downloads }]
           : []),
-        ...(windowsHost ? [{ key: "drives", label: t("此电脑"), drives: true as const }] : []),
+        // Windows 上从「此电脑」换盘；macOS、Linux 从「整台电脑」（/）进外接盘、/srv、/opt 这些主文件夹以外的地方
+        windowsHost
+          ? { key: "drives", label: t("此电脑"), drives: true as const }
+          : { key: "root", label: t("整台电脑"), path: "/" },
         ...(listing.defaults.launch && listing.defaults.launch !== home
-          ? [{ key: "launch", label: t("启动 Hive 的目录"), path: listing.defaults.launch }]
+          ? [{ key: "launch", label: t("启动 Hive 的文件夹"), path: listing.defaults.launch }]
           : []),
       ]
     : [];
@@ -177,7 +188,7 @@ export function FolderBrowser({
         </div>
       )}
       <nav className="folder-browser-crumbs" aria-label={t("当前位置")}>
-        {!listing && <span>{t("加载中…")}</span>}
+        {!listing && !error && <span>{t("加载中…")}</span>}
         {crumbs.map((crumb, index) => {
           const last = index === crumbs.length - 1;
           return (
@@ -207,7 +218,7 @@ export function FolderBrowser({
         {listing && listing.entries.length === 0 && (
           <li className="folder-browser-empty">
             {listing.drives
-              ? t("没找到能打开的盘，可以在输入框里直接填完整路径。")
+              ? t("没找到能打开的盘，可以点下面的「手动输入路径」填完整路径。")
               : t("这里面没有文件夹")}
           </li>
         )}
@@ -218,8 +229,12 @@ export function FolderBrowser({
       {listing?.drives && (
         <p className="folder-browser-hint">{t("先点一个盘，再进到要用的文件夹。")}</p>
       )}
-      {atRoot && (
-        <p className="folder-browser-hint">{t("根目录不能当工作目录，点进一个文件夹再选。")}</p>
+      {atRoot && listing && (
+        <p className="folder-browser-hint">
+          {isWindowsPath(listing.path)
+            ? t("这是整个盘的最上面一层，不能直接用，点进一个文件夹再选。")
+            : t("这是整台电脑的最上面一层，不能直接用，点进一个文件夹再选。")}
+        </p>
       )}
       <div className="dialog-actions">
         <Button size="sm" onClick={onClose}>
@@ -286,9 +301,15 @@ export function FolderField({
       const result = await system.pick({ defaultPath: trimmed || null });
       if (!result.canceled && result.path) onChange(result.path);
     } catch (cause) {
-      // 系统窗口打不开（老版本、被系统拦了）：退回页面里的选择
-      setError(cause instanceof Error ? cause.message : String(cause));
-      if (load) setBrowsing(true);
+      // 系统窗口打不开（老版本、被系统拦了）：退回页面里的选择；原始报错（Error invoking remote method…）没人看得懂
+      console.warn("[folder-field] native folder dialog failed", cause);
+      if (load) {
+        setError(t("系统的选文件夹窗口打不开，在下面选。"));
+        setBrowsing(true);
+      } else {
+        setError(t("系统的选文件夹窗口打不开，点「手动输入路径」填完整路径。"));
+        setTyping(true);
+      }
     }
   };
 
@@ -334,8 +355,12 @@ export function FolderField({
           onPick={(picked) => {
             onChange(picked);
             setBrowsing(false);
+            setError(undefined);
           }}
-          onClose={() => setBrowsing(false)}
+          onClose={() => {
+            setBrowsing(false);
+            setError(undefined);
+          }}
         />
       )}
       {canChoose && (
@@ -350,7 +375,7 @@ export function FolderField({
           {typing ? t("收起手动输入") : t("手动输入路径")}
         </Button>
       )}
-      {typing && (
+      {(typing || !canChoose) && (
         <Input
           value={value}
           onChange={(event) => onChange(event.target.value)}

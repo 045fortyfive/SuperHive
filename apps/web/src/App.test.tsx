@@ -4906,6 +4906,15 @@ describe("App mention autocomplete", () => {
     expect(within(cwdCard()).getByText("/Users/alice/hive/apps")).toBeTruthy();
     expect(screen.queryByRole("group", { name: "选择文件夹" })).toBeNull();
 
+    // 清空工作目录：「在本机启动」先是灰的，不用点了再被 Server 拒
+    await user.click(within(cwdCard()).getByRole("button", { name: "手动输入路径" }));
+    const cwdInput = screen.getByRole("textbox", { name: "工作目录" });
+    await user.clear(cwdInput);
+    expect((screen.getByRole("button", { name: "在本机启动" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    await user.type(cwdInput, "/Users/alice/hive/apps");
+
     await user.click(screen.getByRole("button", { name: "在本机启动" }));
     expect(localApi.requests.filter((request) => request.method === "POST").at(-1)).toMatchObject({
       body: { access: "full", cwd: "/Users/alice/hive/apps" },

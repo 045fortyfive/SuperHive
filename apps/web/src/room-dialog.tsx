@@ -205,7 +205,7 @@ export function RoomDialog({
                 load={local.enabled ? local.directories : undefined}
                 native={local.mode !== "device"}
                 optional
-                emptyText={t("没设置：每个 Agent 用自己的目录")}
+                emptyText={t("没设置：每个 Agent 用自己的文件夹")}
                 placeholder={t("例如 ~/Coding/my-project")}
               />
               <small>
@@ -218,7 +218,7 @@ export function RoomDialog({
               </small>
               <small className="room-field-note">
                 {t(
-                  "改了以后，Agent 做完手上的任务再换过去，并开始新会话。用命令行接入的 Agent 只在它启动的目录及其上一级里跟着换。",
+                  "改了以后，Agent 做完手上的任务再换过去，并开始新会话。用命令行接入的 Agent 只在它启动的文件夹及其上一级里跟着换。",
                 )}
               </small>
             </div>

@@ -2137,6 +2137,8 @@ export function LocalLaunch({
         !canManage ||
         !name.trim() ||
         Boolean(nameTaken) ||
+        // 工作区、完全访问要有工作目录：还没选文件夹时先别让点，免得点了再被 Server 拒
+        (access !== "read-only" && !cwd.trim()) ||
         (info !== undefined && (!info.installed || Boolean(info.tooOld)))
       }
     >

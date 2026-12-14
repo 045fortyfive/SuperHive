@@ -45,7 +45,7 @@ function Field(props: Partial<Parameters<typeof FolderField>[0]> & { initial?: s
     <>
       <FolderField
         label="工作区"
-        emptyText="没设置：每个 Agent 用自己的目录"
+        emptyText="没设置：每个 Agent 用自己的文件夹"
         {...props}
         value={value}
         onChange={(next) => {
@@ -158,14 +158,18 @@ describe("页面里的选文件夹", () => {
     await user.click(screen.getByRole("button", { name: "D:" }));
     await screen.findByText("Projects");
     expect(load).toHaveBeenLastCalledWith("D:\\", undefined);
-    expect(screen.getByText("根目录不能当工作目录，点进一个文件夹再选。")).toBeTruthy();
+    expect(
+      screen.getByText("这是整个盘的最上面一层，不能直接用，点进一个文件夹再选。"),
+    ).toBeTruthy();
     expect(
       (screen.getByRole("button", { name: "用这个文件夹" }) as HTMLButtonElement).disabled,
     ).toBe(true);
 
     await user.click(screen.getByRole("button", { name: "Projects" }));
     const choose = await screen.findByRole("button", { name: "用「Projects」这个文件夹" });
-    expect(screen.queryByText("根目录不能当工作目录，点进一个文件夹再选。")).toBeNull();
+    expect(
+      screen.queryByText("这是整个盘的最上面一层，不能直接用，点进一个文件夹再选。"),
+    ).toBeNull();
     // 顶上的路径能点回去
     const crumbs = screen.getByRole("navigation", { name: "当前位置" });
     expect(crumbs.textContent).toBe("此电脑›D:›Projects");
@@ -216,29 +220,78 @@ describe("页面里的选文件夹", () => {
       <FolderBrowser load={load} value="" onPick={() => undefined} onClose={() => undefined} />,
     );
     expect(
-      await screen.findByText("没找到能打开的盘，可以在输入框里直接填完整路径。"),
+      await screen.findByText("没找到能打开的盘，可以点下面的「手动输入路径」填完整路径。"),
     ).toBeTruthy();
   });
 
-  it("macOS、Linux 没有「此电脑」；Hive 不是在主文件夹里启动的，多一个「启动 Hive 的目录」", async () => {
-    const load = vi.fn(async () =>
-      listing({
-        path: "/Users/rd",
-        parent: "/Users",
-        entries: [{ name: "Coding", path: "/Users/rd/Coding" }],
-        defaults: { launch: "/Users/rd/Coding/hive", home: "/Users/rd" },
-        places: { downloads: "/Users/rd/Downloads" },
-      }),
+  it("macOS、Linux：「整台电脑」打开 /，能走到主文件夹以外（外接盘、/srv）；Hive 不在主文件夹里启动时多一个「启动 Hive 的文件夹」", async () => {
+    const user = userEvent.setup();
+    const posix = { launch: "/Users/rd/Coding/hive", home: "/Users/rd" };
+    const load = vi.fn(async (target?: string) =>
+      target === "/"
+        ? listing({
+            path: "/",
+            parent: null,
+            entries: [{ name: "Volumes", path: "/Volumes" }],
+            defaults: posix,
+          })
+        : listing({
+            path: "/Users/rd",
+            parent: "/Users",
+            entries: [{ name: "Coding", path: "/Users/rd/Coding" }],
+            defaults: posix,
+            places: { downloads: "/Users/rd/Downloads" },
+          }),
     );
     render(
       <FolderBrowser load={load} value="" onPick={() => undefined} onClose={() => undefined} />,
     );
     await screen.findByText("Coding");
+    const places = screen.getByRole("toolbar", { name: "常用位置" });
     expect(
-      within(screen.getByRole("toolbar", { name: "常用位置" }))
+      within(places)
         .getAllByRole("button")
         .map((button) => button.textContent),
-    ).toEqual(["主文件夹", "下载", "启动 Hive 的目录"]);
+    ).toEqual(["主文件夹", "下载", "整台电脑", "启动 Hive 的文件夹"]);
+    await user.click(within(places).getByRole("button", { name: "整台电脑" }));
+    await screen.findByText("Volumes");
+    expect(load).toHaveBeenLastCalledWith("/", undefined);
+    // / 当不了工作目录
+    expect(
+      screen.getByText("这是整台电脑的最上面一层，不能直接用，点进一个文件夹再选。"),
+    ).toBeTruthy();
+    expect(
+      (screen.getByRole("button", { name: "用这个文件夹" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+  });
+
+  it("原来的文件夹打不开了（被删了、手输了相对路径）：说一声，从默认位置开始选，不卡在空面板上", async () => {
+    const load = vi.fn(async (target?: string) => {
+      if (target) throw new Error("目录不存在：/Users/rd/gone");
+      return listing({
+        path: "/Users/rd",
+        parent: "/Users",
+        entries: [{ name: "Coding", path: "/Users/rd/Coding" }],
+        defaults: { launch: "/Users/rd", home: "/Users/rd" },
+      });
+    });
+    render(
+      <FolderBrowser
+        load={load}
+        value="/Users/rd/gone"
+        onPick={() => undefined}
+        onClose={() => undefined}
+      />,
+    );
+    expect(await screen.findByText("Coding")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "打不开「/Users/rd/gone」（目录不存在：/Users/rd/gone），先从默认位置开始选。",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByRole("toolbar", { name: "常用位置" })).toBeTruthy();
+    expect(screen.queryByText("加载中…")).toBeNull();
+    expect(load).toHaveBeenLastCalledWith(undefined, undefined);
   });
 
   it("一个子文件夹都没有：照实说", async () => {
@@ -273,7 +326,7 @@ describe("文件夹卡片", () => {
     const load = vi.fn();
     render(<Field load={load} optional />);
 
-    expect(screen.getByText("没设置：每个 Agent 用自己的目录")).toBeTruthy();
+    expect(screen.getByText("没设置：每个 Agent 用自己的文件夹")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "选择文件夹…" }));
     expect(pick).toHaveBeenLastCalledWith({ defaultPath: null });
     await screen.findByText("hive");
@@ -293,25 +346,52 @@ describe("文件夹卡片", () => {
     // 房间工作区可以不设
     await user.click(screen.getByRole("button", { name: "不设置" }));
     expect(screen.getByTestId("value").textContent).toBe("");
-    expect(screen.getByText("没设置：每个 Agent 用自己的目录")).toBeTruthy();
+    expect(screen.getByText("没设置：每个 Agent 用自己的文件夹")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "不设置" })).toBeNull();
   });
 
   it("系统窗口打不开：说一声，退回页面里的选择", async () => {
     const user = userEvent.setup();
     installDesktop(vi.fn().mockRejectedValue(new Error("打不开选文件夹窗口")));
-    const load = vi.fn(async () =>
-      listing({
-        path: "/Users/rd",
-        parent: "/Users",
-        entries: [{ name: "Coding", path: "/Users/rd/Coding" }],
-        defaults: { launch: "/Users/rd", home: "/Users/rd" },
-      }),
+    const load = vi.fn(async (target?: string) =>
+      target === "/Users/rd/Coding"
+        ? listing({
+            path: "/Users/rd/Coding",
+            parent: "/Users/rd",
+            defaults: { launch: "/Users/rd", home: "/Users/rd" },
+          })
+        : listing({
+            path: "/Users/rd",
+            parent: "/Users",
+            entries: [{ name: "Coding", path: "/Users/rd/Coding" }],
+            defaults: { launch: "/Users/rd", home: "/Users/rd" },
+          }),
     );
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     render(<Field load={load} />);
     await user.click(screen.getByRole("button", { name: "选择文件夹…" }));
-    expect(await screen.findByText("打不开选文件夹窗口")).toBeTruthy();
-    expect(await screen.findByText("Coding")).toBeTruthy();
+    // 原始报错（Error invoking remote method…）不给人看，换成一句人话
+    expect(await screen.findByText("系统的选文件夹窗口打不开，在下面选。")).toBeTruthy();
+    expect(screen.queryByText("打不开选文件夹窗口")).toBeNull();
+    await user.click(await screen.findByRole("button", { name: "Coding" }));
+    await user.click(await screen.findByRole("button", { name: "用「Coding」这个文件夹" }));
+    expect(screen.getByTestId("value").textContent).toBe("/Users/rd/Coding");
+    // 选好了，那句提示也收起来
+    expect(screen.queryByText("系统的选文件夹窗口打不开，在下面选。")).toBeNull();
+    warn.mockRestore();
+  });
+
+  it("系统窗口打不开、页面里也不能选：展开手动输入", async () => {
+    const user = userEvent.setup();
+    installDesktop(vi.fn().mockRejectedValue(new Error("打不开选文件夹窗口")));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    render(<Field />);
+    await user.click(screen.getByRole("button", { name: "选择文件夹…" }));
+    expect(
+      await screen.findByText("系统的选文件夹窗口打不开，点「手动输入路径」填完整路径。"),
+    ).toBeTruthy();
+    expect(screen.getByRole("textbox", { name: "工作区" })).toBeTruthy();
+    warn.mockRestore();
   });
 
   it("浏览器里（或 native=false 选的是别的电脑）：在卡片下面展开页面里的选择，选完收起", async () => {

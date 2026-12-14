@@ -115,7 +115,7 @@ export function AgentAccessSettings({
             }}
             load={directories}
             native={local.mode !== "device"}
-            emptyText={t("还没选文件夹，默认用启动 Hive 的目录")}
+            emptyText={t("还没选文件夹")}
             placeholder={t("例如 ~/project")}
             disabled={!local.canManage || saving}
           />
