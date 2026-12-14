@@ -1711,4 +1711,75 @@ describe("worktree MCP permissions and bindings", () => {
     expect((await guestCall("hive_worktree_list")).isError).toBe(true);
     expect((await guestCall("hive_worktree_create", { slug: "feature" })).isError).toBe(true);
   }, 15_000);
+
+  it("lets a guest whose invite allows agents open and remove only their own task workspaces", async () => {
+    const { app, repo, git, join, mcp, run, finish } = await start();
+    const owner = await join("Alice", "human");
+    const helper = await join("helper", "agent");
+    const call = await mcp("helper");
+    // 房主那件活先开一个目录
+    const ownerWork = await run(owner, helper, "helper", "owner work");
+    const ownerLine = (await call("hive_worktree_create", { slug: "owner-line" }))
+      .structuredContent!.worktree as ManagedWorktree;
+    await finish(owner, helper, ownerWork);
+    const invite = (
+      await app.inject({
+        method: "POST",
+        url: "/api/rooms/general/invites",
+        headers: { authorization: "Bearer test-token" },
+        payload: { expiresInMinutes: 60, allowAgents: true },
+      })
+    ).json() as { token: string };
+    const redeemed = (
+      await app.inject({
+        method: "POST",
+        url: "/api/invites/redeem",
+        payload: { token: invite.token, username: "Guest" },
+      })
+    ).json() as { token: string };
+    const guest = await join("Guest", "human", redeemed.token);
+    // 开关打开：访客 @ 房主的 Agent 不用批准，这件活里能开任务目录，归这位访客
+    const work = await run(guest, helper, "helper", "guest work", owner);
+    const created = await call("hive_worktree_create", { slug: "guest-line" });
+    expect(created.isError).toBeFalsy();
+    const worktree = created.structuredContent!.worktree as ManagedWorktree;
+    expect(worktree.ownerName).toBe("Guest");
+    // Bridge 开工前问这一轮在哪个目录做：就是访客这件活开的目录
+    const lookup = await app.inject({
+      method: "POST",
+      url: "/api/agent/worktree",
+      headers: {
+        authorization: "Bearer test-token",
+        "x-hive-room": "general",
+        "x-hive-agent-name": "helper",
+      },
+      payload: { messageIds: [work.id] },
+    });
+    expect(lookup.statusCode).toBe(200);
+    expect(lookup.json().worktrees[work.id]).toMatchObject({ id: worktree.id });
+    // 房主那件活的目录不能删；只限房主的别的操作照旧不行
+    const others = await call("hive_worktree_remove", { path: ownerLine.path });
+    expect(others.isError).toBe(true);
+    expect(others.content[0]?.text).toContain("只能删自己任务开的目录");
+    expect(existsSync(ownerLine.path)).toBe(true);
+    const room = await call("hive_room_create", { id: "guest-room", name: "Guest room" });
+    expect(room.isError).toBe(true);
+    expect(room.content[0]?.text).toContain("房主本人");
+    // 合入以后：清理提醒发给房主，访客管不了本机目录、收不到
+    writeFileSync(path.join(worktree.path, "test.txt"), "guest\n");
+    await git(worktree.path, ["add", "."]);
+    await git(worktree.path, ["commit", "-m", "guest"]);
+    await git(repo, ["merge", "--ff-only", worktree.branch]);
+    await finish(owner, helper, work);
+    await (app as unknown as { runWorktreeCleanup(): Promise<void> }).runWorktreeCleanup();
+    const notice = await owner.next((event) => event.type === "worktree.cleanup");
+    expect(notice).toMatchObject({ type: "worktree.cleanup", count: 1, state: "available" });
+    expect(guest.events.some((event) => event.type === "worktree.cleanup")).toBe(false);
+    // 访客的下一件活能删自己那个
+    await run(guest, helper, "helper", "clean up", owner);
+    const removed = await call("hive_worktree_remove", { path: worktree.path });
+    expect(removed.isError).toBeFalsy();
+    expect(removed.structuredContent).toMatchObject({ removed: true });
+    expect(existsSync(ownerLine.path)).toBe(true);
+  }, 20_000);
 });

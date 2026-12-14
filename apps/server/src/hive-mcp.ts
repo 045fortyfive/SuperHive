@@ -1132,7 +1132,7 @@ attachmentIds：带上这个房间里已经发出的附件（图片、文件）�
     {
       title: "Create or reuse a managed worktree",
       description:
-        "在房间 Git 仓库里为当前本机 Agent 创建开发任务线的 worktree 并登记分支 claim。只有房主发起的可写本机任务可用；同一 slug 复用原目录；换一件事用新 slug，不要在已登记的目录里切分支（复用时发现目录被切过分支会拒绝并说明处理办法）。返回路径，不自动切换运行时 cwd。新目录由 Server 自动准备依赖（按锁文件安装，失败退回软链主目录、workspace 包指回本任务线），结果见返回的 dependencies；最多等约 30 秒，没装完会在后台继续，之后用 hive_worktree_list 查看，期间不要自己再跑安装。workspace 档写入该路径仍需目录授权。",
+        "在房间 Git 仓库里为当前本机 Agent 创建开发任务线的 worktree 并登记分支 claim。只有房主发起的、或邀请时允许直接让 Agent 干活的访客发起的可写本机任务可用（访客发起的任务开出的目录归这位访客）；同一 slug 复用原目录；换一件事用新 slug，不要在已登记的目录里切分支（复用时发现目录被切过分支会拒绝并说明处理办法）。返回路径，不自动切换运行时 cwd。新目录由 Server 自动准备依赖（按锁文件安装，失败退回软链主目录、workspace 包指回本任务线），结果见返回的 dependencies；最多等约 30 秒，没装完会在后台继续，之后用 hive_worktree_list 查看，期间不要自己再跑安装。workspace 档写入该路径仍需目录授权。",
       inputSchema: createWorktreeRequestSchema.shape,
     },
     async (input) => {
@@ -1167,7 +1167,7 @@ attachmentIds：带上这个房间里已经发出的附件（图片、文件）�
     {
       title: "Remove a managed worktree safely",
       description:
-        "只清理 Hive 登记、已合入、无改动/未跟踪文件/挡住清理的忽略文件且没有任务占用的 worktree；无 force。node_modules 和构建产物随目录一起删，软链只删链接本身。默认用 branch -d 尝试删分支，不成功则保留并说明。只能在房主授权清理的本机任务里调用，不要每次回复都清理。",
+        "只清理 Hive 登记、已合入、无改动/未跟踪文件/挡住清理的忽略文件且没有任务占用的 worktree；无 force。node_modules 和构建产物随目录一起删，软链只删链接本身。默认用 branch -d 尝试删分支，不成功则保留并说明。只能在房主授权清理的本机任务里调用；邀请时允许直接让 Agent 干活的访客发起的任务也能用，但只能清这位访客自己任务开的目录。不要每次回复都清理。",
       inputSchema: removeWorktreeRequestSchema.shape,
     },
     async (input) => {

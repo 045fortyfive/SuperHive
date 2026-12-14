@@ -412,7 +412,7 @@ export function InviteDialog({
                   <strong>{t("允许对方直接让房间里的 Agent 干活")}</strong>
                   <small>
                     {t(
-                      "关闭时，对方 @ 你的 Agent 需要你点「批准」才会执行。你的 Agent 可能有本机完全权限。",
+                      "关闭时，对方 @ 你的 Agent 要你点「批准」才执行；打开时直接执行，Agent 也能为对方的活开任务目录。建房间、往别的房间派活、邮箱、发飞书群仍只听你的。你的 Agent 可能有本机完全权限。",
                     )}
                   </small>
                 </span>
