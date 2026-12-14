@@ -277,6 +277,25 @@ function headStatus(browse: NearbyBrowse): { text: string; tone?: "busy" | "dang
   return { text: minutes < 1 ? t("刚刚扫过") : t("{0} 分钟前扫过", { 0: minutes }) };
 }
 
+/**
+ * 组播好像收不到：扫完了，名单里有本网段里挨个地址问到的，却一台都不是 mDNS 找到的。问得到说明对方开着
+ * 「让附近的人看到我」、和我们在一个网段，开着的都在广播，组播通的话至少有一台是 mDNS 找到的。这时只能挨个地址问，
+ * 可能漏掉几台（公司 Wi-Fi 上 ARP 一多就不回），提醒找不到人时按地址添加。mDNS 本身出错时上面已经有一条提示，
+ * 在扫、只有手动加的、只有别的网段的（组播本来就过不去）都不说；老版本 Server 不带 via，当作 mDNS
+ */
+export function multicastSeemsBlocked(
+  state: NearbyState | undefined,
+  peers: NearbyPeer[],
+): boolean {
+  if (!state || state.scanning || !state.scannedAt || state.blockedReason) return false;
+  return (
+    peers.some(
+      (peer) =>
+        (peer.via === "scan" || peer.via === "hello" || peer.via === "relay") && !peer.otherSubnet,
+    ) && peers.every((peer) => peer.via !== undefined && peer.via !== "mdns")
+  );
+}
+
 /** 名单空着时的那一块：图标、一句标题、一句说明、能直接点的按钮 */
 function NearbyEmpty({
   icon,
@@ -343,6 +362,7 @@ function NearbyPeerRow({
           </span>
           <small>
             {peerDetail(peer)}
+            {peer.otherSubnet ? t(" · 其他网段") : null}
             {peer.changedId ? (
               <span className="nearby-warn">{t(" · 和以前不是同一台")}</span>
             ) : null}
@@ -629,7 +649,7 @@ function NearbyAddressForm({
       ) : (
         <small>
           {t(
-            "对方也要打开「让附近的人看到我」。端口不是 8787 时连端口一起写，比如 192.168.1.23:8797。",
+            "对方也要打开「让附近的人看到我」。端口不是 8787 时连端口一起写，比如 192.168.1.23:8797。不在同一网段也能加，加过一个，他那个网段的其他人也会出现。",
           )}
         </small>
       )}
@@ -735,7 +755,7 @@ function NearbyPanel({
       icon="devices"
       busy
       title={t("正在找附近的 SuperHive…")}
-      text={t("会挨个问一遍这个网段里的电脑，一般十几秒就好。")}
+      text={t("会挨个问一遍这个网段和找到过同事的网段，一般十几秒，网段多时要久一点。")}
     />
   ) : (
     <NearbyEmpty icon="search" title={t("附近没有找到")} text={nothing}>
@@ -817,6 +837,16 @@ function NearbyPanel({
             </p>
           )}
           {list}
+          {!loopback && multicastSeemsBlocked(state, peers) && (
+            <p className="nearby-alert" role="note">
+              <Icon name="info" size={14} />
+              <span>
+                {t(
+                  "没收到附近电脑的组播（公司网络常这样），只能挨个地址去问，可能漏掉几台。找不到对方时，请对方把面板里的「我的地址」发给你，再点下面的「按地址添加」填进去。",
+                )}
+              </span>
+            </p>
+          )}
           {/* 名单已经有了、后来一次要名单失败（Server 重启、网络抖一下）：名单照常列，这里说一声、给重试 */}
           {browse.loadError && peers.length > 0 && !loopback && (
             <div className="nearby-alert danger" role="alert">
@@ -966,7 +996,7 @@ export function NearbyInviteSection({
       title={t("发给附近的 SuperHive")}
       hint={t("用上面的设置发一条只能用一次的邀请，对方点「加入」才会进来。")}
       nothing={t(
-        "对方要开着「让附近的人看到我」（默认开着）。不在一个网段时按地址添加，或者把邀请链接发给对方。",
+        "对方要开着「让附近的人看到我」（默认开着）。不在同一网段的同事找不到时，点下面的「按地址添加」，填对方面板里的「我的地址」；加过一个，他那个网段的其他人也会出现。也可以把邀请链接发给对方。",
       )}
       renderPeer={(peer, fresh) => {
         const invite = latestFor(peer);
@@ -1756,7 +1786,7 @@ export function NearbyKnockSection({
       title={t("附近的 SuperHive")}
       hint={t("向对方申请加入，对方核对配对码、选好房间批准以后直接进去。")}
       nothing={t(
-        "对方要开着「让附近的人看到我」和「允许别人申请加入」（默认都开着）。不在一个网段时按地址添加，或者请对方发邀请链接。",
+        "对方要开着「让附近的人看到我」和「允许别人申请加入」（默认都开着）。不在同一网段的同事找不到时，点下面的「按地址添加」，填对方面板里的「我的地址」；加过一个，他那个网段的其他人也会出现。也可以请对方发邀请链接。",
       )}
       top={status}
       renderPeer={(peer, fresh) => {

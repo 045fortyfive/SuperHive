@@ -543,6 +543,94 @@ describe("按地址找（组播被挡时的兜底）", () => {
     ]);
   });
 
+  it("扫完了只有挨个地址问到的、一台 mDNS 都没有：提醒组播没收到、找不到人时按地址添加；在扫、有 mDNS 找到的、mDNS 出错时不说", async () => {
+    const scanned = { ...STATE, scannedAt: new Date().toISOString() };
+    let reply: { state: NearbyState; peers: NearbyPeer[] } = {
+      state: scanned,
+      peers: [{ ...PEER, via: "scan" }],
+    };
+    stubFetch((url) => {
+      if (isPeerList(url)) return { body: { ...reply, browsing: true } };
+      return undefined;
+    });
+    const hint = /^没收到附近电脑的组播/;
+    const { unmount } = render(inviteSection());
+    expect((await screen.findByRole("note")).textContent).toMatch(hint);
+    // 又扫起来了：先不说
+    act(() => emitNearbyEvent({ type: "nearby.state", state: { ...scanned, scanning: true } }));
+    await waitFor(() => expect(screen.queryByText(hint)).toBeNull());
+    unmount();
+    for (const next of [
+      // 有一台是 mDNS 找到的：组播通
+      {
+        state: scanned,
+        peers: [
+          { ...PEER, via: "mdns" as const },
+          { ...PEER, id: "c".repeat(32), via: "scan" as const },
+        ],
+      },
+      // 只有手动加的：可能不在一个网段，说明不了组播
+      { state: scanned, peers: [{ ...PEER, via: "address" as const }] },
+      // 扫到、转告来的都在别的网段：组播本来就过不了路由器
+      {
+        state: scanned,
+        peers: [
+          { ...PEER, via: "scan" as const, otherSubnet: true },
+          { ...PEER, id: "c".repeat(32), via: "relay" as const, otherSubnet: true },
+        ],
+      },
+      // 老版本 Server 不带 via
+      { state: scanned, peers: [PEER] },
+      // mDNS 出错：上面已经有一条
+      {
+        state: { ...scanned, blockedReason: "error" as const, error: "send EHOSTUNREACH" },
+        peers: [{ ...PEER, via: "scan" as const }],
+      },
+    ]) {
+      reply = next;
+      const view = render(inviteSection());
+      expect((await screen.findAllByText(PEER.name)).length).toBeGreaterThan(0);
+      expect(screen.queryByText(hint)).toBeNull();
+      view.unmount();
+    }
+  });
+
+  it("别的网段的（记住的网段里扫到的、转告来的）IP 后面写「其他网段」；一台都没找到时教人按地址添加同事", async () => {
+    let peers: NearbyPeer[] = [
+      { ...PEER, address: "10.253.212.242", via: "relay", otherSubnet: true },
+      { ...PEER, id: "c".repeat(32), name: "隔壁桌", address: "192.168.1.40", via: "scan" },
+    ];
+    stubFetch((url) => {
+      if (isPeerList(url))
+        return {
+          body: { state: { ...STATE, scannedAt: new Date().toISOString() }, peers, browsing: true },
+        };
+      return undefined;
+    });
+    const view = render(inviteSection());
+    const far = (await screen.findByText(PEER.name)).closest("li")!;
+    expect(far.textContent).toContain("10.253.212.242 · bbbb · 其他网段");
+    expect(screen.getByText("隔壁桌").closest("li")!.textContent).not.toContain("其他网段");
+    view.unmount();
+    peers = [];
+    render(inviteSection());
+    await screen.findByText("正在找附近的 SuperHive…");
+    // 扫完了一台都没有
+    act(() => emitNearbyEvent({ type: "nearby.state", state: { ...STATE, scanning: true } }));
+    act(() =>
+      emitNearbyEvent({
+        type: "nearby.state",
+        state: { ...STATE, scannedAt: new Date().toISOString() },
+      }),
+    );
+    expect(await screen.findByText("附近没有找到")).toBeTruthy();
+    expect(
+      screen.getByText(
+        /^对方要开着「让附近的人看到我」（默认开着）。不在同一网段的同事找不到时，点下面的「按地址添加」，填对方面板里的「我的地址」；加过一个，他那个网段的其他人也会出现。/,
+      ),
+    ).toBeTruthy();
+  });
+
   it("我的地址点一下就复制；别人看不到我时不显示", async () => {
     const user = userEvent.setup();
     let state: NearbyState = { ...STATE, visibility: "always", addresses: ["192.168.1.20:8787"] };
