@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MailFlags, MailMessageView, MailNotice } from "@superhive/protocol";
 import { storedMailRemoteImagesKey } from "./app-storage";
+import { emitMailFlagsChanged } from "./mail-api";
 import { LiveMailNoticeCard } from "./mail-notice";
 import { MailFlagStore, MailImagesSetting, MailReaderProvider } from "./mail-reader";
 
@@ -210,6 +211,29 @@ describe("房主看到的卡片", () => {
     // 改回去了：服务器上还是加了星
     expect(starOn(screen.getByRole("button", { name: "取消星标" }))).toBe(true);
     expect(server.flags.get("10")).toEqual({ seen: true, flagged: true });
+  });
+
+  it("整个邮箱的已读被整批改了（「全部标为已读」、撤销、Agent）：卡片马上重新查，不等一分钟；别的邮箱不查", async () => {
+    server.flags.set("10", { seen: false, flagged: false });
+    server.flags.set("11", { seen: false, flagged: false });
+    renderCards([notice(["10"]), notice(["11"])]);
+    await waitFor(() => expect(screen.getAllByText("未读")).toHaveLength(2));
+    expect(flagCalls()).toHaveLength(1);
+
+    emitMailFlagsChanged("other@163.com");
+    await act(() => new Promise((resolve) => setTimeout(resolve, 80)));
+    expect(flagCalls()).toHaveLength(1);
+
+    server.flags.set("10", { seen: true, flagged: false });
+    server.flags.set("11", { seen: true, flagged: false });
+    act(() => emitMailFlagsChanged("RD@qq.com"));
+    await waitFor(() => expect(screen.queryByText("未读")).toBeNull());
+    // 按卡片原来的 UIDVALIDITY 合成一次查询
+    expect(flagCalls().at(-1)).toEqual({
+      method: "GET",
+      path: `/api/mail/${MAILBOX}/flags?ids=10,11&validity=7`,
+    });
+    expect(flagCalls()).toHaveLength(2);
   });
 
   it("多封的「全部标为已读」只改还没读的", async () => {

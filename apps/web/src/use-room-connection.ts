@@ -19,6 +19,7 @@ import type {
 } from "@superhive/protocol";
 import { localizeServerPayload } from "./server-text";
 import { emitNearbyEvent, isNearbyEvent } from "./nearby-api";
+import { emitMailFlagsChanged } from "./mail-api";
 import { upsertInvocation } from "./invocations";
 import { upsertWhiteboardEntry } from "./whiteboard";
 import { isLiveInvocation, mergeTraceSteps } from "./live-trace";
@@ -688,6 +689,9 @@ export function useRoomConnection({
             );
             callbacksRef.current.switchRoom(event.fallbackRoomId);
           }
+        } else if (event.type === "mail.flags.changed") {
+          // 邮箱里的已读被整批改了：邮件卡片重新查，开着的「连接器」重新数未读
+          emitMailFlagsChanged(event.mailbox);
         } else if (event.type === "read-state.changed") {
           const { type: _type, ...state } = event;
           void _type;

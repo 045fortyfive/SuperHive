@@ -8422,6 +8422,27 @@ function approvalLayout(
       note: t("im.approval.mailNote", { hours: value("hours") }),
     };
   }
+  // 改邮件已读（hive_mail_mark 整箱、多封、撤销）：申请内容很短，整段放进灰底块，卡片上照样能批
+  if (
+    message.text?.key === "mail.markAllApproval" ||
+    message.text?.key === "mail.markIdsApproval" ||
+    message.text?.key === "mail.markUndoApproval"
+  ) {
+    const details = message.content
+      .split("\n\n")[0]!
+      .replace(/^@\S+\s+/, "")
+      .trim();
+    return {
+      fields: [
+        { label: t("im.field.action"), value: t("im.field.markAction") },
+        { label: t("im.field.markMailbox"), value: value("mailbox") },
+      ],
+      // 全是服务端按模板写的（Agent 名、邮箱地址、封数、邮件 id），邮件地址里的 @ 照原样：卡片里只有 <at> 才是提及
+      quote: { label: t("im.field.details"), text: details, afterFields: true },
+      actions,
+      note: t("im.approval.markNote", { hours: value("hours") }),
+    };
+  }
   return undefined;
 }
 

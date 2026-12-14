@@ -83,6 +83,43 @@
   grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
 }
 
+/* 卡片里的「收件箱未读」：几封未读和「全部标为已读」一行，上一次改的已读和「撤销」一行 */
+.mail-unread {
+  display: grid;
+  gap: 6px;
+}
+
+.mail-unread-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  min-height: 32px;
+}
+
+.mail-unread-count {
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.mail-unread-last {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.mail-unread-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--text-xs);
+}
+
+.mail-unread .im-problem > div {
+  margin-top: 4px;
+}
+
 .mail-form {
   display: grid;
   gap: 12px;

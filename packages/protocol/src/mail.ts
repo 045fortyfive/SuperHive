@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { serverTextSchema } from "./server-text.js";
+import { serverTextSchema, type ServerText } from "./server-text.js";
 
 /**
  * 邮箱连接器：QQ 邮箱、网易邮箱、Gmail 共用一套 IMAP 收信 + SMTP 回信，
@@ -232,6 +232,92 @@ export type MailMessageView = {
   attachments: MailAttachmentView[];
   /** 超过大小上限：只给了信封，没下载正文 */
   tooLarge?: boolean;
+};
+
+/* ---------- 整个收件箱标为已读、撤销（只给房主） ---------- */
+
+/**
+ * Agent 用 hive_mail_mark 改标记时，不用房主批准、直接改的最多几封；
+ * 更多的、整个收件箱的、撤销上一次整批的，都要房主点「允许」
+ */
+export const MAIL_MARK_DIRECT_MAX = 50;
+/** hive_mail_mark 一次最多指定几封 */
+export const MAIL_MARK_MAX_IDS = 1000;
+/** 每个邮箱记着最近几次改的已读：撤销一次撤最上面那次，可以一步一步往回撤这么多次 */
+export const MAIL_UNDO_DEPTH = 5;
+
+/**
+ * 收件箱现在有几封未读（只读打开，不改任何标记）。upTo 是其中最大的邮件 id：
+ * 「全部标为已读」带上它，确认之后才到的新邮件 id 更大，不会被一起标掉
+ */
+export type MailUnreadResponse = {
+  validity: string;
+  unread: number;
+  upTo: number;
+  /**
+   * 这台 Server 开着期间，这个邮箱最近一次改的已读（「全部标为已读」或 Agent 的 hive_mail_mark；重启后不记得），撤销用。
+   * 最近的几次都记着（最多 MAIL_UNDO_DEPTH 次），这里只给最上面那次：撤销了它，下一次再显示更早的那次
+   */
+  lastMark?: MailLastMark;
+};
+
+export type MailLastMark = {
+  /** true=上次是标为已读，false=改回未读 */
+  seen: boolean;
+  /** 上次实际改了几封 */
+  done: number;
+  at: string;
+  /** 谁做的：房主在网页上点的没有；Agent 代做的写 Agent 名字 */
+  agent?: string;
+  /** 撤销这一次时断在了半路：done 是还没改回去的封数，再撤销一次接着改回 */
+  undoStopped?: boolean;
+};
+
+/** 网页的「全部标为已读」和「撤销」：只认这两种，单封的照旧用 /messages/:uid/flags */
+export const markMailRequestSchema = z.union([
+  z
+    .object({
+      all: z.literal(true),
+      /** 只标这个 id 以前的（含）；不给就是收件箱现在所有的未读 */
+      upTo: z.number().int().positive().max(4_294_967_295).optional(),
+      validity: mailValiditySchema.optional(),
+    })
+    .strict(),
+  z
+    .object({
+      undo: z.literal(true),
+      /**
+       * 网页上显示的那一次（lastMark.at）：撤销时最上面那条已经换了（Agent 又改了几封、别处已经撤过），
+       * Server 不撤，叫人重新看一眼；不给就撤最上面那条
+       */
+      at: z.string().min(1).max(64).optional(),
+    })
+    .strict(),
+]);
+export type MarkMailRequest = z.infer<typeof markMailRequestSchema>;
+
+/**
+ * 一次整批改已读的结果。中途断了不报错：带上 error 和 stoppedAt（断在哪封），done 是断之前已经改好的；
+ * 再做一次会接着改剩下的，已经改好的不会重复改。接着上一次没标完的整箱做时，total、done 是连上前面的合计
+ * （人眼里是同一次「全部标为已读」），previous 是前面已经标好的封数
+ */
+export type MailMarkResult = {
+  mailbox: string;
+  validity: string;
+  /** true=标为已读，false=改回未读 */
+  seen: boolean;
+  /** 要改的有几封 */
+  total: number;
+  /** 实际改了几封 */
+  done: number;
+  /** 接着上一次没做完的做（整箱标已读、撤销）：前面那几次已经改好的封数（已经算进 total、done） */
+  previous?: number;
+  /** 收件箱现在还有几封未读（查不到时不带） */
+  unread?: number;
+  /** 中途断了的原因 */
+  error?: ServerText;
+  /** 断在哪封（那一批的第一封邮件 id） */
+  stoppedAt?: string;
 };
 
 /* ---------- 预览：解码 HTML 实体、去掉回信里引用的原文 ---------- */

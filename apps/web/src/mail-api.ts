@@ -3,8 +3,11 @@ import type {
   MailChannel,
   MailFlags,
   MailFlagsResponse,
+  MailMarkResult,
   MailMessageView,
+  MailUnreadResponse,
   Mailbox,
+  MarkMailRequest,
   UpdateMailboxRequest,
 } from "@superhive/protocol";
 import { localized, t } from "./i18n";
@@ -135,6 +138,48 @@ export function setMailFlags(
     method: "POST",
     body: JSON.stringify(patch),
   });
+}
+
+/* ---------- 整个收件箱标为已读、撤销（只给房主） ---------- */
+
+/** 收件箱现在有几封未读（服务端只读打开，不改标记），带上这台 Server 记得的上一次改的已读 */
+export function fetchMailUnread(
+  base: string,
+  token: string,
+  mailboxId: string,
+): Promise<MailUnreadResponse> {
+  return call(`${base}/api/mail/${encodeURIComponent(mailboxId)}/unread`, token);
+}
+
+/** 「全部标为已读」或「撤销」：写回邮箱服务器；中途断了照样返回，带 error 和已经改好的封数 */
+export function markMailbox(
+  base: string,
+  token: string,
+  mailboxId: string,
+  request: MarkMailRequest,
+): Promise<MailMarkResult> {
+  return call(`${base}/api/mail/${encodeURIComponent(mailboxId)}/mark`, token, {
+    method: "POST",
+    body: JSON.stringify(request),
+  });
+}
+
+/**
+ * 某个邮箱的已读被整批改了（这台或别的设备上点了「全部标为已读」、撤销，Agent 用 hive_mail_mark 改了）：
+ * use-room-connection 收到服务端的 mail.flags.changed 时调（网页自己点的也靠这个事件，不另外调，免得同一页数好几次）。
+ * 房间里的邮件卡片重新查已读，开着的「连接器」重新数未读
+ */
+const mailFlagsListeners = new Set<(mailbox: string) => void>();
+
+export function emitMailFlagsChanged(mailbox: string): void {
+  for (const listener of mailFlagsListeners) listener(mailbox);
+}
+
+export function onMailFlagsChanged(listener: (mailbox: string) => void): () => void {
+  mailFlagsListeners.add(listener);
+  return () => {
+    mailFlagsListeners.delete(listener);
+  };
 }
 
 /** 下载附件：带着登录凭证取回来，再用本地地址存盘（服务端一律按下载返回，不在网页里打开） */

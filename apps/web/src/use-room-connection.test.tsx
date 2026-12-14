@@ -5,6 +5,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage, MetaResponse, Participant, RoomSummary } from "@superhive/protocol";
 import { useRoomConnection } from "./use-room-connection";
+import { onMailFlagsChanged } from "./mail-api";
 import { useRoomData } from "./use-room-data";
 import { RoomCache } from "./room-cache";
 import { RoomTimelineLoading } from "./room-timeline-loading";
@@ -345,6 +346,20 @@ describe("single connection room navigation", () => {
     act(() => socket.receive({ type: "plugins.changed" }));
     expect(FakeSocket.instances).toHaveLength(1);
     expect(pluginsChanged).toHaveBeenCalledTimes(2);
+  });
+
+  it("passes mail.flags.changed on to mail cards and the connectors panel, even mid-switch", () => {
+    const changed: string[] = [];
+    const stop = onMailFlagsChanged((mailbox) => changed.push(mailbox));
+    try {
+      const { result, socket } = start();
+      act(() => socket.receive({ type: "mail.flags.changed", mailbox: "rd@qq.com" }));
+      act(() => result.current.switchRoom("second"));
+      act(() => socket.receive({ type: "mail.flags.changed", mailbox: "rd@gmail.com" }));
+      expect(changed).toEqual(["rd@qq.com", "rd@gmail.com"]);
+    } finally {
+      stop();
+    }
   });
 
   it("falls back to reconnecting when the snapshot advertises no switch support", () => {
