@@ -7,6 +7,7 @@ import {
   isDesktopInstallDirectory,
   launchDirectory,
   listDirectories,
+  listDrives,
 } from "./local-directories.js";
 
 describe("local directory browsing", () => {
@@ -48,6 +49,42 @@ describe("local directory browsing", () => {
   it("defaults to the directory Hive was started in and reports the filesystem root", () => {
     expect(listDirectories().path).toBe(launchDirectory());
     expect(listDirectories("/").parent).toBeNull();
+    // 只有 Windows 的根目录往上还有一级「此电脑」
+    expect(listDirectories("/").drivesAbove).toBeUndefined();
+  });
+
+  it("Windows: a drive root can go up to This PC; other folders go up as usual", () => {
+    expect(listDirectories("/", "win32")).toMatchObject({ parent: null, drivesAbove: true });
+    expect(listDirectories(tmpdir(), "win32").drivesAbove).toBeUndefined();
+  });
+
+  it("Windows This PC lists the drives that answer, in order; missing, failing and hung ones are left out", async () => {
+    const probed: string[] = [];
+    const listing = await listDrives({
+      platform: "win32",
+      timeoutMs: 20,
+      exists: async (root) => {
+        probed.push(root);
+        if (root === "C:\\" || root === "D:\\") return true;
+        // 断开的网络盘：一直不回
+        if (root === "Z:\\") return new Promise<boolean>(() => undefined);
+        if (root === "E:\\") throw Object.assign(new Error("busy"), { code: "EBUSY" });
+        return false;
+      },
+    });
+    expect(probed).toHaveLength(26);
+    expect(listing).toMatchObject({ path: "", parent: null, truncated: false, drives: true });
+    expect(listing.entries).toEqual([
+      { name: "C:", path: "C:\\" },
+      { name: "D:", path: "D:\\" },
+    ]);
+    expect(listing.defaults).toEqual({ launch: launchDirectory(), home: realpathSync(homedir()) });
+  });
+
+  it("This PC on macOS and Linux is just the filesystem root", async () => {
+    const listing = await listDrives({ platform: "darwin" });
+    expect(listing).toMatchObject({ path: "/", parent: null });
+    expect(listing.drives).toBeUndefined();
   });
 
   it("lets the launch directory be pinned, so dev mode can point at the repo root", () => {

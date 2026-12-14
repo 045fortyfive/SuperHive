@@ -73,7 +73,7 @@ import type { OwnerDevice } from "./owner-devices.js";
 import { checkLocalRequest, type LocalCheck } from "./local-access.js";
 import { registerAgentTunnelRoutes } from "./agent-tunnel-routes.js";
 import type { AgentTunnelManager } from "./agent-tunnels.js";
-import { listDirectories } from "./local-directories.js";
+import { listDirectories, listDrives } from "./local-directories.js";
 import { renderImMessage, type ImMessage } from "./im/im-texts.js";
 import { openTerminal, openWithDefaultApp, revealInFolder } from "./open-terminal.js";
 import { placeNamedCopy } from "./attachment-open.js";
@@ -1169,14 +1169,19 @@ export function registerLocalAgentRoutes(
     return { providers: await supervisor!.providers() };
   });
 
-  app.get<{ Querystring: { path?: string } }>("/api/local/directories", async (request, reply) => {
-    if (!authorize(request, reply)) return reply;
-    try {
-      return listDirectories(request.query.path);
-    } catch (error) {
-      return fail(reply, error);
-    }
-  });
+  app.get<{ Querystring: { path?: string; drives?: string } }>(
+    "/api/local/directories",
+    async (request, reply) => {
+      if (!authorize(request, reply)) return reply;
+      // drives=1：Windows 的「此电脑」，列出所有盘（盘符根目录往上一级）
+      try {
+        if (request.query.drives === "1") return await listDrives();
+        return listDirectories(request.query.path);
+      } catch (error) {
+        return fail(reply, error);
+      }
+    },
+  );
 
   /**
    * 停掉这个 Server 会断掉什么：在运行的本机 Agent、在线或在重连的 IM 连接、别的电脑上 hive join 接进来的 Agent、

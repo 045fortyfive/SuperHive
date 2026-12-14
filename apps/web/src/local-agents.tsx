@@ -234,7 +234,8 @@ export type LocalAgentsState = {
   openAttachment(roomId: string, attachmentId: string, mode: "open" | "reveal"): Promise<void>;
   remove(id: string): Promise<void>;
   logs(id: string): Promise<string[]>;
-  directories(path?: string): Promise<LocalDirectoryListing>;
+  /** 列目录；drives 是 Windows 的「此电脑」（列出所有盘，盘符根目录往上一级） */
+  directories(path?: string, options?: { drives?: boolean }): Promise<LocalDirectoryListing>;
   /** 清空房间的消息和调用记录，默认同时归档白板；只有本机房主可用 */
   clearRoom(roomId: string, username: string, options?: RoomClearOptions): Promise<void>;
   /** 彻底删除前看一眼会删多少、什么会转走；只有房主（本机或房主设备）可用，不用先归档，默认房间不能删 */
@@ -880,8 +881,12 @@ export function useLocalAgents(
   );
 
   const directories = useCallback(
-    async (target?: string) => {
-      const query = target ? `?path=${encodeURIComponent(target)}` : "";
+    async (target?: string, options?: { drives?: boolean }) => {
+      const query = options?.drives
+        ? "?drives=1"
+        : target
+          ? `?path=${encodeURIComponent(target)}`
+          : "";
       const response = await request(`/api/local/directories${query}`);
       return (await response.json()) as LocalDirectoryListing;
     },
@@ -1887,10 +1892,12 @@ export function useLocalAgents(
  * 工作目录选择器：浏览器拿不到真实路径，所以由本机 Server 列目录。
  * 默认停在启动 Hive 的目录，可往上走、点进子目录，也可以直接手输（支持 ~）。
  */
-/** 家目录开头的路径显示成 ~/...，避免长路径把选择器挤爆 */
-function shortenPath(target: string, home: string): string {
+/** 家目录开头的路径显示成 ~/...（Windows 上是 ~\...），避免长路径把选择器挤爆 */
+export function shortenPath(target: string, home: string): string {
   if (target === home) return "~";
-  return target.startsWith(`${home}/`) ? `~${target.slice(home.length)}` : target;
+  return target.startsWith(`${home}/`) || target.startsWith(`${home}\\`)
+    ? `~${target.slice(home.length)}`
+    : target;
 }
 
 export function DirectoryPicker({
@@ -1907,9 +1914,9 @@ export function DirectoryPicker({
   const [listing, setListing] = useState<LocalDirectoryListing>();
   const [error, setError] = useState<string>();
   const browse = useCallback(
-    (target?: string) => {
+    (target?: string, options?: { drives?: boolean }) => {
       setError(undefined);
-      load(target).then(setListing, (cause: unknown) =>
+      load(target, options).then(setListing, (cause: unknown) =>
         setError(cause instanceof Error ? cause.message : String(cause)),
       );
     },
@@ -1923,14 +1930,24 @@ export function DirectoryPicker({
         <Button
           size="sm"
           variant="ghost"
-          disabled={!listing?.parent}
+          // Windows 盘符根目录（C:\）往上一级是「此电脑」，在那里换盘
+          disabled={!listing?.parent && !listing?.drivesAbove}
           aria-label={t("上一级目录")}
-          onClick={() => listing?.parent && browse(listing.parent)}
+          onClick={() => {
+            if (listing?.parent) browse(listing.parent);
+            else if (listing?.drivesAbove) browse(undefined, { drives: true });
+          }}
         >
           {t("↑ 上一级")}
         </Button>
-        <Tooltip content={listing?.path}>
-          <code>{listing ? shortenPath(listing.path, listing.defaults.home) : t("加载中…")}</code>
+        <Tooltip content={listing?.drives ? undefined : listing?.path}>
+          <code>
+            {!listing
+              ? t("加载中…")
+              : listing.drives
+                ? t("此电脑")
+                : shortenPath(listing.path, listing.defaults.home)}
+          </code>
         </Tooltip>
         {listing && (
           <>
@@ -1966,9 +1983,10 @@ export function DirectoryPicker({
         <Button
           size="sm"
           variant="primary"
-          disabled={!listing}
+          // 「此电脑」不是目录，先点进一个盘
+          disabled={!listing || listing.drives}
           onClick={() => {
-            if (listing) onPick(listing.path);
+            if (listing && !listing.drives) onPick(listing.path);
           }}
         >
           {t("选择当前目录")}

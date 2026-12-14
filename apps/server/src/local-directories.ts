@@ -6,6 +6,7 @@ import type { LocalDirectoryListing } from "@superhive/protocol";
 import { HiveError } from "./database.js";
 
 const { readdirSync, realpathSync, statSync } = userFs;
+const { access } = userFs.promises;
 
 /**
  * 本机目录浏览：浏览器的文件选择器拿不到真实路径（File System Access API 只给目录名），
@@ -62,7 +63,10 @@ export function homeDirectory(): string {
   return realpathSyncSafe(homedir());
 }
 
-export function listDirectories(target?: string): LocalDirectoryListing {
+export function listDirectories(
+  target?: string,
+  platform: NodeJS.Platform = process.platform,
+): LocalDirectoryListing {
   const launch = launchDirectory();
   const requested = target?.trim() ? expandHome(target) : launch;
   if (!path.isAbsolute(requested)) {
@@ -109,6 +113,60 @@ export function listDirectories(target?: string): LocalDirectoryListing {
     entries,
     truncated,
     defaults: { launch, home: homeDirectory() },
+    // Windows 每个盘各有一个根（C:\、D:\），走到根以后还得能换盘：往上一级是「此电脑」
+    ...(platform === "win32" && parent === resolved ? { drivesAbove: true } : {}),
+  };
+}
+
+/** 查一个盘最多等多久：断开的网络映射盘可能卡很久，等不到的不列（点进去也会卡住 Server） */
+const DRIVE_PROBE_MS = 1500;
+
+/**
+ * Windows 的「此电脑」：列出这台电脑上能打开的盘（C:\、D:\…），从盘符根目录往上一级到这里。
+ * 只列查得到的：没插光盘的光驱、断开又等不到的网络盘不列；需要时仍可在输入框里手输完整路径。
+ * 别的系统只有一个根目录，直接列根目录。
+ */
+export async function listDrives(
+  options: {
+    platform?: NodeJS.Platform;
+    exists?: (root: string) => Promise<boolean>;
+    timeoutMs?: number;
+  } = {},
+): Promise<LocalDirectoryListing> {
+  const platform = options.platform ?? process.platform;
+  if (platform !== "win32") return listDirectories(path.parse(launchDirectory()).root, platform);
+  const exists =
+    options.exists ??
+    ((root: string) =>
+      access(root).then(
+        () => true,
+        () => false,
+      ));
+  const timeoutMs = options.timeoutMs ?? DRIVE_PROBE_MS;
+  const letters = Array.from({ length: 26 }, (_, index) => String.fromCharCode(65 + index));
+  const found = await Promise.all(
+    letters.map(async (letter) => {
+      const root = `${letter}:\\`;
+      let timer: NodeJS.Timeout | undefined;
+      const late = new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), timeoutMs);
+      });
+      try {
+        return (await Promise.race([exists(root).catch(() => false), late])) ? root : undefined;
+      } finally {
+        clearTimeout(timer);
+      }
+    }),
+  );
+  return {
+    path: "",
+    parent: null,
+    entries: found
+      .filter((root): root is string => root !== undefined)
+      .map((root) => ({ name: root.slice(0, 2), path: root })),
+    truncated: false,
+    defaults: { launch: launchDirectory(), home: homeDirectory() },
+    drives: true,
   };
 }
 
