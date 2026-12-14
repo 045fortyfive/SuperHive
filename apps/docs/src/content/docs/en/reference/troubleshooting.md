@@ -25,6 +25,7 @@ For identity and security boundaries, see the [Security reference](/en/reference
 **Check**:
 
 - Confirm the server is still running and that the actual port matches the address printed at startup. The CLI default port is `8787`, but config can override it.
+- `hive` says at startup that the port is already in use by another program: add `--port` with the port it suggests (free at that moment), or close the program holding it. After switching ports, other devices need the address with the new port too. The desktop app moves on to the next free port by itself.
 - `localhost` means the current device. Other computers must use the server's real LAN or public address; multiple network interfaces, VPNs and Wi-Fi changes can affect which address works.
 - Check that the firewall allows the expected private-network access and that guest Wi-Fi isn't isolating clients. Don't just turn off the whole computer's firewall.
 - For public access, check certificates, HTTPS/WSS, WebSocket upgrades, proxy timeouts and the public URL setting. Loading static HTML doesn't mean the WebSocket is connected.
