@@ -101,7 +101,15 @@ describe("hive_room_post 发到别的 Hive 上的房间", () => {
    * B：别人的 Hive，有个 design 房间，worker 在里面；A：本机，房主 Alice 在 general 里让 helper 干活，
    * 房主已经用 B 的邀请（allowAgents 决定访客 @ Agent 要不要批准）以 rd 的名字加入了 B 的 design
    */
-  async function setup(options: { allowAgents?: boolean } = {}) {
+  async function setup(
+    options: {
+      allowAgents?: boolean;
+      socket?: GuestSocketFactory;
+      postTimeoutMs?: number;
+      platform?: NodeJS.Platform;
+      logs?: string[];
+    } = {},
+  ) {
     const remote = await buildApp({
       databasePath: ":memory:",
       token: "b-token",
@@ -133,7 +141,17 @@ describe("hive_room_post 发到别的 Hive 上的房间", () => {
       staticDir: "/definitely-not-present",
       guestRoomsFile: path.join(dir, "guest-rooms.json"),
       guestRoomsFetch: fromAnotherComputer,
-      guestRoomsSocket: socketFromAnotherComputer,
+      guestRoomsSocket: options.socket ?? socketFromAnotherComputer,
+      ...(options.postTimeoutMs ? { guestRoomsPostTimeoutMs: options.postTimeoutMs } : {}),
+      ...(options.platform ? { platform: options.platform } : {}),
+      ...(options.logs
+        ? {
+            logger: {
+              level: "info",
+              stream: { write: (line: string) => void options.logs!.push(line) },
+            },
+          }
+        : {}),
       localAgents: {
         cli: { command: "/usr/bin/node", args: ["/opt/superhive/dist/cli.js"] },
         serverUrl: "http://127.0.0.1:8787",
@@ -281,13 +299,97 @@ describe("hive_room_post 发到别的 Hive 上的房间", () => {
   });
 
   it("连不上：说清可能是没开、不在一个网络或本地网络权限，这条没发出去", async () => {
-    const { client, host, b } = await setup();
+    const { client, host, b } = await setup({ platform: "darwin" });
     await b.close();
     const unreachable = await post(client, { room: `${host}#design`, content: "@worker x" });
     expect(unreachable.isError).toBe(true);
     expect(unreachable.content[0]!.text).toContain(`连不上 ${host}`);
     expect(unreachable.content[0]!.text).toContain("本地网络");
     expect(unreachable.content[0]!.text).toContain("没有发出去");
+  });
+
+  it("连不上、本机不是 Mac：不提 Mac 的本地网络权限（Windows、Linux 上没有这回事）", async () => {
+    const { client, host, b } = await setup({ platform: "win32" });
+    await b.close();
+    const unreachable = await post(client, { room: `${host}#design`, content: "@worker x" });
+    expect(unreachable.isError).toBe(true);
+    expect(unreachable.content[0]!.text).toContain(`连不上 ${host}`);
+    expect(unreachable.content[0]!.text).not.toMatch(/Mac|本地网络/);
+    expect(unreachable.content[0]!.text).toContain("没有发出去");
+  });
+
+  it("对方迟迟不确认：报错里写明这次用的 clientMessageId（Agent 没传时是工具替它生成的），拿它重试那边不会多一条", async () => {
+    // 对方其实收到了，只是确认在路上丢了
+    let dropConfirm = true;
+    const socket: GuestSocketFactory = (url) => {
+      const ws = socketFromAnotherComputer(url);
+      const emit = ws.emit.bind(ws);
+      ws.emit = ((event: string | symbol, ...args: unknown[]) => {
+        if (dropConfirm && event === "message") {
+          const data = JSON.parse(String(args[0])) as { type?: string };
+          if (data.type === "message.created") return true;
+        }
+        return emit(event, ...args);
+      }) as typeof ws.emit;
+      return ws;
+    };
+    const { client, host, worker } = await setup({ socket, postTimeoutMs: 1_500 });
+    const timedOut = await post(client, { room: `${host}#design`, content: "@worker 看一下" });
+    expect(timedOut.isError).toBe(true);
+    const id = /clientMessageId 填成 (\S+?)，/.exec(timedOut.content[0]!.text)?.[1];
+    expect(id).toMatch(/^[0-9a-f-]{36}$/);
+    const first = (await worker.next((event) => event.type === "agent.mentioned")) as Extract<
+      ServerEvent,
+      { type: "agent.mentioned" }
+    >;
+
+    dropConfirm = false;
+    const retried = await post(client, {
+      room: `${host}#design`,
+      content: "@worker 看一下",
+      clientMessageId: id,
+    });
+    expect(retried.isError).toBeFalsy();
+    expect(retried.structuredContent).toMatchObject({ seq: first.message.seq });
+    await expect(worker.next((event) => event.type === "agent.mentioned", 300)).rejects.toThrow(
+      /Timed out/,
+    );
+  });
+
+  it("本机留一行记录：哪个 Agent、哪个任务、对方地址和房间、对方回的消息 ID；不记凭证和正文", async () => {
+    const logs: string[] = [];
+    const { client, host, bOrigin } = await setup({ logs });
+    const sent = await post(client, { room: `${host}#design`, content: "@worker 机密的正文" });
+    expect(sent.isError).toBeFalsy();
+    const line = logs
+      .map((entry) => JSON.parse(entry) as Record<string, unknown>)
+      .find((entry) => String(entry.msg).startsWith("hive_room_post: posted"));
+    expect(line).toMatchObject({
+      agent: "helper",
+      roomId: "general",
+      requester: "Alice",
+      invocationId: expect.any(String),
+      origin: bOrigin,
+      remoteRoomId: "design",
+      remoteMessageId: sent.structuredContent!.messageId,
+      remoteSeq: sent.structuredContent!.seq,
+    });
+    const all = logs.join("\n");
+    expect(all).not.toContain("hvs_");
+    expect(all).not.toContain("机密的正文");
+
+    const failed = await post(client, { room: `${host}#design`, content: "@ghost x" });
+    expect(failed.isError).toBe(true);
+    expect(
+      logs.some((entry) => {
+        const parsed = JSON.parse(entry) as Record<string, unknown>;
+        return (
+          String(parsed.msg).startsWith("hive_room_post: posting to another Hive failed") &&
+          parsed.code === "AGENTS_ABSENT" &&
+          parsed.origin === bOrigin
+        );
+      }),
+    ).toBe(true);
   });
 
   it("只记下了房间、没有身份（对方是老版本）：说清要先在对方页面上加入", async () => {

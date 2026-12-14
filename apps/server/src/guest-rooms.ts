@@ -383,6 +383,8 @@ export type GuestRoomsOptions = {
   fetch?: RemoteFetch;
   /** hive_room_post 发到对方房间时连对方 /ws 用的（测试里换掉） */
   socket?: GuestSocketFactory;
+  /** 发到对方房间最多等多久（测试里缩短；省略用 GUEST_POST_TIMEOUT_MS） */
+  postTimeoutMs?: number;
   now?: () => number;
 };
 
@@ -424,6 +426,7 @@ export class GuestRooms {
   readonly store: GuestRoomsStore;
   private readonly fetcher: RemoteFetch;
   private readonly socket: GuestSocketFactory | undefined;
+  private readonly postTimeoutMs: number | undefined;
   private readonly now: () => number;
   /** 每台服务器上次开始刷新的时间（只在内存里：重启后第一次拉列表就刷新） */
   private readonly lastAttempt = new Map<string, number>();
@@ -433,6 +436,7 @@ export class GuestRooms {
     this.store = options.store;
     this.fetcher = options.fetch ?? guestFetch;
     this.socket = options.socket;
+    this.postTimeoutMs = options.postTimeoutMs;
     this.now = options.now ?? Date.now;
   }
 
@@ -621,13 +625,26 @@ export class GuestRooms {
 
   /**
    * 用房主在那边的访客身份发一条消息（见 guest-room-post.ts）。没有身份（老版本对方只记下了房间）时报 NO_IDENTITY；
+   * 有令牌还没名字（客户端同步过来、还没问过对方）时先问一次对方拿到名字再发；
    * 对方说身份没了标 ended，连不上标 unreachable，侧栏跟着显示；发出去了顺手刷新一下未读
    */
   async post(
     target: GuestRoomTarget,
     input: { content: string; clientMessageId: string; mentions: readonly string[] },
   ): Promise<GuestPostResult> {
-    const entry = this.store.get(target.origin);
+    let entry = this.store.get(target.origin);
+    if (entry?.token && !entry.username) {
+      await this.refresh(target.origin);
+      entry = this.store.get(target.origin);
+      if (entry?.token && !entry.username) {
+        // 问了还是没拿到名字：对方说身份没了就照身份没了说，否则就是没问到
+        throw new GuestPostError(
+          entry.status === "ended"
+            ? { code: "ENDED", remote: "" }
+            : { code: "UNREACHABLE", detail: "GET /api/access" },
+        );
+      }
+    }
     if (!entry?.token || !entry.username) throw new GuestRoomsPostIdentityError();
     const token = entry.token;
     try {
@@ -640,6 +657,7 @@ export class GuestRooms {
         clientMessageId: input.clientMessageId,
         mentions: input.mentions,
         ...(this.socket ? { socket: this.socket } : {}),
+        ...(this.postTimeoutMs ? { timeoutMs: this.postTimeoutMs } : {}),
       });
       this.lastAttempt.delete(target.origin);
       void this.refresh(target.origin);

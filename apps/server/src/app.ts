@@ -435,6 +435,10 @@ export type BuildAppOptions = {
   guestRoomsFetch?: RemoteFetch;
   /** hive_room_post 发到别的 Hive 上的房间时连对方 /ws 用的（测试换成带「另一台电脑」请求头的） */
   guestRoomsSocket?: GuestSocketFactory;
+  /** 发到别的 Hive 上的房间最多等多久（测试里缩短；省略 20 秒） */
+  guestRoomsPostTimeoutMs?: number;
+  /** 本机系统：连不上别的 Hive 时只在 Mac 上提本地网络权限（测试注入；省略用 process.platform） */
+  platform?: NodeJS.Platform;
   /**
    * 接入的远端 Agent（agent-tunnels.ts，Hive 主动连出去的长连接）。默认开着（沙箱里关），false 关掉；
    * 测试可以传重连、超时的参数
@@ -2091,6 +2095,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         store: new GuestRoomsStore(guestRoomsFile, clock),
         ...(options.guestRoomsFetch ? { fetch: options.guestRoomsFetch } : {}),
         ...(options.guestRoomsSocket ? { socket: options.guestRoomsSocket } : {}),
+        ...(options.guestRoomsPostTimeoutMs
+          ? { postTimeoutMs: options.guestRoomsPostTimeoutMs }
+          : {}),
         now: clock,
       })
     : undefined;
@@ -5731,7 +5738,11 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     // 「Hive 名或地址#房间」：房主以访客身份加入的别的 Hive 上的房间，用房主在那边的访客身份发
     const remote = guestRooms ? await guestRooms.findRoom(input.room) : { kind: "none" as const };
     if (remote.kind === "found") {
-      return postToGuestRoom(agent, remote.target, input, { seq: parent.seq, requester });
+      return postToGuestRoom(agent, remote.target, input, {
+        seq: parent.seq,
+        requester,
+        invocationId: invocation.id,
+      });
     }
     if (remote.kind === "server-ambiguous") {
       throw new HiveError(
@@ -5865,13 +5876,15 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   /**
    * hive_room_post 发到别的 Hive 上的房间（guest-room-post.ts）：用房主在那边的访客身份发，对方看到的发送者就是他；
    * 正文前写明是哪个 Agent 从本机哪个房间替谁转来的。对方的规矩照旧，拒绝时把对方的原话带回来；
-   * 那边收到的是访客发的消息，不算那边房主本人发起，不能再转（只转一跳）。没有回执，结果留在那边
+   * 那边收到的是访客发的消息，不算那边房主本人发起，不能再转（只转一跳）。没有回执，结果留在那边。
+   * 这是拿房主的身份在别人的服务器上发言：发没发出去都在 app 日志里记一行（哪个 Agent、哪个任务、对方地址、房间、
+   * 对方回的消息 ID），不记凭证和正文
    */
   async function postToGuestRoom(
     agent: Participant,
     target: GuestRoomTarget,
     input: { content: string; clientMessageId: string },
-    source: { seq: number; requester: Participant },
+    source: { seq: number; requester: Participant; invocationId: string },
   ): Promise<PostToRoomResult> {
     const mentions = parseMentions(input.content);
     if (mentions.length === 0) {
@@ -5885,12 +5898,30 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       requester: source.requester.username,
     });
     const where = { hive: target.label, origin: target.origin, room: target.room.id };
+    const trail = {
+      agent: agent.username,
+      roomId: agent.roomId,
+      invocationId: source.invocationId,
+      requester: source.requester.username,
+      origin: target.origin,
+      remoteRoomId: target.room.id,
+      clientMessageId: input.clientMessageId,
+    };
     try {
       const result = await guestRooms!.post(target, {
         content: zhText(forwarded),
         clientMessageId: input.clientMessageId,
         mentions,
       });
+      app.log.info(
+        {
+          ...trail,
+          remoteMessageId: result.messageId,
+          remoteSeq: result.seq,
+          approval: result.approval,
+        },
+        "hive_room_post: posted to another Hive as the owner's guest identity",
+      );
       return {
         kind: "remote",
         hive: target.label,
@@ -5900,6 +5931,18 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         ...result,
       };
     } catch (error) {
+      app.log.warn(
+        {
+          ...trail,
+          code:
+            error instanceof GuestPostError
+              ? error.failure.code
+              : error instanceof GuestRoomsPostIdentityError
+                ? "NO_IDENTITY"
+                : "ERROR",
+        },
+        "hive_room_post: posting to another Hive failed",
+      );
       if (error instanceof GuestRoomsPostIdentityError) {
         throw new HiveError(
           "REMOTE_NO_IDENTITY",
@@ -5912,7 +5955,13 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         case "UNREACHABLE":
           throw new HiveError(
             "REMOTE_UNREACHABLE",
-            serverText("error.roomPost.remoteUnreachable", { ...where, detail: failure.detail }),
+            serverText(
+              // 本地网络权限只有 Mac 上才有，别的系统上提它会误导人
+              (options.platform ?? process.platform) === "darwin"
+                ? "error.roomPost.remoteUnreachableMac"
+                : "error.roomPost.remoteUnreachable",
+              { ...where, detail: failure.detail },
+            ),
           );
         case "NOT_A_HIVE":
           throw new HiveError(
@@ -5946,7 +5995,13 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
                 }),
           );
         case "TIMEOUT":
-          throw new HiveError("REMOTE_TIMEOUT", serverText("error.roomPost.remoteTimeout", where));
+          throw new HiveError(
+            "REMOTE_TIMEOUT",
+            serverText("error.roomPost.remoteTimeout", {
+              ...where,
+              clientMessageId: input.clientMessageId,
+            }),
+          );
       }
     }
   }

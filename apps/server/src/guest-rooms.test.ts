@@ -4,7 +4,15 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "./app.js";
-import { GuestRooms, GuestRoomsStore, guestFetch } from "./guest-rooms.js";
+import { EventEmitter } from "node:events";
+import type WebSocket from "ws";
+import { GuestPostError, type GuestSocketFactory } from "./guest-room-post.js";
+import {
+  GuestRooms,
+  GuestRoomsPostIdentityError,
+  GuestRoomsStore,
+  guestFetch,
+} from "./guest-rooms.js";
 import type { RemoteFetch } from "./remote-join-core.js";
 import { Peer } from "./test-peer.js";
 
@@ -460,6 +468,99 @@ describe("GuestRooms（假的对方）", () => {
       status: "ok",
       rooms: [expect.objectContaining({ id: "kx002", name: "新房间" })],
     });
+  });
+
+  it("有令牌还没名字（桌面端同步过来、还没问过对方）：先问一次对方拿到名字再发，不说成「对方是老版本」", async () => {
+    let role: "guest" | "none" = "guest";
+    const fetcher = fakeRemote({
+      "GET /api/access": () =>
+        role === "guest"
+          ? {
+              status: 200,
+              body: {
+                role: "guest",
+                kind: "human",
+                username: "rd",
+                roomId: "kx001",
+                expiresAt: null,
+                rooms: [{ roomId: "kx001" }],
+              },
+            }
+          : { status: 200, body: { role: "none", reason: "revoked" } },
+      "GET /api/rooms": () => ({
+        status: 200,
+        body: { rooms: [{ id: "kx001", name: "设计评审", latestSeq: 0 }] },
+      }),
+      "GET /api/read-state": () => ({ status: 200, body: { reads: {} } }),
+    });
+    // 对方的 /ws：记下加入时报的名字，照常确认
+    const joinedAs: string[] = [];
+    const socket: GuestSocketFactory = () => {
+      const fake = new EventEmitter() as EventEmitter & {
+        send(data: string): void;
+        close(): void;
+        terminate(): void;
+      };
+      const reply = (event: unknown) =>
+        setImmediate(() => fake.emit("message", Buffer.from(JSON.stringify(event))));
+      fake.send = (data) => {
+        const event = JSON.parse(data) as Record<string, string>;
+        if (event.type === "participant.join") {
+          joinedAs.push(event.username!);
+          reply({ type: "room.snapshot", participants: [] });
+        }
+        if (event.type === "message.send")
+          reply({
+            type: "message.created",
+            message: {
+              id: "m-1",
+              seq: 7,
+              roomId: "kx001",
+              clientMessageId: event.clientMessageId,
+            },
+          });
+      };
+      fake.close = () => setImmediate(() => fake.emit("close"));
+      fake.terminate = fake.close;
+      setImmediate(() => fake.emit("open"));
+      return fake as unknown as WebSocket;
+    };
+    const rooms = new GuestRooms({
+      store: new GuestRoomsStore(path.join(dir, "guest-rooms.json")),
+      fetch: fetcher,
+      socket,
+    });
+    rooms.sync({ mode: "joined", servers: [{ origin: ORIGIN, token: "hvs_desktoptoken1" }] });
+    // 同步时顺手起的那次刷新先跑完（它会写上名字），再把名字去掉，模拟还没问过对方
+    await rooms.refresh(ORIGIN);
+    const target = {
+      origin: ORIGIN,
+      label: "10.0.0.8:8787",
+      room: { id: "kx001", name: "设计评审" },
+    };
+    const input = { content: "@worker x", clientMessageId: "c-1", mentions: [] };
+    rooms.store.update(ORIGIN, (current) => {
+      const copy = { ...current };
+      delete copy.username;
+      return copy;
+    });
+    expect(rooms.store.get(ORIGIN)?.username).toBeUndefined();
+    await expect(rooms.post(target, input)).resolves.toMatchObject({ seq: 7, messageId: "m-1" });
+    expect(joinedAs).toEqual(["rd"]);
+
+    // 问了对方说身份没了：照身份没了说，不当成老版本
+    await rooms.refresh(ORIGIN);
+    rooms.store.update(ORIGIN, (current) => {
+      const copy = { ...current, status: "pending" as const };
+      delete copy.username;
+      return copy;
+    });
+    role = "none";
+    const ended = await rooms.post(target, input).catch((error: unknown) => error);
+    expect(ended).toBeInstanceOf(GuestPostError);
+    expect(ended).not.toBeInstanceOf(GuestRoomsPostIdentityError);
+    expect((ended as GuestPostError).failure).toEqual({ code: "ENDED", remote: "" });
+    expect(joinedAs).toEqual(["rd"]);
   });
 
   it("对方是老版本（查邀请不说认得交接码）：不在这里换邀请，面板照旧打开链接，房间照样记进侧栏", async () => {

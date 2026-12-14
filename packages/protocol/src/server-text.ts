@@ -2448,6 +2448,10 @@ export const serverTexts = {
     en: "The owner has no usable guest identity on {hive} ({origin}). With older versions only the room is remembered. Ask the owner to open that room from the sidebar and join on their page, or join again with an invite link via Join Someone's Room, then forward again. Nothing was sent.",
   },
   "error.roomPost.remoteUnreachable": {
+    zh: "连不上 {hive}（{origin}）：{detail}。可能对方的 Hive 没开、不在同一个网络，或者对方电脑的防火墙挡住了。这条没有发出去。",
+    en: "Can't reach {hive} ({origin}): {detail}. Their Hive may be off or on another network, or their firewall is blocking it. Nothing was sent.",
+  },
+  "error.roomPost.remoteUnreachableMac": {
     zh: "连不上 {hive}（{origin}）：{detail}。可能对方的 Hive 没开、不在同一个网络，或者这台 Mac 没允许 SuperHive 访问本地网络（系统设置 → 隐私与安全性 → 本地网络）。这条没有发出去。",
     en: "Can't reach {hive} ({origin}): {detail}. Their Hive may be off or on another network, or this Mac hasn't allowed SuperHive to access the local network (System Settings → Privacy & Security → Local Network). Nothing was sent.",
   },
@@ -2476,8 +2480,8 @@ export const serverTexts = {
     en: "{agents} isn't online in {hive}#{room}, and no agents are online there right now. Nothing was sent.",
   },
   "error.roomPost.remoteTimeout": {
-    zh: "{hive}（{origin}）20 秒内没确认收到，不知道发没发出去。用同一个 clientMessageId 重试不会重复发。",
-    en: "{hive} ({origin}) didn't confirm within 20 seconds, so it's unclear whether the message went through. Retrying with the same clientMessageId won't send it twice.",
+    zh: "{hive}（{origin}）20 秒内没确认收到，不知道发没发出去。重试时把 clientMessageId 填成 {clientMessageId}，那边认得是同一条，不会重复发。",
+    en: "{hive} ({origin}) didn't confirm within 20 seconds, so it's unclear whether the message went through. Retry with clientMessageId {clientMessageId}; they'll recognize it as the same message and won't send it twice.",
   },
   "roomPost.candidate": { zh: "{id}（{name}）", en: "{id} ({name})" },
   "roomPost.candidateJoin": { zh: "{head}、{tail}", en: "{head}, {tail}" },
