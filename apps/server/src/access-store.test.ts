@@ -379,4 +379,54 @@ describe("访客身份：一个人可以有好几个房间", () => {
       expect.objectContaining({ code: "INVITE_EXPIRED" }),
     );
   });
+  it("访客之前发的链接按他现在的权限给：房主关掉他三项后兑换旧链接，进来的人三项都关；已经进来的人不跟着降", () => {
+    const { store } = open();
+    const now = Date.now();
+    const bob = store.redeemInvite(
+      store.createInvite({
+        roomId: "general",
+        expiresAt: null,
+        allowAgents: true,
+        showTrace: true,
+        showFiles: true,
+        allowInvite: true,
+      }).token,
+      "bob",
+      now,
+      free,
+    );
+    const link = store.createInvite({
+      roomId: "general",
+      expiresAt: null,
+      allowAgents: true,
+      showTrace: true,
+      showFiles: true,
+      createdBy: bob.session.id,
+    });
+    const early = store.redeemInvite(link.token, "early", now, free);
+    const all = { allowAgents: true, showTrace: true, showFiles: true };
+    expect(store.resolve(early.session, now)).toMatchObject(all);
+
+    // 「再邀请别人」留着，另外三项关掉：换个名字兑换他的旧链接也拿不回来
+    store.updatePermissions(
+      bob.session.id,
+      { allowAgents: false, showTrace: false, showFiles: false },
+      now,
+    );
+    const late = store.redeemInvite(link.token, "bob2", now + 1, free);
+    expect(store.resolve(late.session, now + 1)).toMatchObject({
+      allowAgents: false,
+      showTrace: false,
+      showFiles: false,
+      state: "active",
+    });
+    // 已经凭他的链接进来的人不跟着降（房主可以单独改）
+    expect(store.resolve(store.getSession(early.session.id)!, now + 1)).toMatchObject(all);
+
+    // 再打开：之后兑换的按链接上记的值，不超过链接本身
+    store.updatePermissions(bob.session.id, { showTrace: true }, now + 2);
+    expect(
+      store.resolve(store.redeemInvite(link.token, "carol", now + 3, free).session, now + 3),
+    ).toMatchObject({ allowAgents: false, showTrace: true, showFiles: false });
+  });
 });

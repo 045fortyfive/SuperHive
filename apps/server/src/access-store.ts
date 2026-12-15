@@ -648,8 +648,10 @@ export class AccessStore {
         throw new HiveError("INVITE_EXPIRED", serverText("error.invite.expired"));
       }
       // 访客发的链接：发链接的那位不能进这个房间了（到期、被移出），链接跟着不能用
+      const creatorSession = row.created_by ? this.getSession(row.created_by) : undefined;
+      const creator = creatorSession ? this.resolve(creatorSession, now) : undefined;
       if (row.created_by) {
-        const state = this.sessionState(row.created_by, now);
+        const state = creator?.state ?? "revoked";
         if (state !== "active") {
           throw new HiveError(
             state === "expired" ? "INVITE_EXPIRED" : "INVITE_REVOKED",
@@ -670,9 +672,11 @@ export class AccessStore {
         kind: "human" as const,
         inviteId: row.id,
         expiresAt: row.expires_at,
-        allowAgents: row.allow_agents === 1,
-        showTrace: row.show_trace === 1,
-        showFiles: row.show_files === 1,
+        // 访客发的链接：发链接时按他当时的权限封顶过，兑换时再按他现在的封一次——房主之后在「改权限…」里
+        // 关掉的，他之前发的链接也不再给（不然换个名字兑换自己的旧链接，就把关掉的权限拿回来了）
+        allowAgents: row.allow_agents === 1 && (!creator || creator.allowAgents),
+        showTrace: row.show_trace === 1 && (!creator || creator.showTrace),
+        showFiles: row.show_files === 1 && (!creator || creator.showFiles),
         // 访客发的链接进来的人不能再邀请别人（只往下传一层）
         allowInvite: row.allow_invite === 1 && !row.created_by,
       };
@@ -1129,7 +1133,8 @@ export class AccessStore {
    * 关掉以后：
    * - allowAgents、showTrace、showFiles：服务端每次都按库里现在的值查（@ 房主的 Agent 要不要批准、推不推执行过程、
    *   能不能读文件），改完下一次就按新的来。已经派出去的任务（在跑的、排着队的）不收回，照常跑完；
-   *   这些任务里再要开任务目录这类「开关打开的访客才行」的事，按现在的值拒绝
+   *   这些任务里再要开任务目录这类「开关打开的访客才行」的事，按现在的值拒绝。
+   *   他之前发的链接也按他现在的权限给（redeemInvite 里封顶）；已经凭他的链接进来的人不跟着降，房主可以单独改
    * - allowInvite：他在这个房间发的、还能用的链接，没人用过的撤销；有人用过的不再收新人（兑换期限记成现在），
    *   凭它已经进来的人不受影响——他们跟着的是发链接的那位还能不能进这个房间，不是他能不能再邀请。
    *   之后再打开，这些旧链接也不会再能用，他要重新发
