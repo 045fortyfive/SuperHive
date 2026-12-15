@@ -318,6 +318,27 @@ describe("用本机界面看别人的房间", () => {
     expect(FakeSocket.instances.length).toBe(before + 1);
   });
 
+  it("连不上以后重试的那一下（还在 connecting）黄条不收起，接上了才收起，不闪", async () => {
+    const { socket } = await open();
+    act(() => {
+      socket.receive({ type: "error", code: "REMOTE_UNREACHABLE", message: "连不上" });
+      socket.close(4502);
+    });
+    const banner = await screen.findByRole("status");
+    const before = FakeSocket.instances.length;
+    fireEvent.click(within(banner).getByRole("button", { name: "重试" }));
+    await settle();
+    const retry = FakeSocket.instances.at(-1)!;
+    expect(FakeSocket.instances.length).toBe(before + 1);
+    // 新连接还没连上：以前这里黄条先收起，失败了再出来，看着闪一下
+    expect(screen.getByRole("status").textContent).toMatch(/连不上 小明 的 Hive/);
+    act(() => {
+      retry.open();
+      retry.receive(snapshot("general", [message("general", 1, "早")]));
+    });
+    await waitFor(() => expect(screen.queryByText(/连不上 小明 的 Hive/)).toBeNull());
+  });
+
   it("本机这台连接太多被暂停（4409）：不自动重连，点一下继续", async () => {
     const { socket } = await open();
     act(() => socket.close(4409));
