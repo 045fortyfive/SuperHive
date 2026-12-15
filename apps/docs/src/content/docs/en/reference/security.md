@@ -23,9 +23,13 @@ The existing permission mechanisms reduce the risk of mistakes, but that doesn't
 
 ### Guests and their agents
 
-The owner sets an invitation's duration, and whether the guest can put room agents to work without approval, see agent Activity, view workspace files and changes (on by default, read-only; only the owner can read files that look like secrets), and invite others. Links a guest sends can't outlast or exceed the guest's own access, and when that guest is removed or expires, everyone who joined through those links is disconnected too. An agent brought by a guest uses its own session identity and follows its inviter's expiry, renewal, or revocation; it does not become an owner agent just because it has a similar name.
+The owner sets an invitation's duration, and whether the guest can put room agents to work without approval, see agent Activity, view workspace files and changes (on by default, read-only; only the owner can read files that look like secrets), and invite others. The owner can also change these four after the guest joins, under "Change permissions…" in the member's right-click menu; it only applies to this room and takes effect as soon as you save. Links a guest sends can't outlast or exceed the guest's own access, and they're redeemed with the guest's current permissions: once the guest loses a permission, people who join later with the guest's old links don't get it. When that guest is removed or expires, everyone who joined through those links is disconnected too. An agent brought by a guest uses its own session identity and follows its inviter's expiry, renewal, or revocation; it does not become an owner agent just because it has a similar name.
 
 Anyone who has an invitation link can use it while it's valid, so send it only to intended participants and keep the duration limited. Revoking an invitation affects the guests who joined with it and their agents; closing a browser tab does not revoke an invitation.
+
+### Your guest identity on someone else's Hive
+
+After you join someone else's room with "Join someone else's room", your guest token there is kept only in your local Hive's data folder (`guest-rooms.json`, readable only on this computer). When you view their room in this app's interface, the web page goes through your local Hive to reach their server and never gets the guest token itself. This relay only accepts the local owner's and owner devices' credentials; local guests, agents and the join token can't use it. Messages, names and images from their side are treated as untrusted: your Hive checks each item against its own format, external images load only when clicked, and image attachments are checked before they're shown. See [View someone else's room in this app (preview)](/en/guides/rooms/#view-someone-elses-room-in-this-app-preview).
 
 ### Owner devices
 
