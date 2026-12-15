@@ -224,6 +224,7 @@ import {
 } from "./remote-rooms.js";
 import { REMOTE_UA_TOKEN, RemoteToaster, viewingRemoteRoom } from "./remote-toast.js";
 import { bundledRuntime, bundledRuntimeEnv } from "./bundled-node.js";
+import { createWhatsNew } from "./whats-new.js";
 
 const CLI_FLAG = "--superhive-cli";
 const DOCS_URL = "https://superhive.dev/";
@@ -537,6 +538,19 @@ function runApp(): void {
     (app.isPackaged && process.env.SUPERHIVE_DESKTOP_UPDATE_CHECK !== "0");
   let updates: UpdateChecker | undefined;
   let updateTimer: NodeJS.Timeout | undefined;
+  /**
+   * 更新后右下角「已更新到 x」卡片的客户端那一半（见 whats-new.ts）：和检查更新一样只在正式版上做。
+   * 启动时（开窗口之前）就看是不是第一次装，第一次装的这一版不出
+   */
+  const whatsNew = updateCheckEnabled
+    ? createWhatsNew({
+        file: path.join(app.getPath("userData"), "whats-new.json"),
+        version: app.getVersion(),
+        usedBefore: ["window-state.json", "desktop-update.json"].map((name) =>
+          path.join(app.getPath("userData"), name),
+        ),
+      })
+    : undefined;
   /** 能凭启动口令问本机 Server 的：自己起的 Server，或连上的 hive start 起的（口令在 server.json 里） */
   const launcherAccess = (): LauncherAccess | undefined => {
     if (owned?.state.shutdownToken)
@@ -720,6 +734,15 @@ function runApp(): void {
     const ok = updateChecker().dismiss(version);
     if (ok) pushUpdate();
     return ok;
+  });
+  // 客户端更新到了哪一版、还没看过：网页在右下角出「已更新到 x」（和 Hive 那边的合成一张）
+  ipcMain.handle(IPC.updateWhatsNew, (event) => {
+    if (!trusted(event)) throw new Error("Forbidden");
+    return whatsNew?.pending() ?? null;
+  });
+  ipcMain.handle(IPC.updateWhatsNewSeen, (event, version: unknown) => {
+    if (!trusted(event)) return false;
+    return whatsNew?.markSeen(version) ?? false;
   });
   ipcMain.handle(IPC.updateInstall, (event, version: unknown) => {
     if (!trusted(event) || !updateCheckEnabled) return false;

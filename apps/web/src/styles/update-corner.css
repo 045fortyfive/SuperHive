@@ -432,3 +432,73 @@
     width: auto;
   }
 }
+
+/*
+ * 更新后的「已更新到 x · 看看更新了什么」（whats-new.tsx）：一行字加 ×，和检查更新的轻提示同一种样子，
+ * 点开在下面列出这一版的几条改动。有下载 / 安装进度卡片时先让位，同一时间只摆一样
+ */
+.update-card.whats-new-card {
+  gap: 4px;
+  padding: 6px 6px 8px 12px;
+  border-left-color: var(--success);
+}
+
+.update-corner:has(.update-corner-slot > *) .whats-new-card {
+  display: none;
+}
+
+.whats-new-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.whats-new-icon {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.whats-new-line {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 6px;
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
+
+.whats-new-title {
+  font-weight: var(--weight-semibold);
+}
+
+.whats-new-dot {
+  color: var(--text-tertiary);
+}
+
+.whats-new-body {
+  display: grid;
+  gap: 6px;
+  margin: 0 6px 0 32px;
+}
+
+/* 最多 8 条：太长时在卡片里滚，不把上面的任务提醒顶出去 */
+.whats-new-notes {
+  display: grid;
+  gap: 4px;
+  max-height: min(360px, 45vh);
+  margin: 0;
+  padding-left: 16px;
+  overflow-y: auto;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}

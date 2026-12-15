@@ -10,13 +10,22 @@ export interface NpmUpdates {
   checkNow(): Promise<NpmUpdateInfo>;
   launch(target: string, choice?: NpmUpdateChoice): Promise<NpmUpdateJob>;
   current(): NpmUpdateJob | null;
+  /**
+   * 更新弹窗的「本版改动」从哪拿：Server 的 ReleaseNotes（和桌面端、更新后的卡片同一套解析）。
+   * 不给时（测试）用 CLI 报的
+   */
+  useReleaseNotes?(notes: (version: string) => Promise<string[] | null>): void;
 }
+
+/** 检查更新时最多等发布说明多久（和以前 CLI 自己拿时一样） */
+const NOTES_WAIT_MS = 1_500;
 
 export class NpmUpdateManager implements NpmUpdates {
   private cached: { value: NpmUpdateInfo; at: number } | undefined;
   private pending: Promise<NpmUpdateInfo> | undefined;
   private checking: Promise<NpmUpdateInfo> | undefined;
   private launching = false;
+  private notes: ((version: string) => Promise<string[] | null>) | undefined;
 
   constructor(
     private readonly cli: AgentCli,
@@ -51,6 +60,28 @@ export class NpmUpdateManager implements NpmUpdates {
     },
   ) {}
 
+  useReleaseNotes(notes: (version: string) => Promise<string[] | null>): void {
+    this.notes = notes;
+  }
+
+  /**
+   * CLI 报的检查结果，补上 npm 上最新那一版的说明摘要（拿不到就是空的，弹窗里给「完整发布说明」链接）。
+   * 最多等 NOTES_WAIT_MS，GitHub 连不上时不拖慢「检查更新」；没等到的在后台接着拿，打开弹窗时（inspect(true)）就有了
+   */
+  private async parse(output: string): Promise<NpmUpdateInfo> {
+    const value = JSON.parse(output) as NpmUpdateInfo;
+    if (!this.notes) return { ...value, notes: value.notes ?? [] };
+    if (!value.latest) return { ...value, notes: [] };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const notes = await Promise.race([
+      this.notes(value.latest).catch(() => null),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), NOTES_WAIT_MS);
+      }),
+    ]).finally(() => clearTimeout(timer));
+    return { ...value, notes: notes ?? [] };
+  }
+
   private args() {
     return ["web-update", "--data-dir", this.dataDir, "--server-pid", String(process.pid)];
   }
@@ -60,8 +91,8 @@ export class NpmUpdateManager implements NpmUpdates {
       return Promise.resolve(this.cached.value);
     if (this.pending) return this.pending;
     this.pending = this.run(this.args())
-      .then((output) => {
-        const value = JSON.parse(output) as NpmUpdateInfo;
+      .then((output) => this.parse(output))
+      .then((value) => {
         this.cached = { value, at: Date.now() };
         return value;
       })
@@ -73,8 +104,8 @@ export class NpmUpdateManager implements NpmUpdates {
 
   checkNow(): Promise<NpmUpdateInfo> {
     this.checking ??= this.run([...this.args(), "--refresh"])
-      .then((output) => {
-        const value = JSON.parse(output) as NpmUpdateInfo;
+      .then((output) => this.parse(output))
+      .then((value) => {
         this.cached = { value, at: Date.now() };
         return value;
       })

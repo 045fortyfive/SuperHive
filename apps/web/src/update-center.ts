@@ -24,6 +24,8 @@ export type UpdateCenterState = {
   npmCheck: (() => Promise<void>) | undefined;
   /** 右下角那个位置的 DOM 节点，网页版的进度卡片 portal 进来 */
   slot: HTMLElement | null;
+  /** 这个页面出了「已更新到 x」卡片（whats-new.tsx，关掉了也算）的版本：网页版更新完成的那张让给它 */
+  whatsNew: string | undefined;
 };
 
 const initial: UpdateCenterState = {
@@ -33,6 +35,7 @@ const initial: UpdateCenterState = {
   desktopDismissed: undefined,
   npmCheck: undefined,
   slot: null,
+  whatsNew: undefined,
 };
 
 let state = initial;
@@ -111,6 +114,10 @@ export function registerNpmUpdateCheck(check: () => Promise<void>): () => void {
 
 export function setUpdateCornerSlot(slot: HTMLElement | null) {
   if (state.slot !== slot) update({ slot });
+}
+
+export function setWhatsNewShown(version: string | undefined) {
+  if (state.whatsNew !== version) update({ whatsNew: version });
 }
 
 /** 测试之间清空 */

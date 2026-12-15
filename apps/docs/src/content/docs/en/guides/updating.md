@@ -17,6 +17,8 @@ Installation failures do not replace the old package or stop the old Server. If 
 
 Version checks are cached for one hour, including offline results. Offline checks are silent. To check right away, click the leftmost "SuperHive version" item in the status bar and choose Check for updates: it bypasses the cache and reports the result in the bottom-right corner (up to date, or why the check failed; a new version opens the update dialog). Source runs only show that they don't check for updates. Release summaries come from the project's GitHub Release; a full-release link remains available when the summary cannot be loaded.
 
+After an update, when you open SuperHive again, a card in the bottom-right corner says "Updated to x · See what's new". It expands to this version's changes (the same list as "What's changed" in the update dialog) and a link to the full release notes. Once you close it or expand it, it doesn't come back for that version, and an owner who has seen it on one device won't see it again on another device or browser. This works the same for npm installs and the desktop app, and when both update at once you get a single card. It doesn't appear after a fresh install or a downgrade. Guests see "This Hive was updated to x" when the Hive they use is updated.
+
 ## Installations requiring manual updates
 
 | Installation                                                 | Why one-click updating is unavailable                                                | What to do                                                                                                                                                        |

@@ -210,6 +210,14 @@ export function NpmUpdateEntry({ base, token }: { base: string; token: string })
   }, [base, token, job?.id, job?.phase, restoring, desktop, storageKey]);
 
   const center = useUpdateCenter();
+  // 更新完成后右下角换成了「已更新到 x · 看看更新了什么」（whats-new.tsx）：这条完成记录交给它，清掉。
+  // 不清的话，关掉那张卡片、同一个标签页刷新以后，这里的「已更新到 x」会按 sessionStorage 里的记录又冒出来
+  // 跟着 job 这个对象走：恢复进度的轮询可能又把同一条完成记录放回来（和这里清掉的合在一次渲染里），也要再清一次
+  useEffect(() => {
+    if (desktop || job?.phase !== "completed" || center.whatsNew !== job.target) return;
+    sessionStorage.removeItem(storageKey);
+    setJob(null);
+  }, [desktop, job, center.whatsNew, storageKey]);
   // 「检查更新」按钮注册在模块里，用 ref 拿最新的 job 和 show，免得每次渲染都重新注册
   const latestRef = useRef<{ job: NpmUpdateJob | null; show: () => Promise<void> }>(undefined);
   useEffect(() => {
@@ -347,16 +355,21 @@ export function NpmUpdateEntry({ base, token }: { base: string; token: string })
         <Icon name={busy ? "clock" : "arrow-up"} size={13} />
         <span>{label}</span>
       </Pressable>
-      {job && !open && !center.notice && !center.cardCollapsed && (
-        <UpdateCornerPortal>
-          <NpmUpdateCard
-            job={job}
-            releaseUrl={info?.releaseUrl ?? null}
-            onDetails={() => void show()}
-            onClose={close}
-          />
-        </UpdateCornerPortal>
-      )}
+      {/* 更新完成后右下角已经有「已更新到 x · 看看更新了什么」（whats-new.tsx）时，不再叠一张「已更新到 x」 */}
+      {job &&
+        !open &&
+        !center.notice &&
+        !center.cardCollapsed &&
+        !(job.phase === "completed" && center.whatsNew === job.target) && (
+          <UpdateCornerPortal>
+            <NpmUpdateCard
+              job={job}
+              releaseUrl={info?.releaseUrl ?? null}
+              onDetails={() => void show()}
+              onClose={close}
+            />
+          </UpdateCornerPortal>
+        )}
       {open &&
         createPortal(
           <AppDialog

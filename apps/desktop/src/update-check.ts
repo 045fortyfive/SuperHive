@@ -14,6 +14,14 @@
  *   地址由主进程自己从缓存里取，并且只放行 github.com 上本仓库 Release 下的地址。
  */
 import { readFileSync, writeFileSync } from "node:fs";
+import {
+  clipReleaseNote,
+  MAX_RELEASE_NOTES,
+  summarizeNotes,
+} from "../../../packages/protocol/src/release-notes.js";
+
+// 发布说明的解析和 Server（更新后的「已更新到 x」卡片、网页版更新弹窗）共用一份
+export { summarizeNotes };
 
 export const RELEASE_REPO = { owner: "wangrongding", name: "SuperHive" } as const;
 export const LATEST_RELEASE_API = `https://api.github.com/repos/${RELEASE_REPO.owner}/${RELEASE_REPO.name}/releases/latest`;
@@ -22,9 +30,6 @@ const RELEASES_PAGE = `https://github.com/${RELEASE_REPO.owner}/${RELEASE_REPO.n
 export const LATEST_RELEASE_PAGE = `${RELEASES_PAGE}/latest`;
 export const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 10_000;
-/** 说明摘要最多几条、每条多长：只是提示，完整说明点「发布说明」去看 */
-const MAX_NOTES = 8;
-const MAX_NOTE_CHARS = 160;
 
 // ---------- 版本比较 ----------
 
@@ -216,45 +221,6 @@ export type LatestRelease = {
   notes: string[];
   assets: ReleaseAsset[];
 };
-
-function stripMarkdown(line: string): string {
-  return line
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/(\*\*|__|`)/g, "")
-    .replace(/<[^>]+>/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function clip(value: string, max: number): string {
-  const chars = Array.from(value);
-  return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : value;
-}
-
-/**
- * 发布说明摘要：优先取「本版改动 / What's changed」那一节的列表项（一条里中英文用 / 隔开，网页按语言取一半）；
- * 没有这一节就取正文里的列表项。纯文本，不带链接和 HTML。
- */
-export function summarizeNotes(body: unknown): string[] {
-  if (typeof body !== "string") return [];
-  const lines = body.split(/\r?\n/);
-  const heading = lines.findIndex((line) => /^#{1,6}\s.*(本版改动|what'?s changed)/i.test(line));
-  let scope = lines;
-  if (heading >= 0) {
-    const next = lines.findIndex((line, index) => index > heading && /^#{1,6}\s/.test(line));
-    scope = lines.slice(heading + 1, next >= 0 ? next : lines.length);
-  }
-  const notes: string[] = [];
-  for (const line of scope) {
-    const item = /^\s*[-*+]\s+(.*)$/.exec(line);
-    if (!item) continue;
-    const text = stripMarkdown(item[1]!);
-    if (text) notes.push(clip(text, MAX_NOTE_CHARS));
-    if (notes.length >= MAX_NOTES) break;
-  }
-  return notes;
-}
 
 /** 解析 /releases/latest 的返回；draft、prerelease、版本号不对、发布页不在本仓库的一律不要 */
 export function parseRelease(input: unknown): LatestRelease | undefined {
@@ -462,8 +428,8 @@ export function loadUpdateCache(file: string): UpdateCache {
         ...(typeof release.publishedAt === "string" ? { publishedAt: release.publishedAt } : {}),
         notes: release.notes
           .filter((note): note is string => typeof note === "string")
-          .slice(0, MAX_NOTES)
-          .map((note) => clip(note, MAX_NOTE_CHARS)),
+          .slice(0, MAX_RELEASE_NOTES)
+          .map(clipReleaseNote),
         assets: release.assets
           .filter(
             (asset): asset is ReleaseAsset =>

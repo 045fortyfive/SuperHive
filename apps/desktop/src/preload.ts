@@ -116,6 +116,11 @@ if (allowedOrigin && window.location.origin === allowedOrigin && window.top === 
       /** 「忽略这个版本」 */
       dismiss: (version: string): Promise<boolean> =>
         ipcRenderer.invoke(IPC.updateDismiss, String(version)),
+      /** 客户端更新后还没看过的那一版（更新后右下角的「已更新到 x」）；没有是 null */
+      whatsNew: (): Promise<string | null> => ipcRenderer.invoke(IPC.updateWhatsNew),
+      /** 「已更新到 x」看过了（点 × 或展开） */
+      seenWhatsNew: (version: string): Promise<boolean> =>
+        ipcRenderer.invoke(IPC.updateWhatsNewSeen, String(version)),
       /** 「下载并更新」：在后台下载、校验、准备好新版本，进度从 onChange 推过来 */
       install: (version: string): Promise<boolean> =>
         ipcRenderer.invoke(IPC.updateInstall, String(version)),

@@ -41,6 +41,10 @@ export const IPC = {
   updateOpen: "superhive:update:open",
   /** 「忽略这个版本」 */
   updateDismiss: "superhive:update:dismiss",
+  /** 客户端更新后还没看过的那一版（没有就是 null）：网页在右下角出「已更新到 x」 */
+  updateWhatsNew: "superhive:update:whats-new",
+  /** 「已更新到 x」看过了（点 × 或展开）：网页只给版本号，只认客户端现在的版本 */
+  updateWhatsNewSeen: "superhive:update:whats-new-seen",
   /** 「下载并更新」：网页只给版本号，要下载什么由主进程从检查结果里挑 */
   updateInstall: "superhive:update:install",
   /** 「取消」下载（Windows 下载完、Squirrel 在装时不能取消） */

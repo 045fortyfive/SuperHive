@@ -7,7 +7,10 @@ import { fetch as undiciFetch, ProxyAgent, Socks5ProxyAgent, type Dispatcher } f
  */
 export type ProxyTarget = { url?: string | undefined; noProxy?: string | undefined };
 
-export type FetchFn = (url: string, init?: { signal?: AbortSignal }) => Promise<Response>;
+export type FetchFn = (
+  url: string,
+  init?: { signal?: AbortSignal; headers?: Record<string, string> },
+) => Promise<Response>;
 
 /** 网址的 host 在不在 NO_PROXY 里：* 全部直连；.example.com / example.com 都匹配子域名；可带端口 */
 export function bypassesProxy(target: URL, noProxy: string | undefined): boolean {
@@ -62,6 +65,7 @@ export function proxiedFetch(proxy: () => ProxyTarget | undefined): FetchFn {
     const useProxy = target?.url && !bypassesProxy(new URL(url), target.noProxy);
     const response = await undiciFetch(url, {
       ...(init?.signal ? { signal: init.signal } : {}),
+      ...(init?.headers ? { headers: init.headers } : {}),
       ...(useProxy ? { dispatcher: dispatcherFor(target!.url!) } : {}),
     });
     return response as unknown as Response;

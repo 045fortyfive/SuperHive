@@ -181,6 +181,10 @@ export type DesktopUpdatesApi = {
   cancelRestart?(): Promise<boolean>;
   /** 状态栏「检查更新」：马上查一次，不弹系统对话框（老版本桌面端没有，不显示这个按钮） */
   checkNow?(): Promise<DesktopUpdateCheckResult>;
+  /** 客户端更新后还没看过的那一版，右下角出「已更新到 x」；没有是 null（老版本桌面端没有这两项） */
+  whatsNew?(): Promise<string | null>;
+  /** 「已更新到 x」看过了（点 × 或展开） */
+  seenWhatsNew?(version: string): Promise<boolean>;
 };
 
 /** 别人的服务器上的一个房间：对方窗口里的页面汇报的（见 apps/desktop/src/remote-rooms.ts 的 RemoteRoomView） */
@@ -888,6 +892,18 @@ export function desktopBridge(
     // 取消等待的方法形状不对：只去掉它，等待时不给「取消等待」
     const cleaned: Partial<DesktopUpdatesApi> = { ...updates };
     delete cleaned.cancelRestart;
+    return desktopBridge({ ...value, updates: cleaned });
+  }
+  if (
+    updates &&
+    (["whatsNew", "seenWhatsNew"] as const).some(
+      (name) => name in updates && typeof updates[name] !== "function",
+    )
+  ) {
+    // 「已更新到 x」的两个方法形状不对：都去掉，只看 Hive 那边有没有更新
+    const cleaned: Partial<DesktopUpdatesApi> = { ...updates };
+    delete cleaned.whatsNew;
+    delete cleaned.seenWhatsNew;
     return desktopBridge({ ...value, updates: cleaned });
   }
   const remote = value.remote as Partial<DesktopRemoteApi> | undefined;

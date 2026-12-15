@@ -24,13 +24,7 @@ import {
   type ServiceState,
 } from "./service.js";
 import { handoverBlocker, readLocalAgents, waitForIdle } from "./restart-handover.js";
-import {
-  CHECK_CACHE_MS,
-  checkLatest,
-  detectInstall,
-  refreshLatest,
-  upgradeCommand,
-} from "./update.js";
+import { checkLatest, detectInstall, refreshLatest, upgradeCommand } from "./update.js";
 import { recordCliTelemetry } from "./telemetry-command.js";
 import type { TelemetryUpdateFailure } from "./telemetry-core.js";
 
@@ -112,50 +106,6 @@ function writableDirectory(directory: string): boolean {
   }
 }
 
-async function releaseNotes(version: string, dataDir: string) {
-  const file = path.join(dataDir, "update-notes.json");
-  let notes: string[] = [];
-  try {
-    const cached = JSON.parse(readFileSync(file, "utf8")) as {
-      version: string;
-      checkedAt: number;
-      notes: string[];
-    };
-    if (cached.version === version && Date.now() - cached.checkedAt < CHECK_CACHE_MS)
-      return cached.notes;
-  } catch {
-    notes = [];
-  }
-  try {
-    const response = await fetch(
-      `https://api.github.com/repos/wangrongding/SuperHive/releases/tags/v${version}`,
-      { signal: AbortSignal.timeout(1_500), headers: { accept: "application/vnd.github+json" } },
-    );
-    if (response.ok) {
-      const release = (await response.json()) as { body?: unknown };
-      if (typeof release.body === "string")
-        notes = release.body
-          .split("\n")
-          .filter((line) => /^\s*[-*]\s+/.test(line))
-          .map((line) =>
-            line
-              .replace(/^\s*[-*]\s+/, "")
-              .replace(/[*`]/g, "")
-              .slice(0, 300),
-          )
-          .slice(0, 6);
-    }
-  } catch {
-    notes = [];
-  }
-  try {
-    writeFileSync(file, JSON.stringify({ version, checkedAt: Date.now(), notes }), { mode: 0o600 });
-  } catch {
-    return notes;
-  }
-  return notes;
-}
-
 export async function inspectWebUpdate(context: Context, options: { refresh?: boolean } = {}) {
   const install = detectInstall(context.packageRoot);
   const state = readServiceState(context.dataDir);
@@ -208,7 +158,8 @@ export async function inspectWebUpdate(context: Context, options: { refresh?: bo
   return {
     current: context.version,
     latest: latest ?? null,
-    notes: latest ? await releaseNotes(latest, context.dataDir) : [],
+    // 说明摘要由 Server 补（apps/server/src/release-notes.ts，和桌面端、更新后的卡片同一套解析）
+    notes: [],
     releaseUrl: latest ? `https://github.com/wangrongding/SuperHive/releases/tag/v${latest}` : null,
     canUpdate: blocker === null,
     blocker,
