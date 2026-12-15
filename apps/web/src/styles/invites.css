@@ -217,6 +217,11 @@
   transform: translateX(16px);
 }
 
+/* 改权限时凭别的访客的链接进来的人：「再邀请别人」打不开，整行灰着 */
+.invite-switch:disabled {
+  opacity: 0.55;
+}
+
 .invite-created {
   /* minmax(0, 1fr) 与 min-width: 0：不换行的长链接不能把卡片和弹窗撑宽 */
   min-width: 0;

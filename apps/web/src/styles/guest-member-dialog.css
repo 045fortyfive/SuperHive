@@ -1,4 +1,4 @@
-/* 成员右键菜单里管理访客弹的对话框：续期、也让他进别的房间、移出房间 */
+/* 成员右键菜单里管理访客弹的对话框：续期、也让他进别的房间、改权限、移出房间 */
 /* 窄屏时弹窗铺满整屏：内容贴着顶部排，不把多出来的高度分给各行 */
 .guest-member-dialog .app-dialog-body {
   display: grid;
@@ -29,6 +29,12 @@
   color: var(--text);
   font-size: var(--text-sm);
   font-weight: var(--weight-medium);
+}
+
+/* 改权限：四个开关和邀请弹窗同款（.invite-switch），每个上面一条分隔线 */
+.guest-dialog-switches {
+  display: grid;
+  gap: 16px;
 }
 
 /* 移出时他还在别的房间：只移出这个房间 / 所有房间，二选一 */

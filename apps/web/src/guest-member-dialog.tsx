@@ -1,7 +1,8 @@
 /*
  * 房主管理访客：成员右键菜单里的几项，和点了以后弹的对话框。
  *
- * - 凭邀请进来的人：续期…、也让他进别的房间…、让他看 / 不让他看工作区文件和改动（直接执行）、移出房间…；
+ * - 凭邀请进来的人：续期…、也让他进别的房间…、改权限…、移出房间…；对方是 0.9.6 的 Server（成员信息里只有
+ *   showFiles）时没有「改权限…」，照旧是「让他看 / 不让他看工作区文件和改动」（直接执行）；
  * - 访客带进来的 Agent、房主接入的远端 Agent：没有自己的期限，暂停 / 恢复（直接执行）、移出房间…；
  * - 已到期的人只剩续期，已被移除的只能重新邀请；到期、移除了的 Agent 没有操作。
  *
@@ -17,17 +18,18 @@ import {
   formatRemaining,
   removeGuest,
   renewGuest,
+  updateGuestPermissions,
 } from "./access-api";
 import { AppDialog } from "./app-dialog";
 import { Button } from "./button";
 import { Radio } from "./checkbox";
 import type { ContextMenuItem } from "./context-menu";
 import { t } from "./i18n";
-import { DurationPicker } from "./invite-dialog";
+import { DurationPicker, PermissionSwitch, ownerPermissionTexts } from "./invite-dialog";
 import { Select } from "./select";
 import "./styles/guest-member-dialog.css";
 
-export type GuestMemberAction = "renew" | "add-room" | "remove";
+export type GuestMemberAction = "renew" | "add-room" | "permissions" | "remove";
 
 type Access = NonNullable<Participant["access"]>;
 
@@ -38,6 +40,25 @@ function isGuestAgent(access: Access) {
 
 function isEnded(access: Access, now: number) {
   return access.ended || (access.expiresAt !== null && Date.parse(access.expiresAt) <= now);
+}
+
+const PERMISSION_KEYS = ["allowAgents", "showTrace", "showFiles", "allowInvite"] as const;
+type Permissions = Record<(typeof PERMISSION_KEYS)[number], boolean>;
+
+/**
+ * 他在这个房间的四项权限；成员信息里没带齐（老版本 Server：0.9.6 只有 showFiles，更早的都没有）时为空，
+ * 那种 Server 的 PATCH 也改不了另外三项，菜单里不给「改权限…」
+ */
+function permissionsOf(access: Access): Permissions | undefined {
+  const { allowAgents, showTrace, showFiles, allowInvite } = access;
+  if (
+    allowAgents === undefined ||
+    showTrace === undefined ||
+    showFiles === undefined ||
+    allowInvite === undefined
+  )
+    return undefined;
+  return { allowAgents, showTrace, showFiles, allowInvite };
 }
 
 /** 成员右键菜单里管理访客的几项；不是访客（没有 access）时为空 */
@@ -56,7 +77,10 @@ export function guestMemberMenuItems({
   onOpen: (action: GuestMemberAction) => void;
   /** 暂停（true）或恢复（false）访客带进来的 Agent：直接执行，不弹确认 */
   onPause: (paused: boolean) => void;
-  /** 让（true）或不让（false）他在这个房间看工作区文件和改动：直接执行，不弹确认 */
+  /**
+   * 对方是 0.9.6 的 Server、没有「改权限…」时：让（true）或不让（false）他在这个房间看工作区文件和改动，
+   * 直接执行，不弹确认
+   */
   onShowFiles?: (allowed: boolean) => void;
 }): ContextMenuItem[] {
   const access = participant.access;
@@ -83,8 +107,11 @@ export function guestMemberMenuItems({
     if (!ended && canAddRoom) {
       items.push({ label: t("也让他进别的房间…"), onSelect: () => onOpen("add-room") });
     }
-    // 老版本 Server 不给 showFiles（那时按房间设置）：不放这一项
-    if (!ended && onShowFiles && access.showFiles !== undefined) {
+    // 四项权限都在成员信息里：一起在「改权限…」里改（已到期、已移出的不给）
+    if (!ended && permissionsOf(access)) {
+      items.push({ label: t("改权限…"), onSelect: () => onOpen("permissions") });
+    } else if (!ended && onShowFiles && access.showFiles !== undefined) {
+      // 0.9.6 的 Server 只能改这一项，照旧直接切；更早的不给 showFiles（那时按房间设置），不放
       const allowed = access.showFiles;
       items.push({
         label: allowed ? t("不让他看工作区文件和改动") : t("让他看工作区文件和改动"),
@@ -119,7 +146,7 @@ function useGuestRooms(base: string, adminToken: string, sessionId: string, enab
   return { loading: enabled && state === undefined, ...state };
 }
 
-/** 成员右键菜单里「续期…」「也让他进别的房间…」「移出房间…」弹的对话框 */
+/** 成员右键菜单里「续期…」「也让他进别的房间…」「改权限…」「移出房间…」弹的对话框 */
 export function GuestMemberDialog({
   action,
   participant,
@@ -143,6 +170,7 @@ export function GuestMemberDialog({
   const props = { participant, access, base, adminToken, now, rooms, onClose };
   if (action === "renew") return <RenewDialog {...props} />;
   if (action === "add-room") return <AddRoomDialog {...props} />;
+  if (action === "permissions") return <PermissionsDialog {...props} />;
   return <RemoveDialog {...props} />;
 }
 
@@ -319,6 +347,102 @@ function AddRoomDialog({ participant, access, base, adminToken, rooms, onClose }
           </div>
         </>
       )}
+      <DialogError error={error} />
+    </AppDialog>
+  );
+}
+
+/**
+ * 「改权限…」：四个开关和发邀请时一样（写法、顺序、说明），打开时是他在这个房间的现值，只把改了的项发给 Server。
+ * 保存后马上生效：成员列表里他那一行由 Server 推来，他自己的页面也跟着变。关掉以后的边界（Server 那边定的）：
+ * - 直接让 Agent 干活：他已经派出去的任务照常做完，之后再 @ 你的 Agent 要你批准；
+ * - 再邀请别人：他发的链接没人用过的作废、用过的不再收新人，已经凭他的链接进来的人不受影响；
+ * - 他带进来的 Agent 跟着他。凭别的访客的链接进来的人打不开「再邀请别人」（邀请只往下传一层）
+ */
+function PermissionsDialog({ participant, access, base, adminToken, onClose }: DialogProps) {
+  const current = permissionsOf(access);
+  const [value, setValue] = useState<Permissions | undefined>(current);
+  const { busy, error, run } = useRun(onClose);
+  if (!current || !value) return null;
+  const texts = ownerPermissionTexts();
+  const changed = PERMISSION_KEYS.filter((key) => value[key] !== current[key]);
+  const toggle = (key: keyof Permissions) =>
+    setValue((before) => before && { ...before, [key]: !before[key] });
+  const inviter = access.inviterName;
+  const notes = [
+    current.allowAgents && !value.allowAgents
+      ? t("他已经让 Agent 在做的事照常做完，之后再 @ 你的 Agent 要你批准。")
+      : undefined,
+    current.allowInvite && !value.allowInvite
+      ? t("他发的链接里，没人用过的会作废，有人用过的不再收新人；已经凭他的链接进来的人不受影响。")
+      : undefined,
+  ].filter((note): note is string => Boolean(note));
+  return (
+    <AppDialog
+      size="sm"
+      title={t("改 {0} 的权限", { 0: participant.username })}
+      className="guest-member-dialog"
+      onClose={onClose}
+      footer={
+        <div className="dialog-actions">
+          <Button disabled={busy} onClick={onClose}>
+            {t("取消")}
+          </Button>
+          <Button
+            variant="primary"
+            disabled={busy || changed.length === 0}
+            onClick={() =>
+              void run(() =>
+                updateGuestPermissions(
+                  base,
+                  adminToken,
+                  access.sessionId,
+                  Object.fromEntries(changed.map((key) => [key, value[key]])),
+                ),
+              )
+            }
+          >
+            {busy ? t("正在保存…") : t("保存")}
+          </Button>
+        </div>
+      }
+    >
+      <p className="guest-dialog-status">
+        {t("只改他在这个房间的权限，保存后马上生效；他带进来的 Agent 跟着他。")}
+      </p>
+      <div className="guest-dialog-switches">
+        <PermissionSwitch
+          checked={value.allowAgents}
+          onToggle={() => toggle("allowAgents")}
+          {...texts.allowAgents}
+        />
+        <PermissionSwitch
+          checked={value.showTrace}
+          onToggle={() => toggle("showTrace")}
+          {...texts.showTrace}
+        />
+        <PermissionSwitch
+          checked={value.showFiles}
+          onToggle={() => toggle("showFiles")}
+          {...texts.showFiles}
+        />
+        <PermissionSwitch
+          checked={value.allowInvite}
+          onToggle={() => toggle("allowInvite")}
+          title={texts.allowInvite.title}
+          note={
+            inviter
+              ? t("他是凭 {0} 发的链接进来的，不能再邀请别人：邀请只往下传一层。", { 0: inviter })
+              : texts.allowInvite.note
+          }
+          disabled={Boolean(inviter) && !value.allowInvite}
+        />
+      </div>
+      {notes.map((note) => (
+        <p key={note} className="guest-dialog-note" role="status">
+          {note}
+        </p>
+      ))}
       <DialogError error={error} />
     </AppDialog>
   );

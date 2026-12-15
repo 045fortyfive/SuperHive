@@ -3914,7 +3914,7 @@
   "允许对方查看工作区文件和改动": "Let them view workspace files and changes",
   "只读：对方能在「代码」里浏览文件、看 git 变更和提交，不能修改；疑似密钥文件（.env、私钥等）的内容只有房主能看。": "Read-only: in Code they can browse files and see git changes and commits, but can't change anything. Contents of files that may hold secrets (.env, private keys, etc.) are shown only to the owner.",
   "允许对方查看工作区文件和改动（只读）": "Let them view workspace files and changes (read-only)",
-  "打开时，对方能给这个房间发邀请链接，期限和权限不超过他自己的；他邀请来的人不能再邀请别人。他发的链接会出现在下面的列表里，你随时能撤销；他被移出或到期时，他邀请来的人一起离开。": "When on, they can send invite links to this room, with no longer access or more permissions than their own. People they invite can't invite others. Their links show up in the list below and you can revoke them anytime; when they're removed or expire, the people they invited leave too.",
+  "打开时，对方能给这个房间发邀请链接，期限和权限不超过他自己的；他邀请来的人不能再邀请别人。他发的链接在邀请弹窗的列表里都看得到，你随时能撤销；他被移出或到期时，他邀请来的人一起离开。": "When on, they can send invite links to this room, with no longer access or more permissions than their own. People they invite can't invite others. Their links all show up in the invite dialog's list and you can revoke them anytime; when they're removed or expire, the people they invited leave too.",
   "我发的邀请": "Invites I sent",
   "我发的有效链接": "My active links",
   "{0} 邀请": "invited by {0}",
@@ -3977,5 +3977,12 @@
   "{0} 的 Hive · 访客": "{0}'s Hive · Guest",
   "对方回的不像 SuperHive": "The other side doesn't look like SuperHive",
   "你已经不在这个房间了": "You're no longer in this room",
-  "这一版只能看。要说话，点『在对方页面打开』": "This version is read-only. To talk, click “Open on Their Page”"
+  "这一版只能看。要说话，点『在对方页面打开』": "This version is read-only. To talk, click “Open on Their Page”",
+  "改权限…": "Change permissions…",
+  "改 {0} 的权限": "Change {0}'s permissions",
+  "只改他在这个房间的权限，保存后马上生效；他带进来的 Agent 跟着他。": "This only changes their permissions in this room and takes effect as soon as you save. Agents they brought in follow them.",
+  "他已经让 Agent 在做的事照常做完，之后再 @ 你的 Agent 要你批准。": "Tasks they've already given to agents finish as usual. After that, their @ mentions of your agents need your approval.",
+  "他发的链接里，没人用过的会作废，有人用过的不再收新人；已经凭他的链接进来的人不受影响。": "Of the links they sent, unused ones stop working and used ones won't let anyone new in. People who already joined with their links aren't affected.",
+  "他是凭 {0} 发的链接进来的，不能再邀请别人：邀请只往下传一层。": "They joined with a link from {0}, so they can't invite others: invites only go one level down.",
+  " · 不再收新人": " · Closed to new people"
 }
