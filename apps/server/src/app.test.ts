@@ -3905,8 +3905,8 @@ describe("网页安全响应头", () => {
       const policy = String(response.headers["content-security-policy"]);
       expect(policy).toContain("script-src 'self'");
       expect(policy).toContain("frame-ancestors 'none'");
-      // PDF 预览的 blob 能放进 iframe；插件仍然一律不许
-      expect(policy).toContain("frame-src 'self' blob:");
+      // iframe 只允许同源页面、PDF 预览和邀请页唤起客户端
+      expect(policy.split("; ")).toContain("frame-src 'self' blob: superhive:");
       expect(policy).toContain("object-src 'none'");
       expect(policy).toContain("connect-src 'self' ws://10.0.0.8:8787 wss://10.0.0.8:8787");
       expect(response.headers["referrer-policy"]).toBe("no-referrer");
