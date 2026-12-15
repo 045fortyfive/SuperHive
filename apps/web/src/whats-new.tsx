@@ -143,8 +143,18 @@ export function useWhatsNew(options: WhatsNewOptions) {
     // storage 只在单测里换，不跟着它重算
   }, [role, ownerPending, hiveVersion]);
   const ready = Boolean(role && token) && !suppressed;
+  // 桌面端自带的 Hive 和客户端是同一版、Hive 上已经记成看过（比如先在浏览器里看过）：内容一样，客户端这边也算看过
+  const clientSeenOnHive =
+    ready && role === "owner" && client !== undefined && client === hiveVersion && !ownerPending;
+  useEffect(() => {
+    if (clientSeenOnHive && client) void desktopApi?.seenWhatsNew?.(client).catch(() => undefined);
+  }, [clientSeenOnHive, client, desktopApi]);
   const pick = ready
-    ? pickWhatsNew({ client: role === "owner" ? client : undefined, hive, guest: role === "guest" })
+    ? pickWhatsNew({
+        client: role === "owner" && !clientSeenOnHive ? client : undefined,
+        hive,
+        guest: role === "guest",
+      })
     : undefined;
   const [notes, setNotes] = useState<{ version: string; notes: string[] | null }>();
   const version = pick?.version;

@@ -304,17 +304,51 @@ describe("更新后右下角的「已更新到 x」", () => {
       </>,
     );
     await screen.findByRole("region", { name: "已更新到 0.9.8" });
-    // 状态栏那一项还在（点开看详情），右下角只有一张
-    await screen.findByRole("button", { name: "已更新到 0.9.8" });
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
     });
+    // 右下角只有一张；完成记录交给了新卡片，状态栏那一项也收起，不再一直写着「已更新到 0.9.8」
     expect(screen.getAllByRole("region", { name: "已更新到 0.9.8" })).toHaveLength(1);
+    await waitFor(
+      () => expect(screen.queryByRole("button", { name: "已更新到 0.9.8" })).toBeNull(),
+      { timeout: 3_000 },
+    );
+    expect(sessionStorage.getItem(`superhive.npm-update:${BASE}`)).toBeNull();
     // 关掉这一张以后，也不再冒出那一张
     fireEvent.click(screen.getByRole("button", { name: "关闭" }));
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
     expect(screen.queryAllByRole("region", { name: "已更新到 0.9.8" })).toHaveLength(0);
+
+    // 同一个标签页刷新：Hive 已经记成看过（meta 不再带 whatsNew），旧卡片也不能按 sessionStorage 里的记录冒出来
+    cleanup();
+    resetUpdateCenter();
+    render(
+      <>
+        <NpmUpdateEntry base={BASE} token="owner" />
+        <UpdateCorner
+          whatsNew={{
+            base: BASE,
+            token: "owner",
+            role: "owner",
+            hiveVersion: "0.9.8",
+            ownerPending: undefined,
+            suppressed: false,
+          }}
+        />
+      </>,
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+    expect(document.querySelectorAll(".update-card")).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: "已更新到 0.9.8" })).toBeNull();
+  });
+
+  it("桌面端自带的 Hive 和客户端同一版、已经在浏览器里看过：桌面窗口不再出，客户端那边也记成看过", async () => {
+    const { desktop } = setup({ client: "0.9.8", hiveVersion: "0.9.8", ownerPending: undefined });
+    await waitFor(() => expect(desktop!.seen).toHaveBeenCalledWith("0.9.8"));
+    expect(cards()).toHaveLength(0);
   });
 });

@@ -17,6 +17,9 @@ export interface NpmUpdates {
   useReleaseNotes?(notes: (version: string) => Promise<string[] | null>): void;
 }
 
+/** 检查更新时最多等发布说明多久（和以前 CLI 自己拿时一样） */
+const NOTES_WAIT_MS = 1_500;
+
 export class NpmUpdateManager implements NpmUpdates {
   private cached: { value: NpmUpdateInfo; at: number } | undefined;
   private pending: Promise<NpmUpdateInfo> | undefined;
@@ -61,11 +64,22 @@ export class NpmUpdateManager implements NpmUpdates {
     this.notes = notes;
   }
 
-  /** CLI 报的检查结果，补上 npm 上最新那一版的说明摘要（拿不到就是空的，弹窗里给「完整发布说明」链接） */
+  /**
+   * CLI 报的检查结果，补上 npm 上最新那一版的说明摘要（拿不到就是空的，弹窗里给「完整发布说明」链接）。
+   * 最多等 NOTES_WAIT_MS，GitHub 连不上时不拖慢「检查更新」；没等到的在后台接着拿，打开弹窗时（inspect(true)）就有了
+   */
   private async parse(output: string): Promise<NpmUpdateInfo> {
     const value = JSON.parse(output) as NpmUpdateInfo;
     if (!this.notes) return { ...value, notes: value.notes ?? [] };
-    return { ...value, notes: value.latest ? ((await this.notes(value.latest)) ?? []) : [] };
+    if (!value.latest) return { ...value, notes: [] };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const notes = await Promise.race([
+      this.notes(value.latest).catch(() => null),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), NOTES_WAIT_MS);
+      }),
+    ]).finally(() => clearTimeout(timer));
+    return { ...value, notes: notes ?? [] };
   }
 
   private args() {

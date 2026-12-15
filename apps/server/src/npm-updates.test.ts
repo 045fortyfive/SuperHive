@@ -239,6 +239,26 @@ describe("npm update routes", () => {
     expect((await manager.inspect(true)).notes).toEqual([]);
     expect(notes).not.toHaveBeenCalled();
   });
+  it("does not hold up the update check for more than 1.5s when GitHub is unreachable", async () => {
+    vi.useFakeTimers();
+    try {
+      const run = vi.fn(async () => JSON.stringify(info));
+      const manager = new NpmUpdateManager({ command: "node", args: ["cli"] }, "/isolated", run);
+      // 一直不回来的 GitHub
+      manager.useReleaseNotes(() => new Promise(() => undefined));
+      let done: NpmUpdateInfo | undefined;
+      void manager.checkNow().then((value) => {
+        done = value;
+      });
+      await vi.advanceTimersByTimeAsync(1_400);
+      expect(done).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(done?.notes).toEqual([]);
+      expect(done?.latest).toBe("0.4.9");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it("restores persisted progress after Server replacement and reports a dead worker without retrying", async () => {
     const directory = mkdtempSync(path.join(tmpdir(), "hive-update-manager-"));
     const run = vi.fn(async () => JSON.stringify(info));
