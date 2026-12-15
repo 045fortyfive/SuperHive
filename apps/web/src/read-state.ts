@@ -85,6 +85,20 @@ function laterTime(a: string, b: string | undefined): string {
   return b && b > a ? b : a;
 }
 
+/** 各房间「标为已看」的时间：两边逐个房间取较晚的；没变时返回原来那个 */
+export function mergeClearedAt(
+  current: Readonly<Record<string, string>>,
+  incoming: Readonly<Record<string, string>>,
+): Record<string, string> {
+  let next: Record<string, string> | undefined;
+  for (const [roomId, at] of Object.entries(incoming)) {
+    if (!(at > (current[roomId] ?? ""))) continue;
+    next ??= { ...current };
+    next[roomId] = at;
+  }
+  return next ?? (current as Record<string, string>);
+}
+
 /** 一次最多写几条看过的任务提醒：和 Server 收的上限一样，攒多了只留最近的 */
 const seenInvocationsLimit = 200;
 
@@ -101,15 +115,25 @@ export function mergeReadStateUpdates(a: ReadStateUpdate, b: ReadStateUpdate): R
           -seenInvocationsLimit,
         )
       : undefined;
+  const unseenClearedAt =
+    a.unseenClearedAt || b.unseenClearedAt
+      ? mergeClearedAt(a.unseenClearedAt ?? {}, b.unseenClearedAt ?? {})
+      : undefined;
   return {
     ...(rooms ? { rooms } : {}),
     ...(schedulesSeenAt ? { schedulesSeenAt } : {}),
     ...(seenInvocations?.length ? { seenInvocations } : {}),
+    ...(unseenClearedAt && Object.keys(unseenClearedAt).length > 0 ? { unseenClearedAt } : {}),
   };
 }
 
 function hasUpdate(update: ReadStateUpdate): boolean {
-  return Boolean(update.rooms || update.schedulesSeenAt || update.seenInvocations?.length);
+  return Boolean(
+    update.rooms ||
+    update.schedulesSeenAt ||
+    update.seenInvocations?.length ||
+    (update.unseenClearedAt && Object.keys(update.unseenClearedAt).length > 0),
+  );
 }
 
 /** 看过的任务提醒并进来：已经有的不动（返回原来那个），新的排在后面，封顶 */
@@ -125,6 +149,8 @@ function withSeen(current: ReadonlySet<string>, keys: readonly string[]): Readon
  * - 每次拉房间列表（打开页面、重连）都和 Server 对一次：两边取较大值，本地更新的写回去
  * - 看过的任务提醒（seenInvocations）：这台设备上看过的先记进来再写回 Server，别的设备推来的、
  *   对齐时读回来的也并进来；提醒那边按这份收起同一条提示和「完成未看」（见 attention-alerts）
+ * - 房间右键「标为已看」（unseenClearedAt）：记下时间，这个房间在这之前做完的在每台设备上都收起，
+ *   连这台设备不知道、只有别的设备记着的那几条也算
  */
 export function useReadState({
   base,
@@ -138,6 +164,7 @@ export function useReadState({
   const [readSeqs, setReadSeqs] = useState<Record<string, number>>({});
   const [schedulesSeenAt, setSchedulesSeenAt] = useState(storedSchedulesSeenAt);
   const [seenInvocations, setSeenInvocations] = useState<ReadonlySet<string>>(() => new Set());
+  const [unseenClearedAt, setUnseenClearedAt] = useState<Readonly<Record<string, string>>>({});
   const readSeqsRef = useRef(readSeqs);
   readSeqsRef.current = readSeqs;
   const schedulesSeenRef = useRef(schedulesSeenAt);
@@ -166,6 +193,10 @@ export function useReadState({
     if (state.seenInvocations?.length) {
       const keys = state.seenInvocations;
       setSeenInvocations((current) => withSeen(current, keys));
+    }
+    if (state.unseenClearedAt && Object.keys(state.unseenClearedAt).length > 0) {
+      const cleared = state.unseenClearedAt;
+      setUnseenClearedAt((current) => mergeClearedAt(current, cleared));
     }
   }, []);
 
@@ -222,6 +253,19 @@ export function useReadState({
       if (keys.length === 0) return;
       setSeenInvocations((current) => withSeen(current, keys));
       queue({ seenInvocations: [...keys] });
+    },
+    [queue],
+  );
+
+  /**
+   * 这些房间「标为已看」到这个时间（房间 → 时间，见 attention-alerts 的 clearRooms）：本地马上收起，
+   * 再写回 Server 推给这个人的其他网页。Server 不认未来的时间，这台设备时钟快了也只记到 Server 的现在
+   */
+  const markRoomsUnseenCleared = useCallback(
+    (cleared: Readonly<Record<string, string>>) => {
+      if (Object.keys(cleared).length === 0) return;
+      setUnseenClearedAt((current) => mergeClearedAt(current, cleared));
+      queue({ unseenClearedAt: { ...cleared } });
     },
     [queue],
   );
@@ -295,10 +339,12 @@ export function useReadState({
     readSeqs,
     schedulesSeenAt,
     seenInvocations,
+    unseenClearedAt,
     apply,
     advance,
     markSchedulesSeen,
     markInvocationsSeen,
+    markRoomsUnseenCleared,
     sync,
   };
 }
