@@ -32,6 +32,7 @@ function stubServer(initial: {
         };
         server.writes.push(body);
         server.state = {
+          ...server.state,
           rooms: mergeReadSeqs(server.state.rooms, body.rooms ?? {}),
           ...(body.schedulesSeenAt ? { schedulesSeenAt: body.schedulesSeenAt } : {}),
           ...(server.state.seenInvocations || body.seenInvocations
@@ -195,6 +196,55 @@ describe("useReadState", () => {
       expect(server.writes).toEqual([{ seenInvocations: ["a:unseen:1", "b:failed:2"] }]),
     );
     expect(result.current.seenInvocations.has("old:unseen:1")).toBe(true);
+  });
+
+  it("房间「标为已看」的时间：本地马上记下、攒一下写回，同一个房间取较晚的；推来的、对齐时读回来的并进来、不写回", async () => {
+    const server = stubServer({ rooms: {} });
+    (server.state as Record<string, unknown>).unseenClearedAt = {
+      old: "2026-11-28T00:00:00.000Z",
+    };
+    const { result } = render();
+    act(() => result.current.markRoomsUnseenCleared({ a: "2026-12-16T03:00:00.000Z" }));
+    act(() =>
+      result.current.markRoomsUnseenCleared({
+        a: "2026-12-16T02:00:00.000Z",
+        b: "2026-12-16T03:01:00.000Z",
+      }),
+    );
+    expect(result.current.unseenClearedAt).toEqual({
+      a: "2026-12-16T03:00:00.000Z",
+      b: "2026-12-16T03:01:00.000Z",
+    });
+    await act(() => vi.advanceTimersByTimeAsync(500));
+    expect(server.writes).toEqual([
+      { unseenClearedAt: { a: "2026-12-16T03:00:00.000Z", b: "2026-12-16T03:01:00.000Z" } },
+    ]);
+    // 别的设备推来的：更早的不动（还是原来那一份），更晚的跟着走
+    const before = result.current.unseenClearedAt;
+    act(() =>
+      result.current.apply({ rooms: {}, unseenClearedAt: { a: "2026-12-16T01:00:00.000Z" } }),
+    );
+    expect(result.current.unseenClearedAt).toBe(before);
+    act(() =>
+      result.current.apply({ rooms: {}, unseenClearedAt: { a: "2026-12-16T03:05:00.000Z" } }),
+    );
+    expect(result.current.unseenClearedAt.a).toBe("2026-12-16T03:05:00.000Z");
+    // 重连对齐：Server 上记着的读回来，不写回
+    await act(() => result.current.sync([]));
+    expect(result.current.unseenClearedAt.old).toBe("2026-11-28T00:00:00.000Z");
+    await act(() => vi.advanceTimersByTimeAsync(500));
+    expect(server.writes).toHaveLength(1);
+  });
+
+  it("合并两次要写的：各房间「标为已看」取较晚的", () => {
+    expect(
+      mergeReadStateUpdates(
+        { unseenClearedAt: { a: "2026-12-16T03:00:00.000Z" } },
+        { unseenClearedAt: { a: "2026-12-16T02:00:00.000Z", b: "2026-12-16T01:00:00.000Z" } },
+      ),
+    ).toEqual({
+      unseenClearedAt: { a: "2026-12-16T03:00:00.000Z", b: "2026-12-16T01:00:00.000Z" },
+    });
   });
 
   it("打开定时任务面板的时间也写回 Server，推来更晚的跟着更新", async () => {

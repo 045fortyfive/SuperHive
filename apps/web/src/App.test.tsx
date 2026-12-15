@@ -7367,6 +7367,187 @@ describe("App mention autocomplete", () => {
     expect(screen.getByRole("img", { name: "# frontend：1 个任务做完了，还没看" })).toBeTruthy();
   });
 
+  it("侧栏 ✓：悬停写清谁做完了；点 ✓ 跳到最早那条回复、再点跳下一条，跳过去不算看过；右键「标为已看」一次清掉、同步到别的设备（rd-mini #1494）", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("superhive.username", "Alice");
+    localStorage.setItem("superhive.notify-prompt-dismissed", "true");
+    const now = Date.now();
+    const iso = (ms: number) => new Date(ms).toISOString();
+    const ids = {
+      a: "00000000-0000-4000-8000-000000000301",
+      b: "00000000-0000-4000-8000-000000000302",
+      c: "00000000-0000-4000-8000-000000000303",
+    };
+    const reply = (key: keyof typeof ids) => ids[key].replace(/03(0\d)$/, "05$1");
+    const self = participant("00000000-0000-4000-8000-000000000001", "Alice", "human");
+    const trigger = "00000000-0000-4000-8000-000000000201";
+    const task = (
+      key: keyof typeof ids,
+      status: Invocation["status"],
+      finishedAgoMs = 0,
+    ): Invocation =>
+      ({
+        id: ids[key],
+        roomId: "frontend",
+        messageId: trigger,
+        agentId: "00000000-0000-4000-8000-000000000105",
+        agentName: `agent-${key}`,
+        requesterName: "Alice",
+        requesterType: "human",
+        status,
+        attempts: 1,
+        createdAt: iso(now - 600_000),
+        updatedAt: iso(now - finishedAgoMs),
+        ...(status === "completed"
+          ? { finishedAt: iso(now - finishedAgoMs), replyMessageId: reply(key) }
+          : {}),
+      }) as Invocation;
+    crossRoom.invocations = [task("a", "running"), task("b", "running"), task("c", "running")];
+    render(<App />);
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const socket = FakeWebSocket.instances[0]!;
+    act(() => socket.open());
+    act(() =>
+      socket.serverEvent({
+        type: "room.snapshot",
+        self,
+        participants: [],
+        messages: [],
+        latestSeq: 0,
+      }),
+    );
+    expect(await screen.findByRole("img", { name: "# frontend：3 个任务进行中" })).toBeTruthy();
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    // b 最早做完，a 其次
+    act(() => {
+      socket.serverEvent({
+        type: "invocation.updated",
+        invocation: task("b", "completed", 60_000),
+      });
+      socket.serverEvent({
+        type: "invocation.updated",
+        invocation: task("a", "completed", 30_000),
+      });
+    });
+    const mark = await screen.findByRole("img", { name: "# frontend：2 个任务做完了，还没看" });
+    // 绿底的勾后面跟条数，不再是贴在一起的「✓2」
+    expect(mark.querySelector("svg")).toBeTruthy();
+    expect(mark.textContent).toBe("2");
+    await user.hover(mark);
+    const tip = await screen.findByRole("tooltip");
+    expect(within(tip).getByText("agent-b、agent-a 做完了 2 个任务，你还没看结果")).toBeTruthy();
+    expect(
+      within(tip).getByText(
+        "点 ✓ 从最早那条看起，再点跳下一条。回复在屏幕上停一会儿就算看过，也可以右键「标为已看」",
+      ),
+    ).toBeTruthy();
+    await user.unhover(mark);
+
+    // 有 ✓ 的房间右键才有「标为已看」
+    const roomsPanel = screen.getByLabelText("房间列表");
+    fireEvent.contextMenu(within(roomsPanel).getByText("# general"), { clientX: 40, clientY: 80 });
+    expect(
+      within(screen.getByRole("menu", { name: "# general" })).queryByRole("menuitem", {
+        name: /标为已看/,
+      }),
+    ).toBeNull();
+    await user.keyboard("{Escape}");
+
+    // 别的设备上 45 秒前标为已看：b 在那之前做完，这台也收起；a 在那之后，照旧挂着
+    act(() =>
+      socket.serverEvent({
+        type: "read-state.changed",
+        rooms: {},
+        unseenClearedAt: { frontend: iso(now - 45_000) },
+      }),
+    );
+    expect(
+      await screen.findByRole("img", { name: "# frontend：1 个任务做完了，还没看" }),
+    ).toBeTruthy();
+    act(() =>
+      socket.serverEvent({
+        type: "invocation.updated",
+        invocation: task("c", "completed", 10_000),
+      }),
+    );
+    const marked = await screen.findByRole("img", { name: "# frontend：2 个任务做完了，还没看" });
+
+    // 点 ✓：切到那个房间、跳到最早那条（a）的回复并闪一下；不算看过，不写已读状态
+    await user.click(marked);
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(2));
+    const roomSocket = FakeWebSocket.instances[1]!;
+    act(() => roomSocket.open());
+    const message = (id: string, seq: number, content: string): ChatMessage =>
+      ({
+        id,
+        roomId: "frontend",
+        seq,
+        senderId: self.id,
+        senderName: "Alice",
+        senderType: "human",
+        content,
+        mentions: [],
+        traceId: "00000000-0000-4000-8000-0000000000f1",
+        hopCount: 0,
+        createdAt: iso(now - 600_000),
+      }) as ChatMessage;
+    act(() =>
+      roomSocket.serverEvent({
+        type: "room.snapshot",
+        self: { ...self, roomId: "frontend" },
+        participants: [],
+        messages: [
+          message(trigger, 1, "@agent-a @agent-c 看一下"),
+          message(reply("a"), 2, "a 的结果"),
+          message(reply("c"), 3, "c 的结果"),
+        ],
+        latestSeq: 3,
+      }),
+    );
+    const highlighted = (id: string) =>
+      document
+        .querySelector(".message-list")
+        ?.shadowRoot?.querySelector(`[data-message-id="${id}"]`)
+        ?.classList.contains("highlighted");
+    await waitFor(() => expect(highlighted(reply("a"))).toBe(true));
+    expect(await screen.findByText("做完了还没看的第 1/2 条：agent-a · # frontend")).toBeTruthy();
+    // 再点跳下一条
+    await user.click(screen.getByRole("img", { name: "# frontend：2 个任务做完了，还没看" }));
+    await waitFor(() => expect(highlighted(reply("c"))).toBe(true));
+    expect(await screen.findByText("做完了还没看的第 2/2 条：agent-c · # frontend")).toBeTruthy();
+    expect(screen.getByRole("img", { name: "# frontend：2 个任务做完了，还没看" })).toBeTruthy();
+    expect(
+      crossRoom.readStateWrites.some(
+        (write) => (write as { seenInvocations?: string[] }).seenInvocations,
+      ),
+    ).toBe(false);
+
+    // 右键「标为已看」：一次清掉，按条和时间一起写回 Server，别的设备跟着收起
+    fireEvent.contextMenu(within(roomsPanel).getByText("# frontend"), {
+      clientX: 40,
+      clientY: 80,
+    });
+    fireEvent.click(
+      within(screen.getByRole("menu", { name: "# frontend" })).getByRole("menuitem", {
+        name: /^标为已看\s*2 个做完的任务$/,
+      }),
+    );
+    expect(screen.queryByRole("img", { name: /个任务做完了，还没看/ })).toBeNull();
+    await waitFor(() =>
+      expect(
+        crossRoom.readStateWrites.find(
+          (write) => (write as { unseenClearedAt?: unknown }).unseenClearedAt,
+        ),
+      ).toBeTruthy(),
+    );
+    const write = crossRoom.readStateWrites.find(
+      (item) => (item as { unseenClearedAt?: unknown }).unseenClearedAt,
+    ) as { seenInvocations: string[]; unseenClearedAt: Record<string, string> };
+    expect([...write.seenInvocations].sort()).toEqual([`${ids.a}:unseen:1`, `${ids.c}:unseen:1`]);
+    expect(Object.keys(write.unseenClearedAt)).toEqual(["frontend"]);
+    expect(write.unseenClearedAt.frontend! >= iso(now - 10_000)).toBe(true);
+  });
+
   it("walks a first-time owner through connecting an agent, notifications and IM", async () => {
     const user = userEvent.setup();
     render(<App />);

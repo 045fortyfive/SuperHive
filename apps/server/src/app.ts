@@ -11073,6 +11073,30 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     }
   }
 
+  function unseenClearedKey(reader: string): string {
+    return `unseen-cleared-at:${reader}`;
+  }
+
+  /**
+   * 各房间右键「标为已看」的时间：房间 → 时间。只留 3 天内的，和看过的任务提醒一样：
+   * 「完成未看」本来就只留 3 天，再早的时间收不掉什么
+   */
+  function readUnseenCleared(reader: string, now: number): Record<string, string> {
+    try {
+      const raw = JSON.parse(database.getSetting(unseenClearedKey(reader)) ?? "{}") as unknown;
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+      const cutoff = now - seenInvocationsMaxAgeMs;
+      return Object.fromEntries(
+        Object.entries(raw as Record<string, unknown>).filter(
+          (entry): entry is [string, string] =>
+            typeof entry[1] === "string" && Date.parse(entry[1]) > cutoff,
+        ),
+      );
+    } catch {
+      return {};
+    }
+  }
+
   /** 推给同一个人开着的所有网页（Agent 用不上，不发） */
   function sendReadState(reader: string, event: ServerEvent): void {
     for (const connection of connections) {
@@ -11093,10 +11117,16 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     );
     const schedulesSeenAt = database.getSetting(schedulesSeenKey(reader));
     const seenInvocations = [...readSeenInvocations(reader, clock()).keys()];
+    const unseenClearedAt = Object.fromEntries(
+      Object.entries(readUnseenCleared(reader, clock())).filter(([roomId]) =>
+        canAccessRoom(principal, roomId),
+      ),
+    );
     return {
       rooms,
       ...(schedulesSeenAt ? { schedulesSeenAt } : {}),
       ...(seenInvocations.length > 0 ? { seenInvocations } : {}),
+      ...(Object.keys(unseenClearedAt).length > 0 ? { unseenClearedAt } : {}),
     };
   });
 
@@ -11144,12 +11174,30 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         seenInvocations = added;
       }
     }
+    // 房间「标为已看」的时间只进不退；和上面一样不认未来的时间，免得之后做完的也算看过
+    let unseenClearedAt: Record<string, string> | undefined;
+    const clearing = Object.entries(body.data.unseenClearedAt ?? {}).filter(([roomId]) =>
+      canAccessRoom(principal, roomId),
+    );
+    if (clearing.length > 0) {
+      const cleared = readUnseenCleared(reader, clock());
+      const advanced: Record<string, string> = {};
+      for (const [roomId, at] of clearing) {
+        const requested = new Date(Math.min(Date.parse(at), clock())).toISOString();
+        if (requested > (cleared[roomId] ?? "")) advanced[roomId] = requested;
+      }
+      if (Object.keys(advanced).length > 0) {
+        database.setSetting(unseenClearedKey(reader), JSON.stringify({ ...cleared, ...advanced }));
+        unseenClearedAt = advanced;
+      }
+    }
     const changed = {
       rooms,
       ...(schedulesSeenAt ? { schedulesSeenAt } : {}),
       ...(seenInvocations ? { seenInvocations } : {}),
+      ...(unseenClearedAt ? { unseenClearedAt } : {}),
     };
-    if (Object.keys(rooms).length > 0 || schedulesSeenAt || seenInvocations) {
+    if (Object.keys(rooms).length > 0 || schedulesSeenAt || seenInvocations || unseenClearedAt) {
       sendReadState(reader, { type: "read-state.changed", ...changed });
     }
     return changed;

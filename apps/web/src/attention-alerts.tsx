@@ -225,6 +225,20 @@ function matchesAttentionAgent(invocation: Invocation, agent: string | undefined
   return !agent || invocation.agentName.toLocaleLowerCase() === agent.toLocaleLowerCase();
 }
 
+/** 一条调用是什么时候做完的：「完成未看」按它排先后、和房间「标为已看」的时间比 */
+function finishedTime(invocation: Invocation): string {
+  return invocation.finishedAt ?? invocation.updatedAt;
+}
+
+/** 这条做完的在房间「标为已看」之前：哪台设备上点的都算看过 */
+function clearedBefore(
+  invocation: Invocation,
+  clearedAt: Readonly<Record<string, string>> | undefined,
+): boolean {
+  const at = clearedAt?.[invocation.roomId];
+  return Boolean(at && finishedTime(invocation) <= at);
+}
+
 /**
  * 对话流里要盯着看的一条：完成类提醒对应的结果。有回复的看回复那条消息，没有回复的看触发消息下面那条调用状态
  * （见 seen-on-screen.ts）
@@ -242,6 +256,8 @@ export function useAttention({
   onOpen,
   seen,
   onSeen,
+  clearedAt,
+  onClearRooms,
 }: {
   username: string;
   isOwner: boolean;
@@ -256,6 +272,10 @@ export function useAttention({
   seen?: ReadonlySet<string>;
   /** 这台设备上看过了这些完成类提醒：记进已读状态，同步给这个人的其他设备 */
   onSeen?: (keys: string[]) => void;
+  /** 各房间「标为已看」的时间（已读状态里的，含别的设备上点的）：这之前做完的都算看过 */
+  clearedAt?: Readonly<Record<string, string>>;
+  /** 这台设备上把这些房间标为已看（房间 → 时间）：记进已读状态，同步给这个人的其他设备 */
+  onClearRooms?: (cleared: Record<string, string>) => void;
 }) {
   const [unseen, setUnseen] = useState(() => loadUnseen(username));
   const [toasts, setToasts] = useState<AttentionToast[]>([]);
@@ -276,6 +296,8 @@ export function useAttention({
     messages,
     seen,
     onSeen,
+    clearedAt,
+    onClearRooms,
   });
   latest.current = {
     username,
@@ -288,6 +310,8 @@ export function useAttention({
     messages,
     seen,
     onSeen,
+    clearedAt,
+    onClearRooms,
   };
 
   useEffect(() => setUnseen(loadUnseen(username)), [username]);
@@ -418,6 +442,47 @@ export function useAttention({
   toastsRef.current = toasts;
   const unseenRef = useRef(unseen);
   unseenRef.current = unseen;
+
+  // 房间「标为已看」（这台设备点的、别的设备推来的）：那个房间在这之前做完的「完成未看」和同一条的完成提示一起收起，
+  // 别的设备上点的时候不知道这台记着的哪几条也一样。失败、结果未知不算做完，照旧留着等人处理
+  useEffect(() => {
+    if (!clearedAt) return;
+    const keys = new Set<string>();
+    for (const invocation of unseenRef.current.values()) {
+      if (clearedBefore(invocation, clearedAt)) keys.add(alertKey("unseen", invocation));
+    }
+    for (const toast of toastsRef.current) {
+      if (toast.kind === "unseen" && clearedBefore(toast.invocation, clearedAt))
+        keys.add(alertKey("unseen", toast.invocation));
+    }
+    forgetSeen(keys);
+  }, [clearedAt, forgetSeen]);
+
+  /**
+   * 房间右键「标为已看」、分组「全部标为已看」：这些房间的「完成未看」一次收起，按条记进已读状态，
+   * 再记下标为已看的时间，别的设备上记着、这台不知道的那几条也一起收起。
+   * 时间取现在和这个房间最后一条做完的里较晚的：这台设备时钟慢了也盖得住它看到的那些
+   */
+  const clearRooms = useCallback(
+    (roomIds: readonly string[]) => {
+      if (roomIds.length === 0) return;
+      const rooms = new Set(roomIds);
+      const now = new Date().toISOString();
+      const cleared: Record<string, string> = Object.fromEntries(
+        roomIds.map((roomId) => [roomId, now]),
+      );
+      const keys: string[] = [];
+      for (const invocation of unseenRef.current.values()) {
+        if (!rooms.has(invocation.roomId)) continue;
+        keys.push(alertKey("unseen", invocation));
+        const at = finishedTime(invocation);
+        if (at > cleared[invocation.roomId]!) cleared[invocation.roomId] = at;
+      }
+      markSeen(keys);
+      latest.current.onClearRooms?.(cleared);
+    },
+    [markSeen],
+  );
 
   /** 这些提示收起时一起算看过的：完成类的提示，加上同一条调用的「完成未看」 */
   const seenKeysOf = useCallback((items: readonly AttentionToast[]) => {
@@ -634,8 +699,9 @@ export function useAttention({
       if (kind === "unseen" && invocation.detailText?.key === "invocation.answered")
         kind = undefined;
       if (!kind || !concernsMe(invocation, { username, isOwner }, kind)) return;
-      // 别的设备上已经看过这一条（推送先到了）：不再提醒
+      // 别的设备上已经看过这一条（推送先到了），或者它在房间「标为已看」之前就做完了：不再提醒
       if (!waitsForHuman(kind) && latest.current.seen?.has(alertKey(kind, invocation))) return;
+      if (kind === "unseen" && clearedBefore(invocation, latest.current.clearedAt)) return;
       if (kind === "unseen") {
         if (pageLooking() && invocation.roomId === currentRoomId) return;
         setUnseen((current) => {
@@ -666,13 +732,23 @@ export function useAttention({
     () => attentionByRoom(items.filter((item) => item.kind !== "unseen")),
     [items],
   );
-  const unseenByRoom = useMemo(() => {
-    const counts = new Map<string, number>();
+  /** 各房间做完了你还没看的，最早做完的在前：侧栏 ✓ 的悬停说明写是谁做完的，点 ✓ 从最早那条跳起 */
+  const unseenItemsByRoom = useMemo(() => {
+    const rooms = new Map<string, Invocation[]>();
     for (const item of items) {
-      if (item.kind === "unseen") counts.set(item.roomId, (counts.get(item.roomId) ?? 0) + 1);
+      if (item.kind !== "unseen") continue;
+      const list = rooms.get(item.roomId);
+      if (list) list.push(item.invocation);
+      else rooms.set(item.roomId, [item.invocation]);
     }
-    return counts;
+    for (const list of rooms.values())
+      list.sort((a, b) => finishedTime(a).localeCompare(finishedTime(b)));
+    return rooms;
   }, [items]);
+  const unseenByRoom = useMemo(
+    () => new Map([...unseenItemsByRoom].map(([roomId, list]) => [roomId, list.length])),
+    [unseenItemsByRoom],
+  );
   const visibleToasts = useMemo(
     () => toasts.filter((toast) => includes(toast.invocation, toast.kind)),
     [toasts, includes],
@@ -703,6 +779,8 @@ export function useAttention({
     filteredOut: scoped.length - items.length,
     byRoom,
     unseenByRoom,
+    unseenItemsByRoom,
+    clearRooms,
     markRoomsSeen,
     observe,
     seed,

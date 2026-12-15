@@ -149,6 +149,13 @@ import { BrowserNotificationPermission, browserNotificationPermission } from "./
 import { systemNoticeSource } from "./system-notify";
 import { AgentAccessMode, AgentSetupStep, agentCommandFor } from "./agent-setup";
 import { DragDotsGlyph, PinGlyph, Icon } from "./app-icons";
+import {
+  UnseenDoneMark,
+  isUnseenDoneClick,
+  nextUnseenDone,
+  unseenDoneHint,
+  unseenDoneTitle,
+} from "./unseen-done";
 import { serverBase } from "./server-base";
 import {
   lanBlocksSharing,
@@ -954,6 +961,8 @@ export function App({
   }, []);
 
   const [gotoNotice, setGotoNotice] = useState<string>();
+  /** 上一次点侧栏 ✓ 跳到了哪一条：短时间内再点同一处跳下一条（见 openUnseenDone） */
+  const lastUnseenJumpRef = useRef<{ key: string; id: string; at: number } | undefined>(undefined);
   // 跨房间的提及、任务、定时、进展；放在房间工作区前面：成员名旁的计时要用在办调用
   const {
     mentionMessages,
@@ -1903,6 +1912,8 @@ export function App({
     },
     seen: readState.seenInvocations,
     onSeen: readState.markInvocationsSeen,
+    clearedAt: readState.unseenClearedAt,
+    onClearRooms: readState.markRoomsUnseenCleared,
   });
   // 这个页面开在桌面端「别人的服务器」窗口里时，把房间汇报给主进程：本机侧栏据此列出别人的房间
   // （见 desktop-rooms-report.ts；在浏览器里打开时没有人听）。等你处理的数用 attention.byRoom，
@@ -2216,12 +2227,45 @@ export function App({
   function roomStatusOf(room: RoomSummary): RoomRowStatus {
     if (room.archivedAt) return { running: 0, attention: 0, unseenDone: 0, unread: false };
     const counts = roomTaskCounts.get(room.id);
+    const unseen = attention.unseenItemsByRoom.get(room.id) ?? [];
     return {
       running: counts?.running ?? 0,
       attention: attention.byRoom.get(room.id)?.count ?? 0,
-      unseenDone: attention.unseenByRoom.get(room.id) ?? 0,
+      unseenDone: unseen.length,
+      unseenAgents: unseen.map((invocation) => invocation.agentName),
       unread: room.id !== viewingRoomId && roomHasUnread(room, readSeqs),
     };
+  }
+
+  /**
+   * 点了侧栏的 ✓：跳到这些房间里最早做完、你还没看的那条回复并闪一下；短时间内再点同一处，跳下一条。
+   * 只是跳过去，不算看过：回复在屏幕上停够时间才算（见 seen-on-screen.ts），✓ 跟着减
+   */
+  function openUnseenDone(roomIds: readonly string[]) {
+    const key = [...roomIds].sort().join(" ");
+    const last = lastUnseenJumpRef.current;
+    const next = nextUnseenDone(
+      roomIds.flatMap((roomId) => attention.unseenItemsByRoom.get(roomId) ?? []),
+      last?.key === key && Date.now() - last.at < 30_000 ? last.id : undefined,
+    );
+    if (!next) {
+      if (roomIds.length === 1) switchRoom(roomIds[0]!);
+      return;
+    }
+    const { invocation, index, total } = next;
+    lastUnseenJumpRef.current = { key, id: invocation.id, at: Date.now() };
+    if (total > 1) {
+      setGotoNotice(
+        t("做完了还没看的第 {0}/{1} 条：{2} · # {3}", {
+          0: index + 1,
+          1: total,
+          2: invocation.agentName,
+          3: roomNameOf(invocation.roomId),
+        }),
+      );
+    }
+    locateAttention(invocation, taskMessageSeq(invocation));
+    switchRoom(invocation.roomId);
   }
 
   /** 房间右键：打开、复制链接 / ID、标为已读、调整顺序、管理 */
@@ -2253,7 +2297,14 @@ export function App({
             className="room-item-main"
             aria-current={room.id === viewingRoomId}
             {...(pinned ? { "aria-keyshortcuts": "Alt+ArrowUp Alt+ArrowDown" } : {})}
-            onClick={() => switchRoom(room.id)}
+            onClick={(event) => {
+              // 点的是 ✓：跳到这个房间最早那条没看的回复；点别处照旧只切房间
+              if (status.unseenDone > 0 && !status.attention && isUnseenDoneClick(event)) {
+                openUnseenDone([room.id]);
+                return;
+              }
+              switchRoom(room.id);
+            }}
           >
             <span className="room-item-label">
               <span className="room-item-title">
@@ -2315,17 +2366,17 @@ export function App({
                     </Tooltip>
                   ) : (
                     unseenDone > 0 && (
-                      <Tooltip content={t("{0} 个任务做完了，你还没看", { 0: unseenDone })}>
-                        <span
-                          className="room-task done"
-                          role="img"
-                          aria-label={t("# {0}：{1} 个任务做完了，还没看", {
+                      <Tooltip
+                        title={unseenDoneTitle(status.unseenAgents ?? [])}
+                        content={unseenDoneHint(unseenDone)}
+                      >
+                        <UnseenDoneMark
+                          count={unseenDone}
+                          label={t("# {0}：{1} 个任务做完了，还没看", {
                             0: room.name,
                             1: unseenDone,
                           })}
-                        >
-                          ✓{unseenDone > 1 && unseenDone}
-                        </span>
+                        />
                       </Tooltip>
                     )
                   )}
@@ -2394,6 +2445,17 @@ export function App({
           disabled: !roomHasUnread(room, readSeqs) || room.id === viewingRoomId,
           onSelect: () => markRoomReadNow(room),
         },
+        // 侧栏这一行有 ✓（做完了你还没看）时才有：一次清掉这个房间的，你的其他设备上也一起收起
+        ...(roomStatusOf(room).unseenDone > 0
+          ? [
+              {
+                label: t("标为已看"),
+                // 和上面的「标为已读」分开：这一项清的是 ✓，不是未读消息
+                hint: t("{0} 个做完的任务", { 0: roomStatusOf(room).unseenDone }),
+                onSelect: () => attention.clearRooms([room.id]),
+              },
+            ]
+          : []),
         "separator",
         {
           label: t("复制房间链接"),
@@ -2660,6 +2722,7 @@ export function App({
     const unread = group.rooms.filter(
       (room) => room.id !== viewingRoomId && roomHasUnread(room, readSeqs),
     );
+    const unseenDone = group.rooms.filter((room) => roomStatusOf(room).unseenDone > 0);
     setContextMenu({
       ...(anchor ? anchoredMenuPoint(anchor) : contextMenuPoint(event)),
       title: group.label,
@@ -2670,6 +2733,18 @@ export function App({
           disabled: unread.length === 0,
           onSelect: () => markRoomReadNow(...unread),
         },
+        // 组里有房间挂着 ✓ 时才有：一次清掉这些房间做完没看的
+        ...(unseenDone.length > 0
+          ? [
+              {
+                label: t("全部标为已看"),
+                hint: t("{0} 个做完的任务", {
+                  0: unseenDone.reduce((sum, room) => sum + roomStatusOf(room).unseenDone, 0),
+                }),
+                onSelect: () => attention.clearRooms(unseenDone.map((room) => room.id)),
+              },
+            ]
+          : []),
         ...(isOwner
           ? [
               "separator" as const,
@@ -3250,6 +3325,7 @@ export function App({
           roomNameOf={roomNameOf}
           roomReorder={roomReorder}
           roomStatusOf={roomStatusOf}
+          openUnseenDone={openUnseenDone}
           roomsCloseRef={roomsCloseRef}
           remote={{
             ...remote,

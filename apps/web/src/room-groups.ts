@@ -113,6 +113,8 @@ export type RoomRowStatus = {
   running: number;
   attention: number;
   unseenDone: number;
+  /** 做完没看的是哪些 Agent 做的：每条一个名字，最早做完的在前，✓ 的悬停说明用 */
+  unseenAgents?: readonly string[];
   unread: boolean;
 };
 
@@ -121,13 +123,21 @@ export function summarizeRoomGroup(statuses: readonly RoomRowStatus[]): {
   running: number;
   attention: number;
   unseenDone: number;
+  unseenAgents: string[];
   unread: number;
 } {
-  const summary = { running: 0, attention: 0, unseenDone: 0, unread: 0 };
+  const summary = {
+    running: 0,
+    attention: 0,
+    unseenDone: 0,
+    unseenAgents: [] as string[],
+    unread: 0,
+  };
   for (const status of statuses) {
     summary.running += status.running;
     summary.attention += status.attention;
     summary.unseenDone += status.unseenDone;
+    summary.unseenAgents.push(...(status.unseenAgents ?? []));
     if (status.unread) summary.unread += 1;
   }
   return summary;

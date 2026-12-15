@@ -281,6 +281,82 @@ describe("已读状态存在 Server，跟着人走", () => {
     expect(kept.at(-1)).toBe("k299");
   });
 
+  it("房间「标为已看」的时间跟着人走：只进不退，不认未来时间，访客只能记自己的房间，3 天后丢掉", async () => {
+    const { api, join, guest, advance, nowIso } = await start();
+    await api("POST", "/api/rooms", { name: "secret" });
+    const deviceA = await join("rd", "general");
+    const deviceB = await join("rd", "general");
+    const clearedAt = nowIso();
+
+    const saved = await api("PUT", "/api/read-state", {
+      unseenClearedAt: { general: clearedAt },
+    });
+    expect(saved.body).toEqual({ rooms: {}, unseenClearedAt: { general: clearedAt } });
+    // 同一个人的另一台设备马上收到，据此收起这个房间在这之前做完的
+    expect(await deviceB.next(isReadState)).toEqual({
+      type: "read-state.changed",
+      rooms: {},
+      unseenClearedAt: { general: clearedAt },
+    });
+    await deviceA.next(isReadState);
+    deviceB.events.length = 0;
+
+    // 更早的、相同的不动，不推送
+    const earlier = new Date(Date.parse(clearedAt) - 60_000).toISOString();
+    expect(
+      (await api("PUT", "/api/read-state", { unseenClearedAt: { general: earlier } })).body,
+    ).toEqual({ rooms: {} });
+    expect(
+      (await api("PUT", "/api/read-state", { unseenClearedAt: { general: clearedAt } })).body,
+    ).toEqual({ rooms: {} });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(deviceB.events.filter(isReadState)).toEqual([]);
+
+    // 设备时钟快了：按 Server 现在的时间记，之后才做完的不会被算成看过
+    advance(1_000);
+    const future = new Date(Date.parse(clearedAt) + 86_400_000).toISOString();
+    expect(
+      (
+        await api("PUT", "/api/read-state", {
+          unseenClearedAt: { general: future, secret: clearedAt },
+        })
+      ).body,
+    ).toEqual({ rooms: {}, unseenClearedAt: { general: nowIso(), secret: clearedAt } });
+    expect((await api("GET", "/api/read-state")).body).toEqual({
+      rooms: {},
+      unseenClearedAt: { general: nowIso(), secret: clearedAt },
+    });
+
+    // 访客各记各的，进不去的房间不收
+    const alice = await guest("alice");
+    expect((await api("GET", "/api/read-state", undefined, alice.headers)).body).toEqual({
+      rooms: {},
+    });
+    expect(
+      (
+        await api(
+          "PUT",
+          "/api/read-state",
+          { unseenClearedAt: { general: nowIso(), secret: nowIso() } },
+          alice.headers,
+        )
+      ).body,
+    ).toEqual({ rooms: {}, unseenClearedAt: { general: nowIso() } });
+    expect((await api("GET", "/api/read-state", undefined, alice.headers)).body).toEqual({
+      rooms: {},
+      unseenClearedAt: { general: nowIso() },
+    });
+
+    // 不是时间的不收
+    expect(
+      (await api("PUT", "/api/read-state", { unseenClearedAt: { general: "昨天" } })).status,
+    ).toBe(400);
+
+    // 3 天前的丢掉：「完成未看」本来就只留 3 天
+    advance(3 * 24 * 60 * 60_000 + 1);
+    expect((await api("GET", "/api/read-state")).body).toEqual({ rooms: {} });
+  });
+
   it("定时任务面板的「看过」时间也跟着人走，只进不退，不认未来时间", async () => {
     const { api, join, advance, nowIso } = await start();
     const device = await join("rd");

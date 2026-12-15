@@ -927,8 +927,42 @@ describe("sidebar 飞书房间分组", () => {
       />,
     );
     const toggle = screen.getByRole("button", { name: /^飞书，3 个房间/ });
-    expect(toggle.querySelector(".room-task.done")?.textContent).toBe("✓2");
-    expect(toggle.getAttribute("aria-label")).toBe("飞书，3 个房间，2 个任务做完了，你还没看");
+    // 绿底的勾后面跟条数，勾是图标不是字
+    const mark = toggle.querySelector(".room-task.done");
+    expect(mark?.querySelector("svg")).not.toBeNull();
+    expect(mark?.textContent).toBe("2");
+    expect(toggle.getAttribute("aria-label")).toBe("飞书，3 个房间，2 个任务做完了，你还没看结果");
+  });
+
+  it("折叠的组头上的 ✓ 写清是谁做完的；点 ✓ 跳到藏起来的房间里没看的，点别处照旧展开", () => {
+    localStorage.setItem("superhive.room-groups-collapsed", '["feishu"]');
+    const openUnseenDone = vi.fn();
+    render(
+      <RoomSidebar
+        {...props({
+          renderRoomItem,
+          openUnseenDone,
+          roomStatusOf: (item) =>
+            item.id === "ddd"
+              ? { ...idle, unseenDone: 2, unseenAgents: ["codex", "claude"] }
+              : item.id === "zbot"
+                ? { ...idle, unseenDone: 1, unseenAgents: ["codex"] }
+                : idle,
+          sidebarRooms: entries(others),
+        })}
+      />,
+    );
+    const toggle = screen.getByRole("button", { name: /^飞书，3 个房间/ });
+    expect(toggle.getAttribute("aria-label")).toBe(
+      "飞书，3 个房间，codex、claude 做完了 3 个任务，你还没看结果",
+    );
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggle.querySelector(".room-task.done svg")!);
+    expect(openUnseenDone).toHaveBeenCalledWith(["zbot", "ddd"]);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggle.querySelector(".room-group-name")!);
+    expect(openUnseenDone).toHaveBeenCalledTimes(1);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
   });
 
   it("组放在跟着鼠标冻结顺序的那个列表里：停在飞书房间上时，新消息也不会把它们顶走", () => {

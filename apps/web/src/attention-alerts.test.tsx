@@ -822,3 +822,121 @@ describe("完成类提醒真看到了才收起（rd #12422）", () => {
     );
   });
 });
+
+describe("房间「标为已看」（rd-mini #1494）", () => {
+  const room = "frontend";
+  const done = (index: number, finishedAt: string, roomId = room) =>
+    ({
+      ...toast(index).invocation,
+      roomId,
+      agentName: `agent-${index}`,
+      replyMessageId: `reply-${index}`,
+      finishedAt,
+    }) as Invocation;
+  const running = (index: number, roomId = room) =>
+    ({ ...done(index, at, roomId), status: "running" }) as Invocation;
+  const key = (index: number) => `${toast(index).invocation.id}:unseen:1`;
+  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+
+  type Props = { clearedAt?: Record<string, string> };
+  function mount() {
+    localStorage.clear();
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const onSeen = vi.fn();
+    const onClearRooms = vi.fn();
+    const hook = renderHook(
+      ({ clearedAt }: Props) =>
+        useAttention({
+          username: "Alice",
+          isOwner: true,
+          currentRoomId: "general",
+          activeInvocations: new Map(),
+          preferences: { delivery: "page", sound: false },
+          roomName: (id) => id,
+          onOpen: vi.fn(),
+          onSeen,
+          ...(clearedAt ? { clearedAt } : {}),
+          onClearRooms,
+        }),
+      { initialProps: {} as Props },
+    );
+    // frontend 做完了三条（最早的是 agent-2），别的房间做完了一条
+    act(() => {
+      hook.result.current.seed([running(1), running(2), running(3), running(4, "backend")]);
+      hook.result.current.observe(done(1, minutesAgo(5)));
+      hook.result.current.observe(done(2, minutesAgo(9)));
+      hook.result.current.observe(done(3, minutesAgo(1)));
+      hook.result.current.observe(done(4, minutesAgo(2), "backend"));
+    });
+    return { hook, onSeen, onClearRooms };
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
+  it("按做完的先后列出是谁做的，侧栏 ✓ 的说明和点 ✓ 从最早那条起都用它", () => {
+    const { hook } = mount();
+    expect(hook.result.current.unseenItemsByRoom.get(room)?.map((item) => item.agentName)).toEqual([
+      "agent-2",
+      "agent-1",
+      "agent-3",
+    ]);
+    expect(hook.result.current.unseenByRoom.get(room)).toBe(3);
+    expect(hook.result.current.unseenByRoom.get("backend")).toBe(1);
+  });
+
+  it("一次清掉这个房间的：「完成未看」和完成提示都收起，按条记进已读状态，再记下时间；别的房间不动", () => {
+    const { hook, onSeen, onClearRooms } = mount();
+    const before = new Date().toISOString();
+    act(() => hook.result.current.clearRooms([room]));
+    expect(hook.result.current.unseenByRoom.get(room)).toBeUndefined();
+    expect(hook.result.current.unseenByRoom.get("backend")).toBe(1);
+    expect(hook.result.current.toasts.map((item) => item.invocation.agentName)).toEqual([
+      "agent-4",
+    ]);
+    expect([...(onSeen.mock.lastCall?.[0] ?? [])].sort()).toEqual([key(1), key(2), key(3)].sort());
+    expect(onClearRooms).toHaveBeenCalledTimes(1);
+    const cleared = onClearRooms.mock.lastCall?.[0] as Record<string, string>;
+    expect(Object.keys(cleared)).toEqual([room]);
+    expect(cleared[room]! >= before).toBe(true);
+  });
+
+  it("时钟慢了也盖得住：记的时间不早于这个房间最后做完的那条", () => {
+    const { hook, onClearRooms } = mount();
+    const late = new Date(Date.now() + 10 * 60_000).toISOString();
+    act(() => {
+      hook.result.current.observe(running(5));
+      hook.result.current.observe(done(5, late));
+    });
+    act(() => hook.result.current.clearRooms([room]));
+    expect(onClearRooms).toHaveBeenLastCalledWith({ [room]: late });
+  });
+
+  it("别的设备上标为已看：这台记着、那台不知道的也收起，之后才做完的照样挂上", () => {
+    const { hook, onSeen } = mount();
+    // 那台设备 3 分钟前点的：这台的 agent-2、agent-1 在那之前做完，agent-3 在那之后
+    hook.rerender({ clearedAt: { [room]: minutesAgo(3) } });
+    expect(hook.result.current.unseenItemsByRoom.get(room)?.map((item) => item.agentName)).toEqual([
+      "agent-3",
+    ]);
+    expect(hook.result.current.toasts.map((item) => item.invocation.agentName).sort()).toEqual([
+      "agent-3",
+      "agent-4",
+    ]);
+    // 别的设备推来的不再写回去
+    expect(onSeen).not.toHaveBeenCalled();
+    // 推送晚到、那条在标为已看之前就做完了：不再挂上；之后做完的照常
+    act(() => {
+      hook.result.current.observe(running(6));
+      hook.result.current.observe(done(6, minutesAgo(4)));
+      hook.result.current.observe(running(7));
+      hook.result.current.observe(done(7, minutesAgo(0)));
+    });
+    expect(hook.result.current.unseenItemsByRoom.get(room)?.map((item) => item.agentName)).toEqual([
+      "agent-3",
+      "agent-7",
+    ]);
+  });
+});
