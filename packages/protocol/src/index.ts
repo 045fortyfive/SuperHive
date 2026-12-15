@@ -1998,6 +1998,12 @@ export const metaResponseSchema = z.object({
    */
   onboarding: onboardingStateSchema.optional(),
   /**
+   * 更新后右下角「已更新到 x · 看看更新了什么」那张卡片（只返回给房主）：这个 Hive 更新到了这一版，
+   * 房主还没在哪台设备上看过（点 × 或展开）。第一次用、降级、看过了都没有。按 Hive 记，见 server 的 whats-new.ts；
+   * 老 Server 没有
+   */
+  whatsNew: z.string().min(1).max(64).optional().catch(undefined),
+  /**
    * 两台 Hive 之间用的（见 remote-rooms.ts）：Hive 的版本号（和 /health 的一样）、能力清单谁来问都给；
    * Hive ID（和附近的 SuperHive 在 mDNS 里报的同一个）只给带着有效凭证（房主、访客）来问的。老 Server 都没有；
    * 格式不对时当作没报，不让整份 meta 校验失败
@@ -2006,6 +2012,21 @@ export const metaResponseSchema = z.object({
   hiveId: hiveIdSchema.optional().catch(undefined),
   federation: federationSchema.optional().catch(undefined),
 });
+
+/**
+ * GET /api/whats-new：「已更新到 x」卡片展开后的几条改动，和更新前弹窗里的「本版改动」同一套解析（见 release-notes.ts）。
+ * 房主、访客都能看这个 Hive 现在这一版的；房主还能带 ?version= 问桌面端自己的版本。
+ * notes 是 null：没拿到（离线、被 GitHub 限流），卡片只写版本号和「看完整说明」
+ */
+export const whatsNewResponseSchema = z.object({
+  version: z.string(),
+  notes: z.array(z.string()).nullable(),
+  releaseUrl: z.string().url(),
+});
+export type WhatsNewResponse = z.infer<typeof whatsNewResponseSchema>;
+/** PUT /api/whats-new（只限房主）：这一版看过了（点 × 或展开），之后换设备、换浏览器也不再出 */
+export const whatsNewSeenRequestSchema = z.object({ version: z.string().min(1).max(64) });
+export type WhatsNewSeenRequest = z.infer<typeof whatsNewSeenRequestSchema>;
 
 /** 房主关掉首次使用引导时发的（PUT /api/onboarding，只限房主）：「开始使用」和「跳过」都算做完 */
 export const updateOnboardingRequestSchema = z.object({ state: z.literal("done") });
@@ -3793,3 +3814,4 @@ export type {
   NpmUpdateChoice,
   NpmUpdateJob,
 } from "./npm-update.js";
+export * from "./release-notes.js";

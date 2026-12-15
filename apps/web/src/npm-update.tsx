@@ -347,16 +347,21 @@ export function NpmUpdateEntry({ base, token }: { base: string; token: string })
         <Icon name={busy ? "clock" : "arrow-up"} size={13} />
         <span>{label}</span>
       </Pressable>
-      {job && !open && !center.notice && !center.cardCollapsed && (
-        <UpdateCornerPortal>
-          <NpmUpdateCard
-            job={job}
-            releaseUrl={info?.releaseUrl ?? null}
-            onDetails={() => void show()}
-            onClose={close}
-          />
-        </UpdateCornerPortal>
-      )}
+      {/* 更新完成后右下角已经有「已更新到 x · 看看更新了什么」（whats-new.tsx）时，不再叠一张「已更新到 x」 */}
+      {job &&
+        !open &&
+        !center.notice &&
+        !center.cardCollapsed &&
+        !(job.phase === "completed" && center.whatsNew === job.target) && (
+          <UpdateCornerPortal>
+            <NpmUpdateCard
+              job={job}
+              releaseUrl={info?.releaseUrl ?? null}
+              onDetails={() => void show()}
+              onClose={close}
+            />
+          </UpdateCornerPortal>
+        )}
       {open &&
         createPortal(
           <AppDialog

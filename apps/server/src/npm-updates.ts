@@ -10,6 +10,11 @@ export interface NpmUpdates {
   checkNow(): Promise<NpmUpdateInfo>;
   launch(target: string, choice?: NpmUpdateChoice): Promise<NpmUpdateJob>;
   current(): NpmUpdateJob | null;
+  /**
+   * 更新弹窗的「本版改动」从哪拿：Server 的 ReleaseNotes（和桌面端、更新后的卡片同一套解析）。
+   * 不给时（测试）用 CLI 报的
+   */
+  useReleaseNotes?(notes: (version: string) => Promise<string[] | null>): void;
 }
 
 export class NpmUpdateManager implements NpmUpdates {
@@ -17,6 +22,7 @@ export class NpmUpdateManager implements NpmUpdates {
   private pending: Promise<NpmUpdateInfo> | undefined;
   private checking: Promise<NpmUpdateInfo> | undefined;
   private launching = false;
+  private notes: ((version: string) => Promise<string[] | null>) | undefined;
 
   constructor(
     private readonly cli: AgentCli,
@@ -51,6 +57,17 @@ export class NpmUpdateManager implements NpmUpdates {
     },
   ) {}
 
+  useReleaseNotes(notes: (version: string) => Promise<string[] | null>): void {
+    this.notes = notes;
+  }
+
+  /** CLI 报的检查结果，补上 npm 上最新那一版的说明摘要（拿不到就是空的，弹窗里给「完整发布说明」链接） */
+  private async parse(output: string): Promise<NpmUpdateInfo> {
+    const value = JSON.parse(output) as NpmUpdateInfo;
+    if (!this.notes) return { ...value, notes: value.notes ?? [] };
+    return { ...value, notes: value.latest ? ((await this.notes(value.latest)) ?? []) : [] };
+  }
+
   private args() {
     return ["web-update", "--data-dir", this.dataDir, "--server-pid", String(process.pid)];
   }
@@ -60,8 +77,8 @@ export class NpmUpdateManager implements NpmUpdates {
       return Promise.resolve(this.cached.value);
     if (this.pending) return this.pending;
     this.pending = this.run(this.args())
-      .then((output) => {
-        const value = JSON.parse(output) as NpmUpdateInfo;
+      .then((output) => this.parse(output))
+      .then((value) => {
         this.cached = { value, at: Date.now() };
         return value;
       })
@@ -73,8 +90,8 @@ export class NpmUpdateManager implements NpmUpdates {
 
   checkNow(): Promise<NpmUpdateInfo> {
     this.checking ??= this.run([...this.args(), "--refresh"])
-      .then((output) => {
-        const value = JSON.parse(output) as NpmUpdateInfo;
+      .then((output) => this.parse(output))
+      .then((value) => {
         this.cached = { value, at: Date.now() };
         return value;
       })

@@ -220,6 +220,25 @@ describe("npm update routes", () => {
     await manager.inspect(true);
     expect(run).toHaveBeenCalledTimes(2);
   });
+  it("takes the release notes of the latest version from the Server's shared parser, not the CLI", async () => {
+    const run = vi.fn(async () =>
+      JSON.stringify({ ...info, notes: ["CLI's own notes, a different parser"] }),
+    );
+    const manager = new NpmUpdateManager({ command: "node", args: ["cli"] }, "/isolated", run);
+    const notes = vi.fn(async (version: string) => [`What's new in ${version}`]);
+    manager.useReleaseNotes(notes);
+    expect((await manager.inspect()).notes).toEqual(["What's new in 0.4.9"]);
+    expect((await manager.checkNow()).notes).toEqual(["What's new in 0.4.9"]);
+    expect(notes).toHaveBeenCalledWith("0.4.9");
+    // 拿不到（离线、被 GitHub 限流）：空的，弹窗里给「完整发布说明」链接
+    notes.mockResolvedValueOnce(null as unknown as string[]);
+    expect((await manager.inspect(true)).notes).toEqual([]);
+    // 已是最新：不去拿
+    run.mockResolvedValueOnce(JSON.stringify({ ...info, latest: null }));
+    notes.mockClear();
+    expect((await manager.inspect(true)).notes).toEqual([]);
+    expect(notes).not.toHaveBeenCalled();
+  });
   it("restores persisted progress after Server replacement and reports a dead worker without retrying", async () => {
     const directory = mkdtempSync(path.join(tmpdir(), "hive-update-manager-"));
     const run = vi.fn(async () => JSON.stringify(info));

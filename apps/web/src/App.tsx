@@ -4124,7 +4124,18 @@ export function App({
           onDismiss={remoteMentions.dismiss}
           onDismissAll={remoteMentions.dismissAll}
         />
-        <UpdateCorner {...(local.enabled ? { openProxySettings } : {})} />
+        <UpdateCorner
+          {...(local.enabled ? { openProxySettings } : {})}
+          whatsNew={{
+            base,
+            token: authToken,
+            role: guest ? "guest" : isOwner ? "owner" : undefined,
+            hiveVersion: meta?.version ?? meta?.feedback?.version,
+            ownerPending: meta?.whatsNew,
+            // 第一次用（首次引导还在）不出；沙箱不出
+            suppressed: Boolean(meta?.sandbox) || showOnboarding || meta?.onboarding === "pending",
+          }}
+        />
         <TelemetryNotice
           local={local}
           paused={settingsOpen}

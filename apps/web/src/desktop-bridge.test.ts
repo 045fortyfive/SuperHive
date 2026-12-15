@@ -141,6 +141,21 @@ describe("desktopBridge", () => {
     expect(broken && "cancelRestart" in broken).toBe(false);
   });
 
+  it("drops both what's-new methods when one is malformed, the rest of the updates API stays", () => {
+    const full = { get: fn, open: fn, dismiss: fn, onChange: fn, whatsNew: fn, seenWhatsNew: fn };
+    expect(
+      desktopBridge({ version: 1, platform: "darwin", terminal, updates: full })?.updates,
+    ).toBe(full);
+    const broken = desktopBridge({
+      version: 1,
+      platform: "darwin",
+      terminal,
+      updates: { get: fn, open: fn, dismiss: fn, onChange: fn, whatsNew: fn, seenWhatsNew: "x" },
+    })?.updates;
+    expect(broken?.get).toBe(fn);
+    expect(broken && ("whatsNew" in broken || "seenWhatsNew" in broken)).toBe(false);
+  });
+
   it("drops only a malformed LAN access API", () => {
     const lan = { get: fn, set: fn, firewall: fn, onChange: fn };
     expect(desktopBridge({ version: 1, platform: "win32", terminal, lan })?.lan).toBe(lan);

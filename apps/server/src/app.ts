@@ -85,6 +85,9 @@ import {
   setImRoomRequestSchema,
   submitImLoginCodeRequestSchema,
   updateOnboardingRequestSchema,
+  whatsNewSeenRequestSchema,
+  parseVersion,
+  releasePageUrl,
   type ImChannel,
   type MailMarkResult,
   type ChatMessage,
@@ -186,6 +189,8 @@ import {
   type SystemProxyReader,
 } from "./network-proxy.js";
 import { ModelCatalog } from "./model-catalog.js";
+import { ReleaseNotes } from "./release-notes.js";
+import { WhatsNew } from "./whats-new.js";
 import { hostBypassesProxy, proxiedFetch, type ProxyTarget } from "./proxy-fetch.js";
 import { OwnerDevices, isOwnerDeviceToken } from "./owner-devices.js";
 import { Onboarding } from "./onboarding.js";
@@ -435,6 +440,11 @@ export type BuildAppOptions = {
    * 测试里默认关闭，false 也关闭
    */
   modelCatalog?: ModelCatalog | false;
+  /**
+   * 发布说明摘要（更新后「已更新到 x」卡片、网页版更新弹窗的「本版改动」），从 GitHub Release 拿、按底栏代理联网。
+   * 测试里默认关闭（拿不到，notes 是 null），false 也关闭
+   */
+  releaseNotes?: ReleaseNotes | false;
   /**
    * 带到别人房间的 Agent 清单（~/.superhive/remote-joins）；省略即不提供（测试默认关闭，免得读写真实的清单），
    * 由 index.ts 注入
@@ -1672,6 +1682,16 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
               fetch: proxiedFetch(serverProxy),
               log: (message) => app.log.warn(message),
             })));
+  /* ---------- 发布说明摘要：更新后的「已更新到 x」卡片、网页版更新弹窗都从这里取 ---------- */
+  const releaseNotes =
+    options.releaseNotes === false
+      ? undefined
+      : (options.releaseNotes ??
+        (process.env.VITEST || databasePath === ":memory:"
+          ? undefined
+          : new ReleaseNotes({ fetch: proxiedFetch(serverProxy) })));
+  // 网页版更新弹窗的「本版改动」也用这一份（以前 CLI 自己拿、另一套解析，两边显示不一样）
+  if (releaseNotes) options.npmUpdates?.useReleaseNotes?.((version) => releaseNotes.get(version));
   if (modelCatalog) {
     // 启动后过一会儿再看要不要刷新，不和启动抢网络
     const warmup = setTimeout(() => modelCatalog.refreshIfStale(), 15_000);
@@ -7712,6 +7732,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     database,
     hasImConnections: () => imHub.listAll().length > 0,
   });
+  /** 更新后右下角的「已更新到 x」卡片房主这边出不出：按 Hive 记，第一次用不出（见 whats-new.ts）；沙箱不出 */
+  const whatsNew = sandbox
+    ? undefined
+    : new WhatsNew({ database, version: feedback?.version, onboarding: () => onboarding.state() });
 
   /* ---------- 邮箱连接器：Agent 读邮件、代发邮件，新邮件提醒房主 ---------- */
 
@@ -8678,6 +8702,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
               joinToken: token,
               // 首次使用引导要不要出现：按 Hive 记，换设备登录不再弹
               onboarding: onboarding.state(),
+              // 更新后右下角「已更新到 x」卡片：房主还没看过的这一版，同样按 Hive 记
+              ...(whatsNew?.pending() ? { whatsNew: whatsNew.pending() } : {}),
               // 其他设备上的登录只拿到自己的设备令牌；接入 Agent 的命令要在 Server 所在电脑上复制
               ...(token === joinToken
                 ? {
@@ -8700,6 +8726,35 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     if (!parsed.success)
       return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
     return { onboarding: onboarding.finish() };
+  });
+
+  /**
+   * 更新后右下角「已更新到 x」卡片展开后的几条改动：这个 Hive 现在这一版的发布说明摘要。房主、访客都能看；
+   * 房主还能带 ?version= 问桌面端自己的版本（客户端和 Hive 版本不同时）。拿不到时 notes 是 null，不报错
+   */
+  app.get<{ Querystring: { version?: string } }>("/api/whats-new", async (request, reply) => {
+    const principal = guard(request, reply);
+    if (!principal) return reply;
+    const asked = request.query.version;
+    // 版本号只认 x.y.z(-pre)：拼进 GitHub 的地址里，不能带别的
+    const version =
+      asked !== undefined && principal.kind === "admin" ? parseVersion(asked) : feedback?.version;
+    if (!version)
+      return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
+    return {
+      version,
+      notes: (await releaseNotes?.get(version)) ?? null,
+      releaseUrl: releasePageUrl(version),
+    };
+  });
+
+  /** 房主看过了这一版的「已更新到 x」卡片（点 × 或展开）：记在 Hive 上，换设备、换浏览器不再出。只限房主 */
+  app.put("/api/whats-new", async (request, reply) => {
+    if (!adminOnly(request, reply)) return reply;
+    const parsed = whatsNewSeenRequestSchema.safeParse(request.body);
+    if (!parsed.success)
+      return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
+    return { ok: whatsNew?.markSeen(parsed.data.version) ?? false };
   });
 
   /**
