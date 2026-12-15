@@ -2182,6 +2182,11 @@ function runApp(): void {
     layoutEmbeds();
     for (const embed of embeds.values()) sendEmbedHost(embed);
   });
+  // 点了本机页面自己弹的系统通知（@ 我、别人房间里 @ 我、任务提醒）：页面切到那个房间，这里把窗口提到前面
+  ipcMain.on(IPC.windowShow, (event) => {
+    if (!trusted(event)) return;
+    showMainWindow();
+  });
   // 右下角那一列在本机页面里的位置变了（来了、关了提示，窗口改了大小）：照着摆盖在对方页面上的那一块（null：没有提示）
   ipcMain.on(IPC.remoteDock, (event, input: unknown) => {
     if (!trusted(event)) return;

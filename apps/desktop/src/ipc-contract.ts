@@ -26,6 +26,11 @@ export const IPC = {
   originQuery: "superhive:origin:query",
   /** 网页首屏画好了：主进程收起启动加载画面 */
   appReady: "superhive:app:ready",
+  /**
+   * 点了本机页面自己弹的系统通知：把主窗口提到前面，最小化了先恢复。页面里的 window.focus()
+   * 在 Windows 上恢复不了最小化的窗口
+   */
+  windowShow: "superhive:window:show",
   /** 输入框「添加附件」：系统选文件窗口，起始目录是房间工作区 */
   pickFiles: "superhive:files:pick",
   /** 工作区、工作目录「选择文件夹…」：系统选文件夹窗口，网页给的路径只用作起始位置（见 folder-picker.ts） */

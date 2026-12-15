@@ -1,3 +1,5 @@
+import { desktopBridge } from "./desktop-bridge";
+
 export type BrowserNotificationPermission = NotificationPermission | "unsupported";
 
 export function browserNotificationPermission(): BrowserNotificationPermission {
@@ -5,8 +7,18 @@ export function browserNotificationPermission(): BrowserNotificationPermission {
 }
 
 /**
- * onClick：点了通知要做的事（切到那个房间、把窗口提到前面）；没给就只是收掉。
- * 返回有没有真的弹出来（没授权、浏览器不让时是 false）
+ * 点了通知：把窗口提到前面。在 SuperHive 客户端里由客户端来做，最小化了也恢复出来
+ * （页面里的 window.focus() 在 Windows 上恢复不了最小化的窗口）；浏览器里就是 window.focus()
+ */
+export function bringWindowForward(): void {
+  window.focus();
+  const showWindow = desktopBridge()?.showWindow;
+  if (typeof showWindow === "function") showWindow();
+}
+
+/**
+ * onClick：点了通知要做的事（切到那个房间、跳到那一条）；点了总会先把窗口提到前面（bringWindowForward）。
+ * 没给 onClick 就只是收掉。返回有没有真的弹出来（没授权、浏览器不让时是 false）
  */
 export function showBrowserNotification(
   title: string,
@@ -16,7 +28,11 @@ export function showBrowserNotification(
   if (!("Notification" in window) || Notification.permission !== "granted") return false;
   try {
     const notification = new Notification(title, { body, tag: "superhive" });
-    if (onClick) notification.onclick = () => onClick();
+    if (onClick)
+      notification.onclick = () => {
+        bringWindowForward();
+        onClick();
+      };
     return true;
   } catch {
     // Notification support can be restricted by browser or embedding context.
