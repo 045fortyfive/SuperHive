@@ -493,6 +493,11 @@ export type DesktopBridge = {
   titlebar?: DesktopTitlebarApi;
   /** 网页首屏画好了，桌面端收起启动加载画面（老版本桌面端没有这一项） */
   ready?: () => void;
+  /**
+   * 点了页面自己弹的系统通知：让桌面端把窗口提到前面，最小化了先恢复（老版本桌面端没有这一项）。
+   * 页面里的 window.focus() 在 Windows 上恢复不了最小化的窗口
+   */
+  showWindow?: () => void;
   /** 选附件（老版本桌面端没有这一项，照旧用 <input type=file>） */
   files?: DesktopFilesApi;
   /** 选文件夹（老版本桌面端没有这一项，照旧用页面里的目录浏览） */

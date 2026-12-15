@@ -309,6 +309,11 @@ export function RemoteRoomHost({
       setLastOnlineAt(Date.now());
     }
   }, [connectionState]);
+  // 连不上的是哪一台：之后每次重试都先回到 connecting，接上之前一直算连不上，黄条不跟着闪；换到别的一台不算
+  const [downKey, setDownKey] = useState<string>();
+  if (connectionState === "offline" && downKey !== key) setDownKey(key);
+  else if (connectionState === "online" && downKey !== undefined) setDownKey(undefined);
+  const peerDown = downKey === key;
 
   // ---- 已读：看着、页面在前台时把最新的 seq 写回对方（和本机房间一样，攒一下再写） ----
   const latestSeq = room.messages.at(-1)?.seq ?? 0;
@@ -398,7 +403,7 @@ export function RemoteRoomHost({
         </Button>
       </RemoteBanner>
     );
-  else if (loadError !== undefined || (connectionState === "offline" && !gone)) {
+  else if (loadError !== undefined || (peerDown && !gone)) {
     const since = lastOnlineAt ?? Date.parse(room.messages.at(-1)?.createdAt ?? "");
     banner = (
       <RemoteBanner

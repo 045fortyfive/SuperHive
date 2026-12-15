@@ -37,6 +37,9 @@ export type MessageNotice = {
   mentioned: boolean;
   content: string;
   attachmentCount?: number;
+  /** 这一条：客户端替页面弹的，点了打开房间以后跳到它 */
+  messageId?: string;
+  messageSeq?: number;
   /** 点了通知：回到页面、切到那个房间（客户端替页面弹的，客户端自己打开房间） */
   onClick: () => void;
 };
@@ -59,6 +62,8 @@ export function showMessageNotice(notice: MessageNotice): boolean {
       // 同一个房间的 @ 合成一条，新的顶掉旧的；「任意消息」另算一条
       tag: `${notice.mentioned ? "mention" : "message"}-${notice.roomId}`,
       waiting: false,
+      ...(notice.messageId ? { messageId: notice.messageId } : {}),
+      ...(notice.messageSeq !== undefined ? { messageSeq: notice.messageSeq } : {}),
     });
   const shown = showBrowserNotification(title, body, notice.onClick);
   // 开在老版本客户端「别人的服务器」窗口里时告诉主进程一声：之后点这条通知打开这个房间才肯把窗口提到前面

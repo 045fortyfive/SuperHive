@@ -293,7 +293,7 @@ describe("single connection room navigation", () => {
         socket.receive({
           type: "mention",
           roomId: "design",
-          messageId: "design-7",
+          messageId: "00000000-0000-4000-9000-000000000007",
           seq: 7,
           senderName: "Bob",
           preview: "@Alice 看一下",
@@ -302,7 +302,12 @@ describe("single connection room navigation", () => {
       act(() =>
         socket.receive({
           type: "message.created",
-          message: { ...message("general", 3), senderName: "Bob", mentions: ["Alice"] },
+          message: {
+            ...message("general", 3),
+            id: "00000000-0000-4000-9000-000000000003",
+            senderName: "Bob",
+            mentions: ["Alice"],
+          },
         }),
       );
       expect(notify.show).not.toHaveBeenCalled();
@@ -318,6 +323,9 @@ describe("single connection room navigation", () => {
           body: "@Alice 看一下",
           tag: "mention-design",
           waiting: false,
+          // 点了通知，客户端打开房间以后让这一页跳到这一条
+          messageId: "00000000-0000-4000-9000-000000000007",
+          messageSeq: 7,
         },
         {
           kind: "toast",
@@ -326,6 +334,8 @@ describe("single connection room navigation", () => {
           body: "general 3",
           tag: "mention-general",
           waiting: false,
+          messageId: "00000000-0000-4000-9000-000000000003",
+          messageSeq: 3,
         },
       ]);
     } finally {

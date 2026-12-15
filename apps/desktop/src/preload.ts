@@ -78,6 +78,10 @@ if (allowedOrigin && window.location.origin === allowedOrigin && window.top === 
     ready: (): void => {
       ipcRenderer.send(IPC.appReady);
     },
+    /** 点了页面自己弹的系统通知：把主窗口提到前面，最小化了先恢复（老版本桌面端没有这一项） */
+    showWindow: (): void => {
+      ipcRenderer.send(IPC.windowShow);
+    },
     files: {
       /**
        * 打开系统选文件窗口，起始目录是这个房间绑定的工作区（主进程自己查，网页只给房间 ID）。

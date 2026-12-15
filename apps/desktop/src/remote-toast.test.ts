@@ -13,6 +13,7 @@ import {
   viewingRemoteRoom,
   parseToastClose,
   type RemoteToast,
+  type RemoteToastTarget,
 } from "./remote-toast.js";
 import { ROOMS_PREFIX, parseRoomsMessage } from "./remote-rooms.js";
 
@@ -48,7 +49,7 @@ function harness(
     closed: boolean;
     click: () => void;
   }> = [];
-  const opened: Array<[string, string]> = [];
+  const opened: Array<[string, string] | [string, string, RemoteToastTarget]> = [];
   const toaster = new RemoteToaster({
     server: (origin) => {
       const server = servers[origin];
@@ -72,7 +73,8 @@ function harness(
         },
       };
     },
-    open: (origin, roomId) => opened.push([origin, roomId]),
+    open: (origin, roomId, target) =>
+      opened.push(target ? [origin, roomId, target] : [origin, roomId]),
     now: () => now,
   });
   return {
@@ -159,6 +161,26 @@ describe("toast 的解析", () => {
     expect(cleanToastText("a\u0000b\tc", 10)).toBe("a b c");
   });
 
+  it("新版页面的 @ 我带着那一条的 ID 和序号：收下；ID 不像样当没给，序号不像样只丢序号", () => {
+    const id = "6b9567d7-89f0-4568-a5b2-112bb44b117e";
+    const base = { roomId: "superhive", title: "标题", tag: "mention-superhive" };
+    expect(
+      fromRemote(line({ kind: "toast", ...base, messageId: id, messageSeq: 205 })),
+    ).toMatchObject({ kind: "toast", target: { messageId: id, messageSeq: 205 } });
+    expect(parseToast({ ...base, messageId: id, messageSeq: -1 })?.target).toEqual({
+      messageId: id,
+    });
+    expect(parseToast({ ...base, messageId: id, messageSeq: 1.5 })?.target).toEqual({
+      messageId: id,
+    });
+    expect(parseToast({ ...base, messageId: "../../x", messageSeq: 3 })).not.toHaveProperty(
+      "target",
+    );
+    expect(parseToast({ ...base, messageId: 7 })).not.toHaveProperty("target");
+    // 老版本页面不给：和以前一样
+    expect(parseToast(base)).not.toHaveProperty("target");
+  });
+
   it("UA 里加的那一段和网页认的格式一致", () => {
     expect(REMOTE_UA_TOKEN).toMatch(/^SuperHiveRemote\/\d+$/);
   });
@@ -178,6 +200,19 @@ describe("RemoteToaster", () => {
     expect(opened).toEqual([[ORIGIN, "superhive"]]);
     // 点过的不再记着：再来同一个 tag 是新的一条，不是顶掉
     expect(toaster.receive(ORIGIN, toast())).toBe("shown");
+  });
+
+  it("带着那一条的：点了打开房间时一起交出去，让页面跳过去；没带的照旧只打开房间", () => {
+    const { toaster, shown, opened } = harness();
+    const target = { messageId: "6b9567d7-89f0-4568-a5b2-112bb44b117e", messageSeq: 205 };
+    toaster.receive(ORIGIN, toast({ target }));
+    toaster.receive(ORIGIN, toast({ roomId: "general", tag: "mention-general" }));
+    shown[0]!.click();
+    shown[1]!.click();
+    expect(opened).toEqual([
+      [ORIGIN, "superhive", target],
+      [ORIGIN, "general"],
+    ]);
   });
 
   it("没有名字的服务器写地址", () => {

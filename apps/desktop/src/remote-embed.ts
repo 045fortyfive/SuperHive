@@ -230,3 +230,25 @@ export function embedHostScript(detail: EmbedHostDetail): string {
   const json = JSON.stringify(safe);
   return `(() => { window.__superhiveHost = ${json}; window.dispatchEvent(new CustomEvent("superhive:host", { detail: ${json} })); })();`;
 }
+
+/** 让对方页面跳到的那一条：房间、消息 ID，有序号的带上序号（页面里没载入的旧消息也找得到） */
+export type RemoteJump = { roomId: string; messageId: string; messageSeq?: number };
+
+const JUMP_ROOM_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const JUMP_MESSAGE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * 点了客户端替对方页面弹的系统通知：打开房间以后，让那一页跳到 @ 你的那一条（apps/web/src/desktop-jump.ts 接）。
+ * 和 embedHostScript 一样记在 window.__superhiveJump（页面还没挂上监听时，起来后自己读），再发一个事件；
+ * 老版本页面不认，就停在那个房间里。只拼校验过的房间 ID、消息 ID 和整数，不像样的返回 undefined
+ */
+export function remoteJumpScript(jump: RemoteJump): string | undefined {
+  if (!JUMP_ROOM_ID.test(jump.roomId) || !JUMP_MESSAGE_ID.test(jump.messageId)) return undefined;
+  const seq = jump.messageSeq;
+  const safe = {
+    roomId: jump.roomId,
+    messageId: jump.messageId.toLowerCase(),
+    ...(typeof seq === "number" && Number.isSafeInteger(seq) && seq > 0 ? { messageSeq: seq } : {}),
+  };
+  return `(() => { window.__superhiveJump = ${JSON.stringify(safe)}; window.dispatchEvent(new CustomEvent("superhive:jump")); })();`;
+}

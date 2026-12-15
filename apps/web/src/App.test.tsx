@@ -4503,6 +4503,79 @@ describe("App mention autocomplete", () => {
     }
   });
 
+  it("开在客户端「别人的服务器」里，点了客户端替这一页弹的 @ 我：切到那个房间、消息到了跳到那一条", async () => {
+    localStorage.setItem("superhive.username", "Alice");
+    localStorage.setItem("superhive.room", "general");
+    window.history.replaceState(null, "", "#general");
+    render(<App />);
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const socket = FakeWebSocket.instances[0]!;
+    act(() => socket.open());
+    const self = participant("00000000-0000-4000-8000-000000000001", "Alice", "human");
+    const bob = participant("00000000-0000-4000-8000-000000000002", "Bob", "human");
+    act(() =>
+      socket.serverEvent({
+        type: "room.snapshot",
+        self,
+        participants: [self, bob],
+        messages: [],
+        latestSeq: 0,
+        features: ["room.switch"],
+      }),
+    );
+    const mention: ChatMessage = {
+      id: "00000000-0000-4000-9000-000000000207",
+      roomId: "design",
+      seq: 7,
+      senderId: bob.id,
+      senderName: "Bob",
+      senderType: "human",
+      content: "@Alice 看这里",
+      mentions: ["Alice"],
+      traceId: "00000000-0000-4000-8000-000000000011",
+      hopCount: 0,
+      createdAt: new Date().toISOString(),
+    };
+    // 和客户端 remoteJumpScript 做的一样：记一份，再发 superhive:jump
+    act(() => {
+      (window as { __superhiveJump?: unknown }).__superhiveJump = {
+        roomId: "design",
+        messageId: mention.id,
+        messageSeq: 7,
+      };
+      window.dispatchEvent(new CustomEvent("superhive:jump"));
+    });
+    await waitFor(() =>
+      expect(socket.sent.map((event) => JSON.parse(event))).toContainEqual({
+        type: "room.switch",
+        roomId: "design",
+      }),
+    );
+    const later = Array.from({ length: 3 }, (_, index) => ({
+      ...mention,
+      id: `00000000-0000-4000-9000-00000000030${index}`,
+      seq: 8 + index,
+      content: `后来的 ${index}`,
+      mentions: [],
+    }));
+    act(() =>
+      socket.serverEvent({
+        type: "room.snapshot",
+        self: { ...self, roomId: "design" },
+        participants: [self, bob],
+        messages: [mention, ...later],
+        latestSeq: 10,
+        features: ["room.switch"],
+      }),
+    );
+    const node = () =>
+      document
+        .querySelector(".message-list")!
+        .shadowRoot!.querySelector(`[data-message-id="${mention.id}"]`);
+    await waitFor(() => expect(node()?.classList.contains("highlighted")).toBe(true));
+    expect((window as { __superhiveJump?: unknown }).__superhiveJump).toBeUndefined();
+  });
+
   it("opens the room from a shared #roomId link and follows later hash changes", async () => {
     localStorage.setItem("superhive.username", "Alice");
     localStorage.setItem("superhive.room", "general");

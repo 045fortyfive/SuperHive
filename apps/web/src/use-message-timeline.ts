@@ -419,12 +419,16 @@ export function useMessageJump({
     if (!meta || !authToken) return;
     const roomId = currentRoomId;
     const earliest = messages[0]?.seq ?? Number.MAX_SAFE_INTEGER;
+    const latest = messages.at(-1)?.seq;
+    // 比已载入的最新一条还新：切回有缓存的房间时，快照和断开期间的补拉还没回来，缓存里还没有它。
+    // 从最新一条往后补到目标为止，和往前补一样不留空档
+    const newer = latest !== undefined && target.messageSeq > latest;
     const loaded: ChatMessage[] = [];
     let pruned = prunedThrough ?? 0;
     try {
-      let afterSeq = target.messageSeq - 1;
-      // 一次 500 条，补到接上已载入的最早一条为止
-      while (afterSeq + 1 < earliest) {
+      let afterSeq = newer ? latest : target.messageSeq - 1;
+      // 一次 500 条：更早的补到接上已载入的最早一条为止，更新的补到目标那条为止
+      while (newer ? afterSeq < target.messageSeq : afterSeq + 1 < earliest) {
         const response = await fetch(
           `${base}/api/rooms/${encodeURIComponent(roomId)}/messages?afterSeq=${afterSeq}&limit=500`,
           { headers: { Authorization: `Bearer ${authToken}` } },

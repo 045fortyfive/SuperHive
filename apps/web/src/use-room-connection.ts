@@ -518,6 +518,8 @@ export function useRoomConnection({
                 mentioned,
                 content: event.message.content,
                 attachmentCount: event.message.attachments?.length ?? 0,
+                messageId: event.message.id,
+                messageSeq: event.message.seq,
                 onClick: () => {
                   // 点了通知：回到页面、切到那个房间；开在桌面端「别人的服务器」窗口里时再让主进程打开这个房间、把窗口提到前面
                   window.focus();
@@ -543,6 +545,8 @@ export function useRoomConnection({
             mentioned: true,
             content: event.preview,
             attachmentCount: event.attachmentCount ?? 0,
+            messageId: event.messageId,
+            messageSeq: event.seq,
             onClick: () => {
               window.focus();
               announceOpenRoom(roomId);
