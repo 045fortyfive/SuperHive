@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { expiresSoon, formatRemaining, parseInviteHash } from "./access-api";
+import { expiresSoon, formatRemaining, liveGuestAccess, parseInviteHash } from "./access-api";
 
 describe("限时邀请的前端工具", () => {
   it("从地址栏解析房间与邀请令牌", () => {
@@ -19,5 +19,41 @@ describe("限时邀请的前端工具", () => {
     expect(expiresSoon(at(30), now)).toBe(true);
     expect(expiresSoon(at(120), now)).toBe(false);
     expect(expiresSoon(null, now)).toBe(false);
+  });
+  it("访客的权限以成员列表里自己那一行为准；那一行没带的项（老版本 Server）照旧用会话里的", () => {
+    const session = {
+      username: "bob",
+      allowAgents: true,
+      showTrace: true,
+      showFiles: true,
+      allowInvite: true,
+    };
+    const access = {
+      kind: "guest" as const,
+      sessionId: "00000000-0000-4000-8000-0000000000b1",
+      expiresAt: null,
+    };
+    expect(liveGuestAccess(session, undefined)).toBe(session);
+    // 一样的：不换对象（下游 useMemo 不白算）
+    expect(liveGuestAccess(session, { ...access, showFiles: true })).toBe(session);
+    expect(
+      liveGuestAccess(session, {
+        ...access,
+        showTrace: false,
+        allowInvite: false,
+        allowAgents: false,
+      }),
+    ).toEqual({
+      username: "bob",
+      allowAgents: false,
+      showTrace: false,
+      showFiles: true,
+      allowInvite: false,
+    });
+    // 0.9.6：只有 showFiles
+    expect(liveGuestAccess(session, { ...access, showFiles: false })).toEqual({
+      ...session,
+      showFiles: false,
+    });
   });
 });

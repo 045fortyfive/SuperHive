@@ -136,10 +136,19 @@ export const participantAccessSchema = z.object({
   /** 凭别的访客发的链接进来的：发链接的那位的名字；那位被移出、到期或链接被撤销时他一起断开 */
   inviterName: z.string().optional(),
   /**
-   * 凭邀请进来的人能不能只读查看工作区文件与 git 变更（按每次邀请设，房主可在成员菜单里单独改）。
+   * 凭邀请进来的人能不能只读查看工作区文件与 git 变更（按每次邀请设，房主可在成员菜单「改权限…」里改）。
    * 访客带的 Agent、飞书群访客、远端 Agent 和老版本 Server 没有这个字段
    */
   showFiles: z.boolean().optional(),
+  /**
+   * 凭邀请进来的人在这个房间的另外三项权限（和 showFiles 一样只给本人，房主改了马上推）：
+   * 能直接让 Agent 干活、能看执行过程、能再邀请别人（实际能不能发，凭别的访客的链接进来的一律不能）。
+   * 房主的成员菜单据此打开「改权限…」时的现值，他自己的页面据此收起执行过程、去掉「邀请成员」。
+   * 老版本 Server 没有这三项：房主页面据此不给「改权限…」（那时 PATCH 只收 showFiles）
+   */
+  allowAgents: z.boolean().optional(),
+  showTrace: z.boolean().optional(),
+  allowInvite: z.boolean().optional(),
 });
 
 /** Agent 在某个房间实际的工作目录：加入房间时上报，成员列表据此显示、提示工作区变更是否已生效 */
@@ -2318,8 +2327,21 @@ export const addGuestRoomRequestSchema = z.object({
   showFiles: z.boolean().default(true),
   allowInvite: z.boolean().default(false),
 });
-/** PATCH /api/guests/:sessionId（房主，成员菜单）：单独改一位访客在这个房间能不能看工作区文件 */
-export const updateGuestRequestSchema = z.object({ showFiles: z.boolean() }).strict();
+/**
+ * PATCH /api/guests/:sessionId（房主，成员菜单「改权限…」）：改一位凭邀请进来的人在这个房间的权限，
+ * 四项和发邀请时一样，每项可选、至少给一项，没给的不变。0.9.6 起只收 showFiles，之后四项都收
+ */
+export const updateGuestRequestSchema = z
+  .object({
+    allowAgents: z.boolean().optional(),
+    showTrace: z.boolean().optional(),
+    showFiles: z.boolean().optional(),
+    allowInvite: z.boolean().optional(),
+  })
+  .strict()
+  .refine((value) => Object.values(value).some((item) => item !== undefined), {
+    message: "at least one permission",
+  });
 
 /** 访客在一个房间里的访问：期限和权限按房间各管各的 */
 export const guestRoomAccessSchema = z.object({
@@ -2824,6 +2846,7 @@ export type Invite = z.infer<typeof inviteSchema>;
 export type AccessResponse = z.infer<typeof accessResponseSchema>;
 export type GuestRoomAccess = z.infer<typeof guestRoomAccessSchema>;
 export type GuestRoomsResponse = z.infer<typeof guestRoomsResponseSchema>;
+export type UpdateGuestRequest = z.infer<typeof updateGuestRequestSchema>;
 export type RoomAccessEndedEvent = z.infer<typeof roomAccessEndedEventSchema>;
 export type InvocationStatus = z.infer<typeof invocationStatusSchema>;
 export type InvocationBlockReason = z.infer<typeof invocationBlockReasonSchema>;

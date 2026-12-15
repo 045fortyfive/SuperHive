@@ -2633,6 +2633,63 @@ describe("App mention autocomplete", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("房主在访客的右键菜单里改权限：四项在一个对话框里，打开时是现值，保存只发改了的项（rd-mini #1416）", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("superhive.username", "Alice");
+    localStorage.setItem("superhive.notify-prompt-dismissed", "true");
+    render(<App />);
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const socket = FakeWebSocket.instances[0]!;
+    act(() => socket.open());
+    const self = participant("00000000-0000-4000-8000-000000000001", "Alice", "human");
+    const carol = {
+      ...participant("00000000-0000-4000-8000-000000000002", "carol", "human"),
+      access: {
+        kind: "guest" as const,
+        sessionId: "00000000-0000-4000-8000-0000000000c1",
+        expiresAt: null,
+        allowAgents: true,
+        showTrace: true,
+        showFiles: true,
+        allowInvite: false,
+      },
+    };
+    act(() =>
+      socket.serverEvent({
+        type: "room.snapshot",
+        self,
+        participants: [self, carol],
+        messages: [],
+        latestSeq: 0,
+      }),
+    );
+    const panel = document.querySelector<HTMLElement>("#side-panel-members")!;
+    const row = (await within(panel).findByText("carol")).closest<HTMLElement>(".member-row")!;
+    fireEvent.contextMenu(row, { clientX: 300, clientY: 200 });
+    const items = within(screen.getByRole("menu", { name: "carol" }))
+      .getAllByRole("menuitem")
+      .map((item) => item.textContent);
+    expect(items).toContain("改权限…");
+    expect(items).not.toContain("不让他看工作区文件和改动");
+    await user.click(screen.getByRole("menuitem", { name: "改权限…" }));
+    const dialog = await screen.findByRole("dialog", { name: "改 carol 的权限" });
+    expect(
+      within(dialog)
+        .getAllByRole("switch")
+        .map((item) => item.getAttribute("aria-checked")),
+    ).toEqual(["true", "true", "true", "false"]);
+    await user.click(within(dialog).getByRole("switch", { name: /^让对方看到 Agent 的执行过程/ }));
+    await user.click(within(dialog).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(guestApi.requests).toEqual([
+      {
+        url: "http://localhost:8787/api/guests/00000000-0000-4000-8000-0000000000c1",
+        method: "PATCH",
+        body: { showTrace: false },
+      },
+    ]);
+  });
+
   it("成员右键菜单里的「换新会话」：调本机接口并提示结果，已安排时变灰，不在线时说明原因", async () => {
     const user = userEvent.setup();
     localStorage.setItem("superhive.username", "Alice");
@@ -8217,6 +8274,37 @@ describe("App mention autocomplete", () => {
       await waitFor(() =>
         expect(screen.queryByRole("button", { name: /工作区文件与改动/ })).toBeNull(),
       );
+    });
+
+    it("房主在「改权限…」里关掉再邀请别人：「邀请成员」马上消失，再打开又出现（rd-mini #1416）", async () => {
+      await renderGuest({ showFiles: true, allowInvite: true });
+      const invite = () => screen.queryByRole("button", { name: /^邀请成员/ });
+      expect(invite()).toBeTruthy();
+      const setSelf = (access: Record<string, unknown>) =>
+        act(() =>
+          FakeWebSocket.instances[0]!.serverEvent({
+            type: "presence.changed",
+            participant: {
+              ...participant("00000000-0000-4000-8000-000000000002", "bob", "human"),
+              access: {
+                kind: "guest",
+                sessionId: "00000000-0000-4000-8000-0000000000b1",
+                expiresAt: null,
+                ...access,
+              },
+            },
+          }),
+        );
+      // 邀请弹窗开着时被关掉：弹窗一起关上，再打开开关也不会自己弹出来
+      fireEvent.click(invite()!);
+      expect(await screen.findByRole("dialog", { name: "邀请成员" })).toBeTruthy();
+      const all = { allowAgents: false, showTrace: true, showFiles: true };
+      setSelf({ ...all, allowInvite: false });
+      await waitFor(() => expect(invite()).toBeNull());
+      expect(screen.queryByRole("dialog", { name: "邀请成员" })).toBeNull();
+      setSelf({ ...all, allowInvite: true });
+      expect(await screen.findByRole("button", { name: /^邀请成员/ })).toBeTruthy();
+      expect(screen.queryByRole("dialog", { name: "邀请成员" })).toBeNull();
     });
 
     it("房间摘要里老的 workspaceFilesGuests 不覆盖邀请上的开关", async () => {

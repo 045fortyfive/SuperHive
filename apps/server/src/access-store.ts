@@ -253,6 +253,21 @@ function mapSession(row: SessionRow): AccessSession {
   };
 }
 
+/** 访客在一个房间的四项权限（发邀请时选的，房主之后能在成员菜单「改权限…」里改） */
+export type GuestPermissions = {
+  allowAgents: boolean;
+  showTrace: boolean;
+  showFiles: boolean;
+  allowInvite: boolean;
+};
+
+const PERMISSION_COLUMNS: Record<keyof GuestPermissions, string> = {
+  allowAgents: "allow_agents",
+  showTrace: "show_trace",
+  showFiles: "show_files",
+  allowInvite: "allow_invite",
+};
+
 type NewSession = {
   roomId: string;
   kind: SessionKind;
@@ -633,8 +648,10 @@ export class AccessStore {
         throw new HiveError("INVITE_EXPIRED", serverText("error.invite.expired"));
       }
       // 访客发的链接：发链接的那位不能进这个房间了（到期、被移出），链接跟着不能用
+      const creatorSession = row.created_by ? this.getSession(row.created_by) : undefined;
+      const creator = creatorSession ? this.resolve(creatorSession, now) : undefined;
       if (row.created_by) {
-        const state = this.sessionState(row.created_by, now);
+        const state = creator?.state ?? "revoked";
         if (state !== "active") {
           throw new HiveError(
             state === "expired" ? "INVITE_EXPIRED" : "INVITE_REVOKED",
@@ -655,9 +672,11 @@ export class AccessStore {
         kind: "human" as const,
         inviteId: row.id,
         expiresAt: row.expires_at,
-        allowAgents: row.allow_agents === 1,
-        showTrace: row.show_trace === 1,
-        showFiles: row.show_files === 1,
+        // 访客发的链接：发链接时按他当时的权限封顶过，兑换时再按他现在的封一次——房主之后在「改权限…」里
+        // 关掉的，他之前发的链接也不再给（不然换个名字兑换自己的旧链接，就把关掉的权限拿回来了）
+        allowAgents: row.allow_agents === 1 && (!creator || creator.allowAgents),
+        showTrace: row.show_trace === 1 && (!creator || creator.showTrace),
+        showFiles: row.show_files === 1 && (!creator || creator.showFiles),
         // 访客发的链接进来的人不能再邀请别人（只往下传一层）
         allowInvite: row.allow_invite === 1 && !row.created_by,
       };
@@ -773,6 +792,7 @@ export class AccessStore {
 
   /**
    * 定向邀请的两道限制：用满次数、过了兑换期限都不能再兑换（和到期一样回 INVITE_EXPIRED，老客户端照样认）。
+   * 兑换期限也用来给访客发的链接停收新人（房主关掉了他「再邀请别人」）。
    * 在兑换的事务里调，计数和插入会话在同一个事务里，两个人同时兑换也只有一个成功
    */
   private checkRedeemLimits(row: InviteRow, now: number): void {
@@ -787,7 +807,13 @@ export class AccessStore {
       }
     }
     if (row.redeem_before && Date.parse(row.redeem_before) <= now) {
-      throw new HiveError("INVITE_EXPIRED", serverText("error.invite.redeemExpired"));
+      // 访客发的、不是发给附近的人的：是房主关掉了他「再邀请别人」时停收新人的（见 closeInvitesBy）
+      throw new HiveError(
+        "INVITE_EXPIRED",
+        serverText(
+          row.created_by && !row.sent_to_id ? "error.invite.closed" : "error.invite.redeemExpired",
+        ),
+      );
     }
   }
 
@@ -1100,21 +1126,74 @@ export class AccessStore {
   }
 
   /**
-   * 房主单独改一位访客在这个房间能不能看工作区文件（成员菜单）。只对凭邀请进来的人本人：
-   * 他带入的 Agent 跟着他（resolve 里按他算），飞书群访客、远端 Agent 不用网页、一律不给
+   * 房主改一位访客在这个房间的权限（成员菜单「改权限…」），没给的项不变，只改这个房间的这一行。
+   * 只对凭邀请进来的人本人：他带入的 Agent 不单独算，resolve 里按带它的人的这一行，所以跟着变；
+   * 飞书群访客、远端 Agent 不用网页，不能改。已被移出的不能改（要重新邀请），到期的能改（续期后按新的）。
+   *
+   * 关掉以后：
+   * - allowAgents、showTrace、showFiles：服务端每次都按库里现在的值查（@ 房主的 Agent 要不要批准、推不推执行过程、
+   *   能不能读文件），改完下一次就按新的来。已经派出去的任务（在跑的、排着队的）不收回，照常跑完；
+   *   这些任务里再要开任务目录这类「开关打开的访客才行」的事，按现在的值拒绝。
+   *   他之前发的链接也按他现在的权限给（redeemInvite 里封顶）；已经凭他的链接进来的人不跟着降，房主可以单独改
+   * - allowInvite：他在这个房间发的、还能用的链接，没人用过的撤销；有人用过的不再收新人（兑换期限记成现在），
+   *   凭它已经进来的人不受影响——他们跟着的是发链接的那位还能不能进这个房间，不是他能不能再邀请。
+   *   之后再打开，这些旧链接也不会再能用，他要重新发
+   * 凭别的访客发的链接进来的人不能打开 allowInvite（邀请只往下传一层）
    */
-  setShowFiles(sessionId: string, allowed: boolean): AccessSession {
-    const session = this.getSession(sessionId);
-    if (!session) throw new HiveError("SESSION_NOT_FOUND", serverText("error.guest.notFound"));
-    if (session.kind !== "human" || !session.identityId) {
-      throw new HiveError("GUEST_NOT_PERSON", serverText("error.guest.filesPersonOnly"));
+  updatePermissions(
+    sessionId: string,
+    changes: { [key in keyof GuestPermissions]?: boolean | undefined },
+    now: number,
+  ): { session: AccessSession; closedInvites: string[] } {
+    return this.db.transaction(() => {
+      const session = this.getSession(sessionId);
+      if (!session) throw new HiveError("SESSION_NOT_FOUND", serverText("error.guest.notFound"));
+      if (session.kind !== "human" || !session.identityId) {
+        throw new HiveError("GUEST_NOT_PERSON", serverText("error.guest.permissionsPersonOnly"));
+      }
+      if (session.revokedAt)
+        throw new HiveError("SESSION_REVOKED", serverText("error.guest.removed"));
+      const inviter = session.inviteId ? this.inviterOf(session.inviteId) : undefined;
+      if (changes.allowInvite && inviter) {
+        throw new HiveError(
+          "INVITE_NOT_ALLOWED",
+          serverText("error.guest.inviteViaGuest", { inviter: inviter.username }),
+        );
+      }
+      for (const key of Object.keys(PERMISSION_COLUMNS) as Array<keyof GuestPermissions>) {
+        const value = changes[key];
+        if (value === undefined) continue;
+        this.db
+          .prepare(`UPDATE access_sessions SET ${PERMISSION_COLUMNS[key]} = ? WHERE id = ?`)
+          .run(value ? 1 : 0, sessionId);
+      }
+      const closedInvites =
+        changes.allowInvite === false ? this.closeInvitesBy(sessionId, now) : [];
+      return { session: this.getSession(sessionId)!, closedInvites };
+    })();
+  }
+
+  /**
+   * 他不能再邀请别人了：他发的还能用的链接，没人用过的撤销，有人用过的把兑换期限记成现在（不再收新人，
+   * 已经凭它进来的人照旧，房主还能在邀请列表里给他们续期、撤销整条链接）。返回动过的链接
+   */
+  private closeInvitesBy(sessionId: string, now: number): string[] {
+    const rows = this.db
+      .prepare(`${INVITE_SELECT} WHERE i.created_by = ? AND i.revoked_at IS NULL`)
+      .all(sessionId) as InviteRow[];
+    const at = new Date(now).toISOString();
+    const closed: string[] = [];
+    for (const row of rows) {
+      const invite = mapInvite(row);
+      if (inviteLinkState(invite, now) !== "valid") continue;
+      if (invite.uses === 0) {
+        this.db.prepare("UPDATE invites SET revoked_at = ? WHERE id = ?").run(at, invite.id);
+      } else {
+        this.db.prepare("UPDATE invites SET redeem_before = ? WHERE id = ?").run(at, invite.id);
+      }
+      closed.push(invite.id);
     }
-    if (session.revokedAt)
-      throw new HiveError("SESSION_REVOKED", serverText("error.guest.removed"));
-    this.db
-      .prepare("UPDATE access_sessions SET show_files = ? WHERE id = ?")
-      .run(allowed ? 1 : 0, sessionId);
-    return this.getSession(sessionId)!;
+    return closed;
   }
 
   /** 暂停或恢复访客带入的 Agent；只有 Agent 会话能暂停（访客本人用续期和移除管理） */

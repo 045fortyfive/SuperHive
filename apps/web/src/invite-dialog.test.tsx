@@ -318,6 +318,35 @@ describe("InviteDialog 允许对方再邀请别人（rd-mini #884）", () => {
     expect(posted[0]).toMatchObject({ allowInvite: true });
   });
 
+  it("房主关掉了发链接的人「再邀请别人」：用过的那条留着能续期、撤销，标「不再收新人」，不给复制", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              invites: [{ ...INVITE, redeemBefore: new Date(Date.now() - 1000).toISOString() }],
+            }),
+            { status: 200 },
+          ),
+      ),
+    );
+    render(
+      <InviteDialog
+        base="http://hive"
+        adminToken="t"
+        roomId="general"
+        linkFor={(token) => `http://hive/#invite=${token}`}
+        onClose={() => {}}
+      />,
+    );
+    const row = (await screen.findByText(/alice 发的/)).closest("li")!;
+    expect(row.textContent).toContain("不再收新人");
+    expect(within(row).queryByRole("button", { name: "复制链接" })).toBeNull();
+    expect(within(row).getByRole("button", { name: "续期" })).toBeTruthy();
+    expect(within(row).getByRole("button", { name: "撤销" })).toBeTruthy();
+  });
+
   it("访客：没有再邀请别人的开关和续期，自己没有的权限不出现，写明到期上限", async () => {
     const user = userEvent.setup();
     const posted: unknown[] = [];

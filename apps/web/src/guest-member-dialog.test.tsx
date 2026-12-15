@@ -124,7 +124,33 @@ describe("guestMemberMenuItems 成员右键菜单里管理访客的几项", () =
     expect(labels(guest())).toEqual(["续期…", "也让他进别的房间…", "移出房间…（红）"]);
   });
 
-  it("凭邀请进来的人：单独让他看 / 不让他看工作区文件和改动，直接执行；到期、老版本 Server、Agent 没有这一项", () => {
+  it("凭邀请进来的人：Server 给了四项权限就放「改权限…」；到期、移出的、Agent 没有这一项", () => {
+    const onOpen = vi.fn();
+    const all = { allowAgents: false, showTrace: true, showFiles: true, allowInvite: false };
+    const items = (participant: Participant) =>
+      guestMemberMenuItems({
+        participant,
+        now: Date.now(),
+        canAddRoom: true,
+        onOpen,
+        onPause: () => undefined,
+        onShowFiles: () => undefined,
+      });
+    const names = (participant: Participant) =>
+      items(participant).map((item) => (item === "separator" ? "—" : item.label));
+    // 「看工作区文件」那一项收进了对话框，菜单里不再单独放
+    expect(names(guest(all))).toEqual(["续期…", "也让他进别的房间…", "改权限…", "移出房间…"]);
+    (items(guest(all))[2] as { onSelect: () => void }).onSelect();
+    expect(onOpen).toHaveBeenCalledWith("permissions");
+    expect(names(guest({ ...all, ended: true }))).toEqual(["续期…"]);
+    expect(names(guest({ ...all, expiresAt: new Date(Date.now() - HOUR).toISOString() }))).toEqual([
+      "续期…",
+    ]);
+    expect(names(guest({ ...all, ended: true, revoked: true }))).toEqual(["续期…"]);
+    expect(names(guestAgent(all))).toEqual(["暂停这个 Agent", "移出房间…"]);
+  });
+
+  it("0.9.6 的 Server（成员信息里只有 showFiles）：没有「改权限…」，照旧单独让他看 / 不让他看工作区文件和改动，直接执行；更早的、到期、Agent 没有这一项", () => {
     const onShowFiles = vi.fn();
     const items = (participant: Participant) =>
       guestMemberMenuItems({
@@ -484,5 +510,123 @@ describe("GuestMemberDialog 右键菜单打开的对话框", () => {
     } finally {
       window.removeEventListener("keydown", onWindowKey);
     }
+  });
+  describe("改权限…", () => {
+    const current = { allowAgents: true, showTrace: true, showFiles: false, allowInvite: true };
+    const switchOf = (dialog: HTMLElement, name: string) =>
+      within(dialog).getByRole("switch", { name: new RegExp(`^${name}`) });
+
+    it("四个开关和发邀请时一样，打开时是现值；只把改了的项发出去，成功就关上", async () => {
+      const user = userEvent.setup();
+      const calls: Call[] = [];
+      stubGuests(calls);
+      const onClose = vi.fn();
+      render(
+        <GuestMemberDialog
+          action="permissions"
+          participant={guest(current)}
+          base="http://hive"
+          adminToken="t"
+          now={Date.now()}
+          onClose={onClose}
+        />,
+      );
+      const dialog = screen.getByRole("dialog", { name: "改 alice 的权限" });
+      // 顺序、标题和邀请弹窗一样
+      expect(
+        within(dialog)
+          .getAllByRole("switch")
+          .map((item) => item.querySelector("strong")?.textContent),
+      ).toEqual([
+        "允许对方直接让房间里的 Agent 干活",
+        "让对方看到 Agent 的执行过程",
+        "允许对方查看工作区文件和改动",
+        "允许对方再邀请别人",
+      ]);
+      expect(
+        within(dialog)
+          .getAllByRole("switch")
+          .map((item) => item.getAttribute("aria-checked")),
+      ).toEqual(["true", "true", "false", "true"]);
+      // 打开时不用查网络；什么都没改时保存点不了
+      expect(calls).toEqual([]);
+      const save = within(dialog).getByRole("button", { name: "保存" }) as HTMLButtonElement;
+      expect(save.disabled).toBe(true);
+
+      await user.click(switchOf(dialog, "允许对方直接让房间里的 Agent 干活"));
+      await user.click(switchOf(dialog, "允许对方查看工作区文件和改动"));
+      await user.click(switchOf(dialog, "允许对方再邀请别人"));
+      // 关掉的两项写明之后会怎样
+      expect(
+        within(dialog).getByText("他已经让 Agent 在做的事照常做完，之后再 @ 你的 Agent 要你批准。"),
+      ).toBeTruthy();
+      expect(
+        within(dialog).getByText(
+          "他发的链接里，没人用过的会作废，有人用过的不再收新人；已经凭他的链接进来的人不受影响。",
+        ),
+      ).toBeTruthy();
+      // 改回去又没有了
+      await user.click(switchOf(dialog, "允许对方直接让房间里的 Agent 干活"));
+      expect(
+        within(dialog).queryByText(
+          "他已经让 Agent 在做的事照常做完，之后再 @ 你的 Agent 要你批准。",
+        ),
+      ).toBeNull();
+
+      expect(save.disabled).toBe(false);
+      await user.click(save);
+      await waitFor(() => expect(onClose).toHaveBeenCalled());
+      expect(calls).toEqual([
+        {
+          method: "PATCH",
+          url: "http://hive/api/guests/00000000-0000-4000-8000-0000000000a1",
+          body: { showFiles: true, allowInvite: false },
+        },
+      ]);
+    });
+
+    it("凭别的访客的链接进来的人：「再邀请别人」灰着，写明为什么", () => {
+      stubGuests([]);
+      render(
+        <GuestMemberDialog
+          action="permissions"
+          participant={guest({ ...current, allowInvite: false, inviterName: "carol" })}
+          base="http://hive"
+          adminToken="t"
+          now={Date.now()}
+          onClose={() => undefined}
+        />,
+      );
+      const dialog = screen.getByRole("dialog", { name: "改 alice 的权限" });
+      const invite = switchOf(dialog, "允许对方再邀请别人") as HTMLButtonElement;
+      expect(invite.disabled).toBe(true);
+      expect(invite.textContent).toContain(
+        "他是凭 carol 发的链接进来的，不能再邀请别人：邀请只往下传一层。",
+      );
+      expect((switchOf(dialog, "让对方看到 Agent 的执行过程") as HTMLButtonElement).disabled).toBe(
+        false,
+      );
+    });
+
+    it("保存失败：原因写在对话框里，不关", async () => {
+      const user = userEvent.setup();
+      stubGuests([], { fail: "这个访客已被移除，请重新邀请。" });
+      const onClose = vi.fn();
+      render(
+        <GuestMemberDialog
+          action="permissions"
+          participant={guest(current)}
+          base="http://hive"
+          adminToken="t"
+          now={Date.now()}
+          onClose={onClose}
+        />,
+      );
+      const dialog = screen.getByRole("dialog", { name: "改 alice 的权限" });
+      await user.click(switchOf(dialog, "让对方看到 Agent 的执行过程"));
+      await user.click(within(dialog).getByRole("button", { name: "保存" }));
+      expect((await within(dialog).findByRole("alert")).textContent).toContain("这个访客已被移除");
+      expect(onClose).not.toHaveBeenCalled();
+    });
   });
 });

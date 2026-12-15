@@ -68,7 +68,13 @@ import { useLocalAgents, type OwnerPasswordStatus } from "./local-agents";
 import type { SelectableAgentProvider } from "./agent-name";
 import { copyTextToClipboard } from "./clipboard";
 import type { GuestAccess } from "./access-gate";
-import { fetchAccess, guestRoomsOf, setGuestAgentPaused, setGuestShowFiles } from "./access-api";
+import {
+  fetchAccess,
+  guestRoomsOf,
+  liveGuestAccess,
+  setGuestAgentPaused,
+  updateGuestPermissions,
+} from "./access-api";
 import { GuestAgentDialog, InviteDialog } from "./invite-dialog";
 import { NearbyOfferCards, useNearbyOffers } from "./nearby";
 import { JoinRemoteHost, openJoinDialog } from "./join-remote";
@@ -264,8 +270,8 @@ export function App({
   });
   const currentRoomIdRef = useRef(currentRoomId);
   currentRoomIdRef.current = currentRoomId;
-  /** 当前房间的访客身份：期限、能不能调 Agent、能不能看执行过程按这个房间的 */
-  const currentGuest = useMemo(() => {
+  /** 当前房间的访客身份（会话里的）：期限、能不能调 Agent、能不能看执行过程按这个房间的 */
+  const sessionGuest = useMemo(() => {
     if (!guest) return undefined;
     const access = guestRooms.find((item) => item.roomId === currentRoomId);
     return access ? { ...guest, ...access } : guest;
@@ -310,6 +316,27 @@ export function App({
   const room = useRoomData({ base, authToken, currentRoomId, sourceId: LOCAL_SOURCE_ID });
   const readState = useReadState({ base, authToken, meta });
   const { participants, messages, setMessages, setInvocations, latestSeqRef } = room;
+  /**
+   * 当前房间的访客身份。四项权限以成员列表里自己那一行为准：房主在成员菜单「改权限…」里改了，Server 推来这一行，
+   * 执行过程、「代码」面板、「邀请成员」马上跟着变，不用等刷新（会话里的要下次取 /api/access 才变）
+   */
+  const guestSelfAccess = sessionGuest
+    ? participants.find(
+        (participant) =>
+          participant.roomId === currentRoomId &&
+          participant.type === "human" &&
+          participant.username.toLocaleLowerCase() === sessionGuest.username.toLocaleLowerCase(),
+      )?.access
+    : undefined;
+  const currentGuest = useMemo(
+    () => sessionGuest && liveGuestAccess(sessionGuest, guestSelfAccess),
+    [guestSelfAccess, sessionGuest],
+  );
+  // 房主关掉了他在这个房间「再邀请别人」：开着的邀请弹窗关上（只是不画的话，再打开开关时会自己弹出来）
+  const guestCanInvite = !sessionGuest || Boolean(currentGuest?.allowInvite);
+  useEffect(() => {
+    if (!guestCanInvite) setInviteDialogOpen(false);
+  }, [guestCanInvite]);
   // 接入向导开没开：本机 Agent 管家要在它关掉时收尾；放在房间列表前面，因为下面两样都要用到本机 Agent 管家
   const [agentDialogOpen, setAgentDialogOpen] = useState(false);
   // Hive Server 就在这台电脑上时，可以直接在网页上拉起 Agent
@@ -2784,7 +2811,7 @@ export function App({
       });
     const live = agent && agent.status !== "stopped" && agent.status !== "crashed";
     const removed = removedAgentFor(participant);
-    // 房主管理访客（凭邀请进来的人、访客带的 Agent、远端 Agent）：续期、也让他进别的房间、看不看工作区文件、暂停、移出，放最后
+    // 房主管理访客（凭邀请进来的人、访客带的 Agent、远端 Agent）：续期、也让他进别的房间、改权限、暂停、移出，放最后
     const guestItems =
       isOwner && authToken && participant.access
         ? guestMemberMenuItems({
@@ -2801,12 +2828,13 @@ export function App({
               ).catch((reason: unknown) => {
                 setError(reason instanceof Error ? reason.message : String(reason));
               }),
-            onShowFiles: (allowed) =>
-              void setGuestShowFiles(base, authToken, participant.access!.sessionId, allowed).catch(
-                (reason: unknown) => {
-                  setError(reason instanceof Error ? reason.message : String(reason));
-                },
-              ),
+            // 0.9.6 的 Server 只能改这一项：菜单里直接切（新的 Server 收进「改权限…」）
+            onShowFiles: (showFiles) =>
+              void updateGuestPermissions(base, authToken, participant.access!.sessionId, {
+                showFiles,
+              }).catch((reason: unknown) => {
+                setError(reason instanceof Error ? reason.message : String(reason));
+              }),
           })
         : [];
     // 设 / 取消主 Agent 放最上面（rd #13883）：整个菜单里唯一改房间设置的项，不用在任务、反馈里找；

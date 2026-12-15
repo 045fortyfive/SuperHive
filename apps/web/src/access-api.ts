@@ -3,6 +3,8 @@ import type {
   GuestRoomAccess,
   GuestRoomsResponse,
   Invite,
+  ParticipantAccess,
+  UpdateGuestRequest,
 } from "@superhive/protocol";
 import { localizeServerPayload, serverError } from "./server-text";
 import { localized, t } from "./i18n";
@@ -132,6 +134,25 @@ export function guestRoomsOf(
   if (guest.rooms) return guest.rooms;
   const { roomId, sessionId, expiresAt, allowAgents, showTrace, showFiles, allowInvite } = guest;
   return [{ roomId, sessionId, expiresAt, allowAgents, showTrace, showFiles, allowInvite }];
+}
+
+/** 访客在一个房间的四项权限（发邀请时选的，房主之后能在成员菜单「改权限…」里改） */
+const PERMISSION_KEYS = ["allowAgents", "showTrace", "showFiles", "allowInvite"] as const;
+
+/**
+ * 访客在当前房间的权限，换成成员列表里他自己那一行带的（房主在「改权限…」里改了，Server 推来的那一行先到，
+ * 页面马上收起执行过程、开关「代码」面板、去掉「邀请成员」）；那一行没带的项（老版本 Server）照旧用会话里的
+ */
+export function liveGuestAccess<
+  T extends Partial<Record<(typeof PERMISSION_KEYS)[number], unknown>>,
+>(guest: T, self: ParticipantAccess | undefined): T {
+  if (!self) return guest;
+  const live: Partial<Record<(typeof PERMISSION_KEYS)[number], boolean>> = {};
+  for (const key of PERMISSION_KEYS) {
+    const value = self[key];
+    if (value !== undefined && value !== guest[key]) live[key] = value;
+  }
+  return Object.keys(live).length ? { ...guest, ...live } : guest;
 }
 
 /**
@@ -275,17 +296,20 @@ export function setGuestAgentPaused(
   });
 }
 
-/** 房主单独改一位访客在这个房间能不能看工作区文件（成员菜单）：只改这一个房间，他带的 Agent 跟着他 */
-export function setGuestShowFiles(
+/**
+ * 房主改一位访客在这个房间的权限（成员菜单「改权限…」）：只给要改的项，只改这一个房间，他带的 Agent 跟着他。
+ * 0.9.6 的 Server 只收 showFiles（菜单里那一项「让他看 / 不让他看工作区文件和改动」也走这里）
+ */
+export function updateGuestPermissions(
   base: string,
   adminToken: string,
   sessionId: string,
-  showFiles: boolean,
+  changes: UpdateGuestRequest,
 ) {
   return call(`${base}/api/guests/${sessionId}`, {
     method: "PATCH",
     token: adminToken,
-    body: JSON.stringify({ showFiles }),
+    body: JSON.stringify(changes),
   });
 }
 

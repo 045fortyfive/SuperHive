@@ -165,6 +165,72 @@ function CloseGlyph() {
   );
 }
 
+/**
+ * 访客四项权限开关的标题和说明（房主发邀请、在成员菜单「改权限…」里改时共用，两处一字不差、顺序一样）。
+ * 访客自己发邀请时「直接让 Agent 干活」的说明另写（说的是房主的 Agent）
+ */
+export function ownerPermissionTexts() {
+  return {
+    allowAgents: {
+      title: t("允许对方直接让房间里的 Agent 干活"),
+      note: t(
+        "关闭时，对方 @ 你的 Agent 要你点「批准」才执行；打开时直接执行，Agent 也能为对方的活开任务目录。建房间、往别的房间派活、邮箱、发飞书群仍只听你的。你的 Agent 可能有本机完全权限。",
+      ),
+    },
+    showTrace: {
+      title: t("让对方看到 Agent 的执行过程"),
+      note: t(
+        "打开时，对方在「详情」里能实时看到 Agent 跑的命令、读写的文件和中途说的话（已遮掉密钥）。关闭时只看到「执行中」这类精简状态。",
+      ),
+    },
+    showFiles: {
+      title: t("允许对方查看工作区文件和改动"),
+      note: t(
+        "只读：对方能在「代码」里浏览文件、看 git 变更和提交，不能修改；疑似密钥文件（.env、私钥等）的内容只有房主能看。",
+      ),
+    },
+    allowInvite: {
+      title: t("允许对方再邀请别人"),
+      note: t(
+        "打开时，对方能给这个房间发邀请链接，期限和权限不超过他自己的；他邀请来的人不能再邀请别人。他发的链接在邀请弹窗的列表里都看得到，你随时能撤销；他被移出或到期时，他邀请来的人一起离开。",
+      ),
+    },
+  };
+}
+
+/** 邀请弹窗和「改权限…」里的一个开关：整行可点，右边是开关 */
+export function PermissionSwitch({
+  checked,
+  onToggle,
+  title,
+  note,
+  disabled,
+}: {
+  checked: boolean;
+  onToggle: () => void;
+  title: string;
+  note: string;
+  disabled?: boolean;
+}) {
+  return (
+    <Pressable
+      role="switch"
+      aria-checked={checked}
+      className="invite-switch"
+      disabled={disabled}
+      onClick={onToggle}
+    >
+      <span>
+        <strong>{title}</strong>
+        <small>{note}</small>
+      </span>
+      <i className="switch-control" aria-hidden="true">
+        <b />
+      </i>
+    </Pressable>
+  );
+}
+
 /** 打开邀请面板的访客（房主允许他再邀请别人）在这个房间的期限和权限 */
 export type InvitingGuest = {
   expiresAt: string | null;
@@ -218,6 +284,7 @@ export function InviteDialog({
   const [copiedId, setCopiedId] = useState<string>();
   const [showInactive, setShowInactive] = useState(false);
   const now = Date.now();
+  const texts = ownerPermissionTexts();
 
   const refresh = useCallback(
     () =>
@@ -294,6 +361,12 @@ export function InviteDialog({
   const renderInvite = (invite: Invite) => {
     const state = inviteState(invite, now);
     const link = invite.token ? linkFor(invite.token) : undefined;
+    // 访客发的链接，房主关掉了他「再邀请别人」：已经有人用过的留着（续期、撤销作用在他们身上），只是不再收新人
+    const closedToNew =
+      state === "active" &&
+      !invite.sentTo &&
+      invite.redeemBefore !== undefined &&
+      Date.parse(invite.redeemBefore) <= now;
     return (
       <li key={invite.id} className={`invite-item ${state}`}>
         <div className="invite-item-main">
@@ -318,12 +391,13 @@ export function InviteDialog({
               {invite.allowInvite ? t(" · 可再邀请别人") : ""}
               {/* 房主看访客发的：标出是谁发的（访客自己只看得到自己发的，不用标） */}
               {!guest && invite.createdBy ? t(" · {0} 发的", { 0: invite.createdBy.name }) : ""}
+              {closedToNew ? t(" · 不再收新人") : ""}
             </small>
           </div>
           {state !== "revoked" && renewing !== invite.id && (
             <div className="invite-item-actions">
               {/* 定向邀请只能用一次、是给那一台的，不给复制 */}
-              {link && state === "active" && !lanBlocked && !invite.sentTo && (
+              {link && state === "active" && !lanBlocked && !invite.sentTo && !closedToNew && (
                 <Button size="sm" onClick={() => void copy(invite.id, link)}>
                   {copiedId === invite.id ? t("已复制") : t("复制链接")}
                 </Button>
@@ -442,92 +516,43 @@ export function InviteDialog({
 
               {/* 访客自己没有的权限给不出去：那个开关不出现 */}
               {(!guest || guest.allowAgents) && (
-                <Pressable
-                  role="switch"
-                  aria-checked={allowAgents}
-                  className="invite-switch"
-                  onClick={() => setAllowAgents((value) => !value)}
-                >
-                  <span>
-                    <strong>{t("允许对方直接让房间里的 Agent 干活")}</strong>
-                    <small>
-                      {guest
-                        ? t(
-                            "关闭时，对方 @ 房间里的 Agent 要房主批准才执行；打开时直接执行。房主的 Agent 可能有房主电脑的完全权限。",
-                          )
-                        : t(
-                            "关闭时，对方 @ 你的 Agent 要你点「批准」才执行；打开时直接执行，Agent 也能为对方的活开任务目录。建房间、往别的房间派活、邮箱、发飞书群仍只听你的。你的 Agent 可能有本机完全权限。",
-                          )}
-                    </small>
-                  </span>
-                  <i className="switch-control" aria-hidden="true">
-                    <b />
-                  </i>
-                </Pressable>
+                <PermissionSwitch
+                  checked={allowAgents}
+                  onToggle={() => setAllowAgents((value) => !value)}
+                  title={texts.allowAgents.title}
+                  note={
+                    guest
+                      ? t(
+                          "关闭时，对方 @ 房间里的 Agent 要房主批准才执行；打开时直接执行。房主的 Agent 可能有房主电脑的完全权限。",
+                        )
+                      : texts.allowAgents.note
+                  }
+                />
               )}
 
               {(!guest || guest.showTrace) && (
-                <Pressable
-                  role="switch"
-                  aria-checked={showTrace}
-                  className="invite-switch"
-                  onClick={() => setShowTrace((value) => !value)}
-                >
-                  <span>
-                    <strong>{t("让对方看到 Agent 的执行过程")}</strong>
-                    <small>
-                      {t(
-                        "打开时，对方在「详情」里能实时看到 Agent 跑的命令、读写的文件和中途说的话（已遮掉密钥）。关闭时只看到「执行中」这类精简状态。",
-                      )}
-                    </small>
-                  </span>
-                  <i className="switch-control" aria-hidden="true">
-                    <b />
-                  </i>
-                </Pressable>
+                <PermissionSwitch
+                  checked={showTrace}
+                  onToggle={() => setShowTrace((value) => !value)}
+                  {...texts.showTrace}
+                />
               )}
 
               {(!guest || guest.showFiles) && (
-                <Pressable
-                  role="switch"
-                  aria-checked={showFiles}
-                  className="invite-switch"
-                  onClick={() => setShowFiles((value) => !value)}
-                >
-                  <span>
-                    <strong>{t("允许对方查看工作区文件和改动")}</strong>
-                    <small>
-                      {t(
-                        "只读：对方能在「代码」里浏览文件、看 git 变更和提交，不能修改；疑似密钥文件（.env、私钥等）的内容只有房主能看。",
-                      )}
-                    </small>
-                  </span>
-                  <i className="switch-control" aria-hidden="true">
-                    <b />
-                  </i>
-                </Pressable>
+                <PermissionSwitch
+                  checked={showFiles}
+                  onToggle={() => setShowFiles((value) => !value)}
+                  {...texts.showFiles}
+                />
               )}
 
               {/* 只有房主发的邀请能打开：访客邀请来的人不能再邀请别人，只往下传一层 */}
               {!guest && (
-                <Pressable
-                  role="switch"
-                  aria-checked={allowInvite}
-                  className="invite-switch"
-                  onClick={() => setAllowInvite((value) => !value)}
-                >
-                  <span>
-                    <strong>{t("允许对方再邀请别人")}</strong>
-                    <small>
-                      {t(
-                        "打开时，对方能给这个房间发邀请链接，期限和权限不超过他自己的；他邀请来的人不能再邀请别人。他发的链接会出现在下面的列表里，你随时能撤销；他被移出或到期时，他邀请来的人一起离开。",
-                      )}
-                    </small>
-                  </span>
-                  <i className="switch-control" aria-hidden="true">
-                    <b />
-                  </i>
-                </Pressable>
+                <PermissionSwitch
+                  checked={allowInvite}
+                  onToggle={() => setAllowInvite((value) => !value)}
+                  {...texts.allowInvite}
+                />
               )}
 
               {error && (
