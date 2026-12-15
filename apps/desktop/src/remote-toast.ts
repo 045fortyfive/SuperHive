@@ -32,6 +32,10 @@ export const TOAST_KEEP_PER_ORIGIN = 30;
 
 const ROOM_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const TAG = /^[A-Za-z0-9:._-]{1,128}$/;
+const MESSAGE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** 点了通知要跳到的那一条（@ 我的那条消息）；messageSeq 有的话，页面里没载入的旧消息也找得到 */
+export type RemoteToastTarget = { messageId: string; messageSeq?: number };
 
 /** 页面要弹的一条 */
 export type RemoteToast = {
@@ -42,6 +46,8 @@ export type RemoteToast = {
   tag: string;
   /** 停下来等人的（等你回答、要放行）：系统允许的话一直留在屏幕上 */
   waiting: boolean;
+  /** 点了要跳到的那一条（新版页面的 @ 我才有；老版本页面不给，点了只打开房间） */
+  target?: RemoteToastTarget;
 };
 
 /** 页面说这条不用了（答完了、放行了、看过了）：收掉 */
@@ -66,12 +72,24 @@ export function parseToast(value: Record<string, unknown>): RemoteToast | undefi
   if (value.waiting !== undefined && typeof value.waiting !== "boolean") return undefined;
   const title = cleanToastText(value.title, TOAST_TITLE_MAX);
   if (!title) return undefined;
+  const target = parseToastTarget(value);
   return {
     roomId: value.roomId,
     title,
     body: cleanToastText(typeof value.body === "string" ? value.body : "", TOAST_BODY_MAX),
     tag: value.tag,
     waiting: value.waiting === true,
+    ...(target ? { target } : {}),
+  };
+}
+
+/** 要跳到的那一条：消息 ID 不像样就当没给（照旧只打开房间），序号不像样只丢掉序号 */
+function parseToastTarget(value: Record<string, unknown>): RemoteToastTarget | undefined {
+  if (typeof value.messageId !== "string" || !MESSAGE_ID.test(value.messageId)) return undefined;
+  const seq = value.messageSeq;
+  return {
+    messageId: value.messageId,
+    ...(typeof seq === "number" && Number.isSafeInteger(seq) && seq > 0 ? { messageSeq: seq } : {}),
   };
 }
 
@@ -115,8 +133,8 @@ export type RemoteToasterDeps = {
     input: { title: string; body: string; waiting: boolean },
     onClick: () => void,
   ) => ShownToast | undefined;
-  /** 人点了通知：打开这个房间、把窗口提到前面 */
-  open: (origin: string, roomId: string) => void;
+  /** 人点了通知：打开这个房间、把窗口提到前面；带着 target 的再让页面跳到那一条 */
+  open: (origin: string, roomId: string, target?: RemoteToastTarget) => void;
   now: () => number;
 };
 
@@ -165,7 +183,7 @@ export class RemoteToaster {
       { title: `${label} · ${toast.title}`, body: toast.body, waiting: toast.waiting },
       () => {
         this.forgetShown(origin, key, shown);
-        this.deps.open(origin, toast.roomId);
+        this.deps.open(origin, toast.roomId, toast.target);
       },
     );
     if (!shown) return "failed";

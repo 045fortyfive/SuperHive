@@ -144,6 +144,7 @@ import {
   remoteRouteHash,
   type RemoteRoute,
 } from "./rooms";
+import { useDesktopJump } from "./desktop-jump";
 import { RemoteRoomHost } from "./remote-room-host";
 import { BrowserNotificationPermission, browserNotificationPermission } from "./browser-notify";
 import { systemNoticeSource } from "./system-notify";
@@ -1802,6 +1803,13 @@ export function App({
     else setCrossRoomJump({ roomId, messageId, messageSeq });
     switchRoom(roomId);
   }
+
+  // 开在客户端「别人的服务器」里、人点了客户端替这一页弹的 @ 我：客户端打开房间以后让这里跳到那一条。
+  // 一律等那个房间的消息到了再跳（刚整页载入时还没连上，同一个房间也一样等）
+  useDesktopJump(({ roomId, messageId, messageSeq }) => {
+    setCrossRoomJump({ roomId, messageId, ...(messageSeq === undefined ? {} : { messageSeq }) });
+    switchRoom(roomId);
+  });
 
   function openSchedules(trigger?: HTMLElement | null) {
     schedulesTriggerRef.current = trigger ?? null;

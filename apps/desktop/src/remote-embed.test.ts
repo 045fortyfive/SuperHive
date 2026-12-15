@@ -7,6 +7,7 @@ import {
   embedNavigateUrl,
   embedUrl,
   parseEmbedFrame,
+  remoteJumpScript,
   sameRemotePage,
   withoutEmbedParam,
   type EmbedFrame,
@@ -186,5 +187,36 @@ describe("给对方页面的让位", () => {
     expect(embedHostScript({ ...detail, bringAgent: "yes" as unknown as boolean })).not.toContain(
       "bringAgent",
     );
+  });
+});
+
+describe("remoteJumpScript", () => {
+  const id = "6B9567D7-89F0-4568-A5B2-112BB44B117E";
+
+  it("记下要跳的那一条、发 superhive:jump：页面里跑起来能拿到房间、消息 ID 和序号", () => {
+    const script = remoteJumpScript({ roomId: "general", messageId: id, messageSeq: 205 })!;
+    const events: string[] = [];
+    const page = {
+      dispatchEvent: (event: Event) => events.push(event.type),
+    } as unknown as Record<string, unknown>;
+    new Function("window", "CustomEvent", script)(page, Event);
+    expect(page.__superhiveJump).toEqual({
+      roomId: "general",
+      messageId: id.toLowerCase(),
+      messageSeq: 205,
+    });
+    expect(events).toEqual(["superhive:jump"]);
+  });
+
+  it("只拼校验过的：房间、消息 ID 不像样的不发，序号不像样只丢序号", () => {
+    expect(remoteJumpScript({ roomId: '"</script><script>alert(1)//', messageId: id })).toBe(
+      undefined,
+    );
+    expect(remoteJumpScript({ roomId: "general", messageId: `${id}"); alert(1); ("` })).toBe(
+      undefined,
+    );
+    const script = remoteJumpScript({ roomId: "general", messageId: id, messageSeq: Number.NaN })!;
+    expect(script).toContain(`{"roomId":"general","messageId":"${id.toLowerCase()}"}`);
+    expect(script).not.toContain("messageSeq");
   });
 });

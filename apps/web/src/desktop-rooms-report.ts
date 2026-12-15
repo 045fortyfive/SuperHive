@@ -144,11 +144,16 @@ export type ToastAnnouncement = {
   tag: string;
   /** 停下来等人的（等你回答、要放行）：系统允许的话一直留在屏幕上 */
   waiting: boolean;
+  /** @ 我的那一条：点了通知客户端打开房间以后让这一页跳过去（见 desktop-jump.ts）；老版本客户端不认，只打开房间 */
+  messageId?: string;
+  messageSeq?: number;
 };
 
+const MESSAGE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /**
- * 请客户端替这一页弹一条系统通知（见 desktopToastAvailable）。人正看着那个房间时客户端不弹；点了通知客户端自己打开这个房间。
- * 房间、tag 不像样时不发，返回 false
+ * 请客户端替这一页弹一条系统通知（见 desktopToastAvailable）。人正看着那个房间时客户端不弹；点了通知客户端自己打开这个房间，
+ * 带着 messageId 的再让这一页跳到那一条。房间、tag 不像样时不发，返回 false；消息 ID 不像样只是不带
  */
 export function announceToast(toast: ToastAnnouncement): boolean {
   if (!ROOM_ID.test(toast.roomId) || !TOAST_TAG.test(toast.tag)) return false;
@@ -161,6 +166,14 @@ export function announceToast(toast: ToastAnnouncement): boolean {
       body: Array.from(toast.body).slice(0, 400).join(""),
       tag: toast.tag,
       waiting: toast.waiting,
+      ...(toast.messageId && MESSAGE_ID.test(toast.messageId)
+        ? {
+            messageId: toast.messageId,
+            ...(Number.isSafeInteger(toast.messageSeq) && toast.messageSeq! > 0
+              ? { messageSeq: toast.messageSeq }
+              : {}),
+          }
+        : {}),
     }),
   );
   return true;

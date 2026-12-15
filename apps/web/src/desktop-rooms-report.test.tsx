@@ -261,4 +261,21 @@ describe("请客户端替页面弹通知", () => {
       roomsMessage({ kind: "toast-close", roomId: "kx001", tag: "attention-1" }),
     ]);
   });
+
+  it("@ 我带上那一条的 ID 和序号，客户端点了打开房间以后让这一页跳过去；ID 不像样就不带，序号不像样只丢序号", () => {
+    const debug = vi.spyOn(console, "debug").mockImplementation(() => undefined);
+    const id = "6b9567d7-89f0-4568-a5b2-112bb44b117e";
+    const base = { roomId: "kx001", title: "t", body: "", tag: "mention-kx001", waiting: false };
+    announceToast({ ...base, messageId: id, messageSeq: 205 });
+    announceToast({ ...base, messageId: id, messageSeq: 0 });
+    announceToast({ ...base, messageId: "不像样", messageSeq: 3 });
+    const sent = debug.mock.calls.map(
+      ([line]) => JSON.parse(String(line).slice(ROOMS_PREFIX.length)) as Record<string, unknown>,
+    );
+    expect(sent[0]).toMatchObject({ messageId: id, messageSeq: 205 });
+    expect(sent[1]).toMatchObject({ messageId: id });
+    expect(sent[1]).not.toHaveProperty("messageSeq");
+    expect(sent[2]).not.toHaveProperty("messageId");
+    expect(sent[2]).not.toHaveProperty("messageSeq");
+  });
 });

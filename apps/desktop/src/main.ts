@@ -88,9 +88,11 @@ import {
   embedNavigateUrl,
   embedUrl,
   parseEmbedFrame,
+  remoteJumpScript,
   sameRemotePage,
   type EmbedFrame,
   type Rect,
+  type RemoteJump,
 } from "./remote-embed.js";
 import { keychainSwitches } from "./keychain.js";
 import { createPickFilesHandler, createWorkspaceLookup, readPickedFiles } from "./file-picker.js";
@@ -1393,10 +1395,28 @@ function runApp(): void {
       notification.show();
       return { close: () => notification.close() };
     },
-    // 人在系统通知上点的（不是对方页面说的）：直接打开那个房间、把窗口提到前面，不用过 RemoteOpenGate
-    open: (origin, roomId) => openRemoteRoom(origin, roomId, true),
+    // 人在系统通知上点的（不是对方页面说的）：直接打开那个房间、把窗口提到前面，不用过 RemoteOpenGate；
+    // 带着那一条的（新版页面的 @ 我）再让页面跳过去
+    open: (origin, roomId, target) => {
+      openRemoteRoom(origin, roomId, true);
+      if (target) jumpRemotePage(origin, { roomId, ...target });
+    },
     now: () => Date.now(),
   });
+
+  /**
+   * 让开着的对方页面（单独的窗口优先，不然是嵌在主窗口里的那一页）跳到某一条。页面没开着、或者正整页重新载入，
+   * 这一下就丢了，停在刚打开的房间里（和老版本页面一样）
+   */
+  function jumpRemotePage(origin: string, jump: RemoteJump): void {
+    const script = remoteJumpScript(jump);
+    if (!script) return;
+    const window = remoteWindows.get(origin);
+    const contents =
+      window && !window.isDestroyed() ? window.webContents : embeds.get(origin)?.view.webContents;
+    if (!contents || contents.isDestroyed()) return;
+    void contents.executeJavaScript(script).catch(() => undefined);
+  }
 
   /** 页面报备「弹了这个房间的通知」：只认它汇报过的房间 */
   function noteRemoteNotification(origin: string, roomId: string): void {
