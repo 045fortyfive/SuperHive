@@ -1100,19 +1100,48 @@ html .hl .cm.cm.cm {
   height: 100%;
 }
 
+/*
+ * 词云在右半边，排成几行横条（Landing.astro 里按估的宽度分好行）。左边让开文案那一栏：文案最宽
+ * min(38rem, 46vw)，和上面 .hl-agents-copy 的 max-width 一起改；上边让开顶栏，右边让开分段刻度。
+ */
 .hl-cloud {
   --py: 0;
   position: absolute;
-  inset: 6% 2% 6% 50%;
+  inset-block: max(6%, calc(var(--sl-nav-height) + 1rem)) 6%;
+  inset-inline: max(
+      50%,
+      calc((100% - min(100%, var(--hl-max))) / 2 + var(--hl-pad) + min(38rem, 46vw) + 1.25rem)
+    )
+    2%;
+  display: flex;
+  flex-direction: column;
+}
+
+@media (min-width: 72rem) {
+  .hl-cloud {
+    inset-inline-end: 3.75rem;
+  }
+}
+
+/* 每行是一条横条，行和行之间至少隔 0.9rem；项在条里靠上、居中或靠下（--align） */
+.hl-cloud-row {
+  display: flex;
+  flex: 1 1 0;
+  column-gap: 0.5rem;
+  align-items: center;
+  padding-block: 0.45rem;
+}
+
+.hl-cloud-gap {
+  flex: var(--g) 1 0;
 }
 
 .hl-cloud-item {
-  position: absolute;
-  left: var(--x);
-  top: var(--y);
   display: inline-flex;
+  flex: none;
   gap: 0.45rem;
   align-items: center;
+  align-self: var(--align);
   white-space: nowrap;
   translate: 0 calc(var(--py) * var(--d) * 1px);
   animation: hl-float var(--dur) ease-in-out var(--delay) infinite alternate;
@@ -1145,12 +1174,30 @@ html .hl .cm.cm.cm {
   font-size: 0.72rem;
 }
 
+/* 词云窄时每行只放一个能力名，宽了再加 */
+.hl-cloud-term:is(.hl-term-wide, .hl-term-wider) {
+  display: none;
+}
+
+@media (min-width: 90rem) {
+  .hl-cloud-term.hl-term-wide {
+    display: inline-flex;
+  }
+}
+
+@media (min-width: 105rem) {
+  .hl-cloud-term.hl-term-wider {
+    display: inline-flex;
+  }
+}
+
+/* 上下浮动的幅度小于行距，相邻两行反着浮也碰不上 */
 @keyframes hl-float {
   from {
-    transform: translate3d(0, -6px, 0);
+    transform: translate3d(0, -4px, 0);
   }
   to {
-    transform: translate3d(4px, 8px, 0);
+    transform: translate3d(3px, 5px, 0);
   }
 }
 
