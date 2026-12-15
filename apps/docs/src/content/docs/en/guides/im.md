@@ -98,6 +98,7 @@ Bundling produces about 20 digest cards per hour for each continuously active ro
 - If an Agent asks a question and then posts a note or progress update in the same turn, replying to that note (without @-mentioning anyone else) also answers the question it's waiting on, instead of becoming a new task for it. If the note was deleted, the turn's task has been stopped, or the question was withdrawn, the reply goes to that Agent as a normal message. This doesn't apply to permission requests or email approvals: reply to the request card itself.
 - Supported cards let you answer options, approve, retry, or continue directly; these actions still go through Hive's permission and task-state checks.
 - Replying to a card from another room posts to the card's room; you can't tell where a reply goes from your current `/room` alone.
+- Someone @mentions you on another Hive (you joined a room there with "Join someone else's room", and their Hive is 0.9.6 or later): from 0.9.7 a card is also sent to your own Feishu DM, titled "xx mentioned you on yy", at every push level. It isn't sent to personal WeChat or to any group. Click "Open" to open that message in this app's interface in the web page; replying in Feishu doesn't post to their room. It's on by default; turn it off per server under "Other people's servers" at the bottom of Settings → Notifications. See [View someone else's room in this app (preview)](/en/guides/rooms/#view-someone-elses-room-in-this-app-preview).
 
 ### When a card waiting for you gets pushed up
 
