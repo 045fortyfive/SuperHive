@@ -281,6 +281,26 @@ describe("ModelPicker with models.dev info", () => {
     expect(formatContext(1_000_000)).toBe("1M");
     expect(formatContext(131_072)).toBe("128K");
   });
+
+  it("writes 128000 and 256000 as 128K and 256K: whole thousands that 1024 also divides", () => {
+    expect(formatContext(128_000)).toBe("128K");
+    expect(formatContext(256_000)).toBe("256K");
+    expect(formatContext(512_000)).toBe("512K");
+    // 二进制写法的照旧按 1024 算
+    expect(formatContext(131_072)).toBe("128K");
+    expect(formatContext(262_144)).toBe("256K");
+    expect(formatContext(32_768)).toBe("32K");
+
+    const data: LocalAgentModelsResponse = {
+      source: "runtime",
+      efforts: [],
+      models: [{ id: "gpt-4o", contextWindow: 128_000 }],
+    };
+    render(<ModelPicker data={data} value="" onChange={vi.fn()} aria-label="模型" />);
+    fireEvent.click(screen.getByRole("combobox", { name: "模型" }));
+    const texts = screen.getAllByRole("option").map((option) => option.textContent ?? "");
+    expect(texts).toContain("gpt-4o上下文 128K");
+  });
 });
 
 describe("ModelPicker with many models", () => {
