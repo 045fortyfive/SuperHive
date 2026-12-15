@@ -97,6 +97,19 @@ describe("remoteMentionRoomIds：侧栏哪几行标 @", () => {
     expect(remoteMentionRoomIds(server(), [mention("design", 1, { key: OTHER })]).size).toBe(0);
   });
 
+  it("本机 Hive 说了是哪几个房间（mentionRooms）：照它标，不按最新的估", () => {
+    // 估的话会标最新那条所在的 weekly；其实 weekly 那条看过了，之后又来了别的消息
+    const list = [mention("design", 1), mention("weekly", 5)];
+    expect([
+      ...remoteMentionRoomIds(server({ mentions: 1, mentionRooms: ["design"] }), list),
+    ]).toEqual(["design"]);
+    expect(remoteMentionRoomIds(server({ mentions: 0, mentionRooms: [] }), list).size).toBe(0);
+    expect(
+      remoteMentionRoomIds(server({ status: "ended", mentions: 1, mentionRooms: ["design"] }), list)
+        .size,
+    ).toBe(0);
+  });
+
   it("本机 Hive 没报条数（没连过）：有未读、有摘要的都标", () => {
     const list = [mention("design", 1), mention("weekly", 2)];
     expect(remoteMentionRoomIds(server(), list)).toEqual(new Set(["design", "weekly"]));
@@ -113,6 +126,14 @@ describe("withRemoteMentions", () => {
       ["design", false],
       ["weekly", true],
       ["ops", false],
+    ]);
+    // 本机 Hive 说了是哪几个房间：摘要还没取到也标
+    const told = [server({ mentions: 1, mentionRooms: ["design"] })];
+    const fromHive = remoteGuestRooms(
+      withRemoteMentions(buildRemoteGroups([], [], told, Date.now()), told, []),
+    );
+    expect(fromHive.filter((entry) => entry.room.mention).map((entry) => entry.room.id)).toEqual([
+      "design",
     ]);
   });
 });

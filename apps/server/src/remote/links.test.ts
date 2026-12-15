@@ -265,9 +265,10 @@ describe("后台连接（对方是真的 Hive）", () => {
         .map((mention) => mention.messageId)
         .sort(),
     ).toEqual([here.id, there.id].sort());
-    // 侧栏：档位、还没看的 @ 条数
+    // 侧栏：档位、还没看的 @ 条数和在哪几个房间
     const server = t.guestRooms.list()[0]!;
     expect(server).toMatchObject({ tier: "full", mentions: 2 });
+    expect([...(server.mentionRooms ?? [])].sort()).toEqual(["design", "general"]);
 
     // 对方那边你的已读位置没动；心跳照发
     expect((await t.peer.asGuest(t.guest, "GET", "/api/read-state")).body).toEqual(readBefore);
@@ -275,6 +276,12 @@ describe("后台连接（对方是真的 Hive）", () => {
       expect(
         t.frames.filter((frame) => frame.type === "presence.heartbeat").length,
       ).toBeGreaterThanOrEqual(2),
+    );
+
+    // 在别处看过了设计评审：只剩大厅那条没看，侧栏只标大厅（之后设计评审又来了别的消息也不标它）
+    await t.peer.asGuest(t.guest, "PUT", "/api/read-state", { rooms: { design: there.seq } });
+    await vi.waitFor(() =>
+      expect(t.guestRooms.list()[0]).toMatchObject({ mentions: 1, mentionRooms: ["general"] }),
     );
   });
 
