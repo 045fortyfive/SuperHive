@@ -23,6 +23,15 @@ import {
 } from "./room-workspace";
 import { useRoomConnection, type GlobalEvents } from "./use-room-connection";
 import { useRoomData } from "./use-room-data";
+import { hiveLabel } from "./remote-mentions-model";
+
+function hostOf(origin: string): string {
+  try {
+    return new URL(origin).host;
+  } catch {
+    return origin;
+  }
+}
 
 /**
  * 用本机界面画的别人的房间（第一步只能看，docs/research/remote-rooms-native-ui.md「块 E」）。
@@ -49,6 +58,8 @@ export type RemoteRoomHostProps = {
   openOnPeer: (target: { origin: string; roomId: string }) => void;
   /** 身份结束时：「用新的邀请链接重新加入…」 */
   rejoin?: () => void;
+  /** 侧栏里这台的状态（本机 Hive 记的）：从「身份结束」变回来（用新的邀请链接重新加入了）时重新打开 */
+  hiveStatus?: string | undefined;
   options: Omit<
     RoomWorkspaceOptions,
     "source" | "room" | "currentRoomId" | "currentRoom" | "setError"
@@ -114,6 +125,7 @@ export function RemoteRoomHost({
   roomName,
   openOnPeer,
   rejoin,
+  hiveStatus,
   options,
   view,
 }: RemoteRoomHostProps) {
@@ -258,8 +270,9 @@ export function RemoteRoomHost({
     currentRoomId: shown.roomId,
     room,
     refreshRooms: async () => undefined,
-    // 对方把这个房间删了、把你移出了：不换房间，就地写「你已经不在这个房间了」
+    // 对方把这个房间删了、归档了、把你移出了：不换房间、不说「已切换到」，就地写「你已经不在这个房间了」
     switchRoom: markGone,
+    onRoomGone: markGone,
     upsertRoom: noop,
     setRooms: noop,
     onAccessLost: () => setStatus({ kind: "ended" }),
@@ -347,7 +360,19 @@ export function RemoteRoomHost({
     setRetryNonce((value) => value + 1);
   }, [loadError]);
 
-  const hive = serverName ?? info?.remote.hiveName ?? info?.remote.origin ?? t("对方");
+  // 重新加入了：身份结束的黄条收起，重新拿来源、连上（不然要切走再切回来才好）
+  const lastHiveStatus = useRef(hiveStatus);
+  useEffect(() => {
+    const previous = lastHiveStatus.current;
+    lastHiveStatus.current = hiveStatus;
+    if (previous === "ended" && hiveStatus !== undefined && hiveStatus !== "ended") retry();
+  }, [hiveStatus, retry]);
+
+  // 侧栏里没有这台（刚忘掉）时：没起过名字的（默认的 SuperHive）写地址，和侧栏一样
+  const hive =
+    serverName ??
+    (info ? hiveLabel(info.remote.hiveName, hostOf(info.remote.origin)) : undefined) ??
+    t("对方");
   const peerOrigin = info?.remote.origin;
   const openPeer = useCallback(() => {
     if (peerOrigin) openOnPeer({ origin: peerOrigin, roomId: shown.roomId });

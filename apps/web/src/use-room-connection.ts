@@ -100,6 +100,7 @@ export function useRoomConnection({
   globalEventsRef,
   onRemoteError,
   onClosed,
+  onRoomGone,
 }: {
   /** 默认 "all"；别人的房间另开的连接传 "room"，见 RoomConnectionScope */
   scope?: RoomConnectionScope;
@@ -148,6 +149,11 @@ export function useRoomConnection({
   onRemoteError?: (code: string, message: string) => void;
   /** 连接关了（不是自己关的）：返回 false 就不再自动重连，比如 4401 身份结束、4409 暂停实时更新 */
   onClosed?: (code: number) => boolean | void;
+  /**
+   * 别人的房间：当前房间被删、归档、你被移出时不换房间，也不弹「已切换到 # …」，交给调用方就地写
+   * 「你已经不在这个房间了」。不给就照本机房间：说一句、换到别的房间
+   */
+  onRoomGone?: (roomId: string) => void;
 }) {
   const {
     setParticipants,
@@ -186,8 +192,15 @@ export function useRoomConnection({
     roomName,
   });
   callbacksRef.current = { refreshRooms, switchRoom, showRoom, upsertRoom, onAccessLost, roomName };
-  const remoteCallbacksRef = useRef({ onRemoteError, onClosed });
-  remoteCallbacksRef.current = { onRemoteError, onClosed };
+  const remoteCallbacksRef = useRef({ onRemoteError, onClosed, onRoomGone });
+  remoteCallbacksRef.current = { onRemoteError, onClosed, onRoomGone };
+  /** 别人的房间里当前房间没了：交给 onRoomGone 就地写，返回 true；本机房间返回 false，照旧换房间 */
+  const roomGoneInPlace = (roomId: string) => {
+    const gone = remoteCallbacksRef.current.onRoomGone;
+    if (!gone) return false;
+    gone(roomId);
+    return true;
+  };
   const messagesLoadedRef = useRef(room.messagesLoaded);
   messagesLoadedRef.current = room.messagesLoaded;
   const messagesRef = useRef(room.messages);
@@ -692,7 +705,11 @@ export function useRoomConnection({
           }
         } else if (event.type === "rooms.changed") {
           callbacksRef.current.upsertRoom(event.room);
-          if (event.room.id === currentRoomId && event.room.archivedAt) {
+          if (
+            event.room.id === currentRoomId &&
+            event.room.archivedAt &&
+            !roomGoneInPlace(event.room.id)
+          ) {
             setError(t("房间 # {0} 已被归档，已切换回默认房间。", { 0: event.room.name }));
             callbacksRef.current.switchRoom("general");
           }
@@ -703,7 +720,7 @@ export function useRoomConnection({
             setRooms((current) => current.filter((item) => item.id !== event.roomId));
             globalEventsRef.current.onRoomDeleted(event.roomId);
           }
-          if (event.roomId === currentRoomId) {
+          if (event.roomId === currentRoomId && !roomGoneInPlace(event.roomId)) {
             switchReconnect = true;
             setError(
               event.reason === "expired"
@@ -723,7 +740,7 @@ export function useRoomConnection({
             setRooms((current) => current.filter((item) => item.id !== event.roomId));
             globalEventsRef.current.onRoomDeleted(event.roomId);
           }
-          if (event.roomId === currentRoomId) {
+          if (event.roomId === currentRoomId && !roomGoneInPlace(event.roomId)) {
             setError(
               t("房间 # {0} 已被删除，已切换到 # {1}。", {
                 0: event.roomId,
@@ -808,13 +825,17 @@ export function useRoomConnection({
             // 打开的是已删除的房间（旧链接、别的设备刚删的）：Server 会断开，重连时进默认房间
             if (handlesGlobal)
               setRooms((current) => current.filter((item) => item.id !== currentRoomId));
-            setError(event.message);
-            callbacksRef.current.switchRoom("general");
+            if (!roomGoneInPlace(currentRoomId)) {
+              setError(event.message);
+              callbacksRef.current.switchRoom("general");
+            }
           } else if (event.code === "ROOM_ARCHIVED") {
             reconnectAllowed = false;
-            setError(t("房间 # {0} 已归档，无法加入，已切换回默认房间。", { 0: currentRoomId }));
             socket.close();
-            callbacksRef.current.switchRoom("general");
+            if (!roomGoneInPlace(currentRoomId)) {
+              setError(t("房间 # {0} 已归档，无法加入，已切换回默认房间。", { 0: currentRoomId }));
+              callbacksRef.current.switchRoom("general");
+            }
           } else if (event.text) {
             // 新服务端：说明已经是结构化文案、按当前语言显示，比按错误码猜更准确
             if (

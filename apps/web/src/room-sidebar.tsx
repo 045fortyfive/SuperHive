@@ -241,7 +241,8 @@ export function RoomSidebar({
         key={entry.id}
         entry={entry}
         active={remote?.shown?.origin === entry.origin && remote.shown.roomId === entry.room.id}
-        inWindow={!remote?.remote?.show || entry.window}
+        // 浏览器里点了是开新标签页，不写「在单独的窗口里打开」
+        inWindow={Boolean(remote?.remote) && (!remote?.remote?.show || entry.window)}
         onOpen={(target) => {
           remote?.openRoom(target);
           // 窄窗口里左侧栏是抽屉：放到右边以后收起来，露出那个房间

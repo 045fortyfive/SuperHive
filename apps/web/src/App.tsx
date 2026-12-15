@@ -2632,12 +2632,16 @@ export function App({
     });
     // 关上后焦点回到这一行（真忘掉了这一行已经不在，focus 什么都不做）
     returnFocus(trigger);
-    if (confirmed)
-      await remote
-        .forget(entry.origin)
-        .catch((reason: unknown) =>
-          setError(String(reason instanceof Error ? reason.message : reason)),
-        );
+    if (!confirmed) return;
+    const forgotten = await remote.forget(entry.origin).then(
+      () => true,
+      (reason: unknown) => {
+        setError(String(reason instanceof Error ? reason.message : reason));
+        return false;
+      },
+    );
+    // 正用本机界面看着这台的房间：连接已经断了、侧栏也没了这一行，回到本机房间
+    if (forgotten && entry.remoteKey && nativeRemote?.key === entry.remoteKey) showLocalRoom();
   }
 
   /**
@@ -3371,6 +3375,7 @@ export function App({
             roomName={nativeEntry?.room.name}
             openOnPeer={openNativeOnPeer}
             rejoin={() => openJoinDialog()}
+            hiveStatus={nativeEntry?.hiveStatus}
             options={{
               local,
               telemetryReady,
