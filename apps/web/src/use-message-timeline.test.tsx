@@ -366,4 +366,51 @@ describe("locating an old message", () => {
     expect(seqs.slice(0, 5500)).toEqual(history.map((item) => item.seq));
     expect(seqs.at(-1)).toBe(10000);
   });
+
+  it("jumps to a mention newer than the cached messages of a room switched back to, filling the gap", async () => {
+    // 切回有缓存的房间（本机的、别人的都一样）：缓存停在 5，后来 @ 你的是 6，之后又来了 15 条。
+    // 快照、补拉还没回来时就要跳：以前只往更早的方向补，判成「已经不在了」
+    const cached = Array.from({ length: 5 }, (_, index) => message(index + 1));
+    const mention = message(6, { content: "@rd 看这里" });
+    const later = Array.from({ length: 15 }, (_, index) => message(index + 7));
+    const server = [...cached, mention, ...later];
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const after = Number(new URL(String(input), "http://hive.test").searchParams.get("afterSeq"));
+      return respond(
+        server.filter((item) => item.seq > after),
+        21,
+      );
+    });
+    const view = render(
+      <Harness snapshot={[message(1, { roomId: "general" })]} roomId="general" />,
+    );
+    act(() => jump.setCrossRoomJump({ roomId: "other", messageId: mention.id, messageSeq: 6 }));
+    view.rerender(<Harness snapshot={cached} roomId="other" />);
+    await waitFor(() => expect(jump.highlightedMessageId).toBe(mention.id));
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toEqual([
+      "/api/rooms/other/messages?afterSeq=5&limit=500",
+    ]);
+    expect(setGotoNotice).not.toHaveBeenCalled();
+    expect(latestMessages.map((item) => item.seq)).toEqual(server.map((item) => item.seq));
+  });
+
+  it("keeps paging forward to a newer target and says it is gone when it was recalled", async () => {
+    const cached = [message(1)];
+    const newer = Array.from({ length: 700 }, (_, index) => message(index + 2));
+    const target = newer[600]!;
+    const server = newer.filter((item) => item.id !== target.id);
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const after = Number(new URL(String(input), "http://hive.test").searchParams.get("afterSeq"));
+      return respond(server.filter((item) => item.seq > after).slice(0, 500), 701);
+    });
+    render(<Harness snapshot={cached} />);
+    await act(async () => jump.locateMessage({ messageId: target.id, messageSeq: target.seq }));
+    // 第一页到 501，没到目标 602，再取一页；第二页越过了它还没有，就是不在了，不再往后取
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toEqual([
+      "/api/rooms/other/messages?afterSeq=1&limit=500",
+      "/api/rooms/other/messages?afterSeq=501&limit=500",
+    ]);
+    expect(setGotoNotice).toHaveBeenCalledWith("这条消息已经不在了，可能被撤回或房间被清空。");
+    expect(jump.highlightedMessageId).toBeUndefined();
+  });
 });
