@@ -260,7 +260,8 @@ export function formatContext(tokens: number): string {
     const value = tokens / (tokens % 1_048_576 === 0 ? 1_048_576 : 1_000_000);
     return `${Math.round(value * 10) / 10}M`;
   }
-  const value = tokens / (tokens % 1024 === 0 ? 1024 : 1000);
+  // 128000、256000 这种整千的数也能被 1024 整除，按 1024 算会写成 125K、250K
+  const value = tokens / (tokens % 1000 !== 0 && tokens % 1024 === 0 ? 1024 : 1000);
   return `${Math.round(value)}K`;
 }
 
