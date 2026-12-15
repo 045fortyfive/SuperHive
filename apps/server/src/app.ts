@@ -2779,9 +2779,15 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         ...(resolved.state === "expired" || resolved.state === "revoked" ? { ended: true } : {}),
         ...(resolved.state === "revoked" ? { revoked: true } : {}),
         ...(resolved.state === "paused" ? { paused: true } : {}),
-        // 凭邀请进来的人本人：房主的成员菜单据此给「让他看 / 不让他看工作区文件」，他自己的页面据此开关「代码」面板
+        // 凭邀请进来的人本人的四项权限：房主的「改权限…」打开时是这些值；他自己的页面据此开关「代码」面板、
+        // 收起执行过程、去掉「邀请成员」。allowInvite 是实际能不能发（凭别的访客的链接进来的总是 false）
         ...(resolved.session.kind === "human" && resolved.session.identityId
-          ? { showFiles: resolved.showFiles }
+          ? {
+              showFiles: resolved.showFiles,
+              allowAgents: resolved.allowAgents,
+              showTrace: resolved.showTrace,
+              allowInvite: resolved.allowInvite,
+            }
           : {}),
       },
     };
@@ -9172,8 +9178,11 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   );
 
   /**
-   * 房主单独改一位访客在这个房间能不能看工作区文件（成员菜单「让他看 / 不让他看工作区文件和改动」）。
-   * 只改这一个房间的这一行；他带进来的 Agent 跟着他。服务端每次请求都按库里现在的值查，关掉后已签发的临时链接也一起失效
+   * 房主改一位访客在这个房间的权限（成员菜单「改权限…」）：能直接让 Agent 干活、能看执行过程、
+   * 能看工作区文件、能再邀请别人，没给的项不变。只改这一个房间的这一行；他带进来的 Agent 跟着他。
+   * 访客本人、访客发的链接进来的人都不能调（adminOnly）。关掉以后各项怎么算见 AccessStore.updatePermissions：
+   * 服务端每次都按库里现在的值查，关掉看文件后已签发的临时链接也一起失效；已经派出去的任务照常跑完；
+   * 关掉再邀请别人时，他发的链接没人用过的撤销、用过的不再收新人
    */
   app.patch<{ Params: { sessionId: string } }>("/api/guests/:sessionId", async (request, reply) => {
     if (!adminOnly(request, reply)) return reply;
@@ -9181,8 +9190,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     if (!body.success)
       return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
     try {
-      const session = access.setShowFiles(request.params.sessionId, body.data.showFiles);
-      // 成员列表里他那一行跟着变：房主的菜单换文案，他自己的页面开关「代码」面板
+      const { session } = access.updatePermissions(request.params.sessionId, body.data, clock());
+      // 成员列表里他那一行跟着变：房主的「改权限…」打开时是新值；他自己的页面收起执行过程、
+      // 开关「代码」面板、去掉「邀请成员」（见网页 liveGuestAccess）
       refreshAccessPresence(access.familyOf(session.id));
       return { session: sessionView(access.resolve(session, clock())) };
     } catch (error) {

@@ -251,25 +251,132 @@ describe("访客身份：一个人可以有好几个房间", () => {
     expect(reopened.getInvite("i-closed")?.showFiles).toBe(false);
   });
 
-  it("房主单独改一位访客能不能看工作区文件：他带的 Agent 跟着他；Agent、飞书群访客不能单独改", () => {
+  it("房主改一位访客的权限：只改给了的项、只改这个房间；他带的 Agent 跟着他；Agent、飞书群访客、已移出的不能改", () => {
     const { store } = open();
     const now = Date.now();
     const alice = store.redeemInvite(invite(store, "general"), "alice", now, free);
+    const design = store.redeemInvite(invite(store, "design"), "alice", now, free, alice.token);
     const bot = store.createAgentSession(alice.session, "alice-bot");
-    expect(store.resolve(bot.session, now).showFiles).toBe(true);
-    expect(store.setShowFiles(alice.session.id, false).showFiles).toBe(false);
-    expect(store.resolve(store.getSession(bot.session.id)!, now).showFiles).toBe(false);
-    expect(() => store.setShowFiles(bot.session.id, true)).toThrow(
+    expect(store.resolve(bot.session, now)).toMatchObject({
+      allowAgents: false,
+      showTrace: true,
+      showFiles: true,
+    });
+    const { session } = store.updatePermissions(
+      alice.session.id,
+      { allowAgents: true, showTrace: false, showFiles: false, allowInvite: true },
+      now,
+    );
+    expect(session).toMatchObject({
+      allowAgents: true,
+      showTrace: false,
+      showFiles: false,
+      allowInvite: true,
+    });
+    // 他带的 Agent 跟着他（不能再邀请别人：Agent 本来就不能）
+    expect(store.resolve(store.getSession(bot.session.id)!, now)).toMatchObject({
+      allowAgents: true,
+      showTrace: false,
+      showFiles: false,
+      allowInvite: false,
+    });
+    // 别的房间那一行不动
+    expect(store.getSession(design.session.id)).toMatchObject({
+      allowAgents: false,
+      showTrace: true,
+      showFiles: true,
+      allowInvite: false,
+    });
+    // 只给一项：别的不变
+    expect(
+      store.updatePermissions(alice.session.id, { showTrace: true }, now).session,
+    ).toMatchObject({ allowAgents: true, showTrace: true, showFiles: false, allowInvite: true });
+
+    expect(() => store.updatePermissions(bot.session.id, { showFiles: true }, now)).toThrow(
       expect.objectContaining({ code: "GUEST_NOT_PERSON" }),
     );
     const im = store.createExternalSession("general", "feishu-user");
     expect(im.showFiles).toBe(false);
-    expect(() => store.setShowFiles(im.id, true)).toThrow(
+    expect(() => store.updatePermissions(im.id, { allowAgents: false }, now)).toThrow(
       expect.objectContaining({ code: "GUEST_NOT_PERSON" }),
     );
+    expect(() =>
+      store.updatePermissions("00000000-0000-4000-8000-000000000000", { showFiles: true }, now),
+    ).toThrow(expect.objectContaining({ code: "SESSION_NOT_FOUND" }));
     store.revoke(alice.session.id);
-    expect(() => store.setShowFiles(alice.session.id, true)).toThrow(
+    expect(() => store.updatePermissions(alice.session.id, { showFiles: true }, now)).toThrow(
       expect.objectContaining({ code: "SESSION_REVOKED" }),
+    );
+  });
+
+  it("关掉再邀请别人：他发的链接没人用过的撤销、用过的不再收新人，已经进来的人照旧；凭访客链接进来的人打不开", () => {
+    const { store } = open();
+    const now = Date.now();
+    const alice = store.redeemInvite(
+      store.createInvite({
+        roomId: "general",
+        expiresAt: null,
+        allowAgents: false,
+        showTrace: true,
+        showFiles: true,
+        allowInvite: true,
+      }).token,
+      "alice",
+      now,
+      free,
+    );
+    const link = (minutes: number | null = 60) =>
+      store.createInvite({
+        roomId: "general",
+        expiresAt: minutes === null ? null : new Date(now + minutes * 60_000).toISOString(),
+        allowAgents: false,
+        showTrace: true,
+        showFiles: true,
+        createdBy: alice.session.id,
+      });
+    const unused = link();
+    const used = link(null);
+    const expired = link(-1);
+    const bob = store.redeemInvite(used.token, "bob", now, free);
+    // 凭访客链接进来的人：打不开再邀请别人，别的照样能改
+    expect(() => store.updatePermissions(bob.session.id, { allowInvite: true }, now)).toThrow(
+      expect.objectContaining({ code: "INVITE_NOT_ALLOWED" }),
+    );
+    expect(
+      store.updatePermissions(bob.session.id, { allowInvite: false, showTrace: false }, now).session
+        .showTrace,
+    ).toBe(false);
+
+    const { closedInvites } = store.updatePermissions(
+      alice.session.id,
+      { allowInvite: false },
+      now,
+    );
+    expect(closedInvites.sort()).toEqual([unused.invite.id, used.invite.id].sort());
+    expect(store.getInvite(unused.invite.id)?.revokedAt).toBeDefined();
+    // 用过的：链接没撤销（撤销会把 bob 一起移出），只是过了兑换期限
+    const usedNow = store.getInvite(used.invite.id)!;
+    expect(usedNow.revokedAt).toBeUndefined();
+    expect(usedNow.redeemBefore).toBe(new Date(now).toISOString());
+    // 已经到期的不动
+    expect(store.getInvite(expired.invite.id)?.redeemBefore).toBeUndefined();
+    expect(store.getInvite(expired.invite.id)?.revokedAt).toBeUndefined();
+    // bob 照旧能进
+    expect(store.resolve(store.getSession(bob.session.id)!, now + 1).state).toBe("active");
+    // 两条链接都不能再用来加入，说明是发链接的人不能再邀请了
+    expect(() => store.redeemInvite(unused.token, "carol", now + 1, free)).toThrow(
+      expect.objectContaining({ code: "INVITE_REVOKED" }),
+    );
+    expect(() => store.redeemInvite(used.token, "dave", now + 1, free)).toThrow(
+      expect.objectContaining({
+        code: "INVITE_EXPIRED",
+        message: expect.stringContaining("不能再邀请别人"),
+      }),
+    );
+    // 再打开：旧链接不复活
+    store.updatePermissions(alice.session.id, { allowInvite: true }, now + 2);
+    expect(() => store.redeemInvite(used.token, "dave", now + 3, free)).toThrow(
+      expect.objectContaining({ code: "INVITE_EXPIRED" }),
     );
   });
 });

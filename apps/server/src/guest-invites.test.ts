@@ -49,10 +49,15 @@ describe("访客发邀请", () => {
       Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",
     });
-    const join = async (username: string, token = "test-token", roomId = "general") => {
+    const join = async (
+      username: string,
+      token = "test-token",
+      roomId = "general",
+      participantType: "human" | "agent" = "human",
+    ) => {
       const peer = await Peer.connect(`ws://127.0.0.1:${port}/ws`);
       peers.push(peer);
-      peer.send({ type: "participant.join", username, participantType: "human", roomId, token });
+      peer.send({ type: "participant.join", username, participantType, roomId, token });
       await peer.next((event) => event.type === "room.snapshot");
       return peer;
     };
@@ -419,5 +424,215 @@ describe("访客发邀请", () => {
     expect((await api("GET", "/api/access", undefined, as(bot.body.token))).body.showFiles).toBe(
       true,
     );
+  });
+  it("房主「改权限…」：四项都能改、每项可选；推给房主和他自己，他带的 Agent 跟着他；只有房主能改", async () => {
+    const { api, as, join, invite, redeem } = await start();
+    const carol = (
+      await redeem((await invite({ expiresInMinutes: 60, allowInvite: true })).body.token, "carol")
+    ).body;
+    // carol 发两条链接：dave 用了一条，另一条没人用
+    const usedLink = await invite({ expiresInMinutes: 30 }, as(carol.token));
+    const unusedLink = await invite({ expiresInMinutes: 30 }, as(carol.token));
+    const dave = (await redeem(usedLink.body.token, "dave")).body;
+    const owner = await join("rd");
+    const carolPeer = await join("carol", carol.token);
+    const bot = await api("POST", "/api/guest-agents", { username: "carol-bot" }, as(carol.token));
+
+    // 成员列表里她那一行带着四项现值：房主的「改权限…」据此打开
+    const listed = (await api("GET", "/api/rooms/general/participants")).body
+      .participants as Array<Participant>;
+    expect(listed.find((item) => item.username === "carol")?.access).toMatchObject({
+      allowAgents: false,
+      showTrace: true,
+      showFiles: true,
+      allowInvite: true,
+    });
+
+    // 房主和 carol 自己的页面都收到她那一行的新值
+    const seen = (peer: Peer) =>
+      peer.next(
+        (event) =>
+          event.type === "presence.changed" &&
+          event.participant.username === "carol" &&
+          event.participant.access?.allowAgents === true &&
+          event.participant.access.showTrace === false &&
+          event.participant.access.allowInvite === false,
+      );
+    const ownerSaw = seen(owner);
+    const carolSaw = seen(carolPeer);
+    const patched = await api("PATCH", `/api/guests/${carol.sessionId}`, {
+      allowAgents: true,
+      showTrace: false,
+      allowInvite: false,
+    });
+    expect(patched.status).toBe(200);
+    // 没给的 showFiles 不变
+    expect(patched.body.session).toMatchObject({
+      allowAgents: true,
+      showTrace: false,
+      showFiles: true,
+      allowInvite: false,
+    });
+    await ownerSaw;
+    await carolSaw;
+    expect(
+      (await api("GET", "/api/access", undefined, as(carol.token))).body.rooms[0],
+    ).toMatchObject({
+      roomId: "general",
+      allowAgents: true,
+      showTrace: false,
+      showFiles: true,
+      allowInvite: false,
+    });
+    // 她带进来的 Agent 跟着她
+    expect((await api("GET", "/api/access", undefined, as(bot.body.token))).body).toMatchObject({
+      allowAgents: true,
+      showTrace: false,
+      showFiles: true,
+      allowInvite: false,
+    });
+
+    // 不能再邀请别人：不能发、不能看；她发的链接没人用过的撤销，用过的不再收新人，凭它进来的 dave 照旧
+    expect((await invite({ expiresInMinutes: 10 }, as(carol.token))).status).toBe(403);
+    expect((await redeem(unusedLink.body.token, "erin")).status).toBe(410);
+    const closed = await redeem(usedLink.body.token, "frank");
+    expect(closed.status).toBe(410);
+    expect(closed.body.error).toContain("不能再邀请别人");
+    expect((await api("GET", "/api/access", undefined, as(dave.token))).body).toMatchObject({
+      role: "guest",
+      roomId: "general",
+    });
+    const invites = (await api("GET", "/api/rooms/general/invites")).body.invites as Array<
+      Record<string, any>
+    >;
+    expect(invites.find((item) => item.id === unusedLink.body.invite.id)?.revokedAt).toBeDefined();
+    const usedNow = invites.find((item) => item.id === usedLink.body.invite.id)!;
+    expect(usedNow.revokedAt).toBeUndefined();
+    expect(usedNow.redeemBefore).toBeDefined();
+
+    // 只有房主能改：carol 自己、凭她的链接进来的 dave 都不行
+    for (const token of [carol.token, dave.token]) {
+      expect(
+        (await api("PATCH", `/api/guests/${carol.sessionId}`, { allowInvite: true }, as(token)))
+          .status,
+      ).toBe(403);
+    }
+    // 凭访客链接进来的人打不开再邀请别人（只往下传一层），别的照样能改
+    const viaGuest = await api("PATCH", `/api/guests/${dave.sessionId}`, { allowInvite: true });
+    expect(viaGuest.status).toBe(409);
+    expect(viaGuest.body.code).toBe("INVITE_NOT_ALLOWED");
+    expect(
+      (await api("PATCH", `/api/guests/${dave.sessionId}`, { showTrace: false })).body.session,
+    ).toMatchObject({ showTrace: false, allowInvite: false });
+    // 访客带的 Agent 不能单独改；坏请求 400
+    const agentPatch = await api("PATCH", `/api/guests/${bot.body.sessionId}`, {
+      allowAgents: false,
+    });
+    expect(agentPatch.status).toBe(409);
+    expect(agentPatch.body.code).toBe("GUEST_NOT_PERSON");
+    for (const body of [{}, { showTrace: "no" }, { allowAgents: true, expiresAt: null }]) {
+      expect((await api("PATCH", `/api/guests/${carol.sessionId}`, body)).status).toBe(400);
+    }
+    // 再打开：她能发新链接，旧链接不复活
+    expect(
+      (await api("PATCH", `/api/guests/${carol.sessionId}`, { allowInvite: true })).body.session
+        .allowInvite,
+    ).toBe(true);
+    expect((await invite({ expiresInMinutes: 10 }, as(carol.token))).status).toBe(201);
+    expect((await redeem(usedLink.body.token, "frank")).status).toBe(410);
+  });
+
+  it("关掉直接让 Agent 干活：在跑的照常跑完，之后再 @ 要房主批准；她带的 Agent @ 也一样", async () => {
+    const { api, as, join, invite, redeem } = await start();
+    const owner = await join("rd");
+    const worker = await join("worker", "test-token", "general", "agent");
+    const carol = (
+      await redeem((await invite({ expiresInMinutes: 60, allowAgents: true })).body.token, "carol")
+    ).body;
+    const carolPeer = await join("carol", carol.token);
+    const bot = await api("POST", "/api/guest-agents", { username: "carol-bot" }, as(carol.token));
+    const botPeer = await join("carol-bot", bot.body.token, "general", "agent");
+
+    carolPeer.send({ type: "message.send", clientMessageId: "m1", content: "@worker 跑一下测试" });
+    const mentioned = await worker.next((event) => event.type === "agent.mentioned");
+    const messageId = mentioned.type === "agent.mentioned" ? mentioned.message.id : "";
+    worker.send({ type: "invocation.report", messageId, status: "running" });
+    await owner.next(
+      (event) =>
+        event.type === "invocation.updated" &&
+        event.invocation.messageId === messageId &&
+        event.invocation.status === "running",
+    );
+
+    expect(
+      (await api("PATCH", `/api/guests/${carol.sessionId}`, { allowAgents: false })).status,
+    ).toBe(200);
+    // 已经派出去的不收回：照常跑完
+    worker.send({ type: "invocation.report", messageId, status: "completed" });
+    await owner.next(
+      (event) =>
+        event.type === "invocation.updated" &&
+        event.invocation.messageId === messageId &&
+        event.invocation.status === "completed",
+    );
+
+    // 之后再 @：要房主批准；她带的 Agent @ 房主的 Agent 也一样
+    for (const [peer, content] of [
+      [carolPeer, "@worker 再跑一次"],
+      [botPeer, "@worker 帮我看下日志"],
+    ] as const) {
+      peer.send({ type: "message.send", clientMessageId: content, content });
+      const blocked = await owner.next(
+        (event) =>
+          event.type === "invocation.updated" &&
+          event.invocation.status === "blocked" &&
+          event.invocation.messageId !== messageId,
+      );
+      expect(
+        blocked.type === "invocation.updated" ? blocked.invocation.blockReason : undefined,
+      ).toBe("guest_approval");
+      owner.events.length = 0;
+    }
+  });
+
+  it("关掉、再打开看执行过程：马上停推、再接着推给她", async () => {
+    const { api, join, invite, redeem } = await start();
+    const owner = await join("rd");
+    const worker = await join("worker", "test-token", "general", "agent");
+    const carol = (await redeem((await invite({ expiresInMinutes: 60 })).body.token, "carol")).body;
+    const carolPeer = await join("carol", carol.token);
+
+    owner.send({ type: "message.send", clientMessageId: "m1", content: "@worker 跑一下测试" });
+    const mentioned = await worker.next((event) => event.type === "agent.mentioned");
+    const messageId = mentioned.type === "agent.mentioned" ? mentioned.message.id : "";
+    worker.send({ type: "invocation.report", messageId, status: "running" });
+    let index = 0;
+    const step = () => ({
+      id: `step-${++index}`,
+      kind: "text" as const,
+      startedAt: new Date().toISOString(),
+      text: `step ${index}`,
+    });
+    const traced = (peer: Peer, id: string, timeout?: number) =>
+      peer.next(
+        (event) => event.type === "invocation.trace" && event.steps.some((item) => item.id === id),
+        timeout,
+      );
+
+    worker.send({ type: "invocation.trace", messageId, steps: [step()] });
+    await traced(carolPeer, "step-1");
+
+    expect(
+      (await api("PATCH", `/api/guests/${carol.sessionId}`, { showTrace: false })).status,
+    ).toBe(200);
+    worker.send({ type: "invocation.trace", messageId, steps: [step()] });
+    await traced(owner, "step-2");
+    await expect(traced(carolPeer, "step-2", 150)).rejects.toThrow();
+
+    expect((await api("PATCH", `/api/guests/${carol.sessionId}`, { showTrace: true })).status).toBe(
+      200,
+    );
+    worker.send({ type: "invocation.trace", messageId, steps: [step()] });
+    await traced(carolPeer, "step-3");
   });
 });

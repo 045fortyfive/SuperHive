@@ -1351,9 +1351,13 @@ export const serverTexts = {
     zh: "访客不能停下 Agent 正在执行的任务。",
     en: "Guests can't stop a task an agent is running.",
   },
-  "error.guest.filesPersonOnly": {
-    zh: "只能给凭邀请加入的访客单独设能不能看工作区文件。",
-    en: "Workspace file access can only be set for guests who joined with an invite.",
+  "error.guest.permissionsPersonOnly": {
+    zh: "只能改凭邀请加入的访客的权限；他带进来的 Agent 跟着他。",
+    en: "You can only change permissions for guests who joined with an invite; agents they brought in follow them.",
+  },
+  "error.guest.inviteViaGuest": {
+    zh: "这位访客是凭 {inviter} 发的链接进来的，不能再邀请别人（邀请只往下传一层）。",
+    en: "This guest joined with a link from {inviter}, so they can't invite others (invites only go one level down).",
   },
   "error.guest.notPausable": {
     zh: "只能暂停访客带进来的 Agent；访客本人请用续期或移出房间。",
@@ -1438,6 +1442,10 @@ export const serverTexts = {
   "error.invite.redeemExpired": {
     zh: "这个邀请要在发出后 30 分钟内用，已经过了。请让对方重新发一次。",
     en: "This invite had to be used within 30 minutes of being sent. Ask for a new one.",
+  },
+  "error.invite.closed": {
+    zh: "这个链接已经不能再用来加入了：发链接的人不能再邀请别人了。请向房主要一个新邀请。",
+    en: "This link can no longer be used to join because the person who sent it can't invite others anymore. Ask the owner for a new invite.",
   },
   "error.nearby.disabled": {
     zh: "这台 Hive 没有开启「附近的 SuperHive」。",
