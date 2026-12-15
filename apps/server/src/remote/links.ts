@@ -226,14 +226,16 @@ export class RemoteLinks {
     this.lastViewed.set(key, roomId);
   }
 
-  /** 回给页面的一台补上只在内存里的：档位、还没看的 @ 你的条数（GuestRooms.setOverlay 用） */
+  /** 回给页面的一台补上只在内存里的：档位、还没看的 @ 你的条数和在哪几个房间（GuestRooms.setOverlay 用） */
   decorate(server: GuestServer): GuestServer {
     const link = this.links.get(server.key);
     if (!link) return server;
+    const unseen = this.unseen(link);
     return {
       ...server,
       ...(link.tier ? { tier: link.tier } : {}),
-      mentions: this.unseen(link),
+      mentions: unseen.length,
+      mentionRooms: [...new Set(unseen.map((mention) => mention.roomId))],
     };
   }
 
@@ -641,10 +643,11 @@ export class RemoteLinks {
     }
   }
 
-  private unseen(link: Link): number {
+  /** 还没看的 @ 你的：比你在那个房间的已读位置新 */
+  private unseen(link: Link): RemoteMention[] {
     return link.mentions.filter(
       (mention) => mention.seq > (link.readSeqs?.get(mention.roomId) ?? 0),
-    ).length;
+    );
   }
 
   private closed(link: Link, socket: WebSocket, code: number, reason: string): void {

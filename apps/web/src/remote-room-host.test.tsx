@@ -337,6 +337,18 @@ describe("用本机界面看别人的房间", () => {
     await settle();
     expect(screen.getByText("你已经不在这个房间了")).toBeTruthy();
     expect(screen.queryByText("这一版只能看。要说话，点『在对方页面打开』")).toBeNull();
+    // 就地写，不说「已切换到 # design」（没换房间）
+    expect(screen.queryByText(/已切换到/)).toBeNull();
+  });
+
+  it("房间被对方删了、归档了：也是就地写「你已经不在这个房间了」，不说「已切换到」", async () => {
+    const { socket } = await open();
+    act(() =>
+      socket.receive({ type: "room.deleted", roomId: "general", fallbackRoomId: "design" }),
+    );
+    await settle();
+    expect(screen.getByText("你已经不在这个房间了")).toBeTruthy();
+    expect(screen.queryByText(/已切换/)).toBeNull();
   });
 
   it("身份结束（4401）：不重连，给「用新的邀请链接重新加入…」", async () => {
@@ -350,6 +362,20 @@ describe("用本机界面看别人的房间", () => {
     expect(props.rejoin).toHaveBeenCalled();
     await settle();
     expect(FakeSocket.instances.length).toBe(count);
+  });
+
+  it("身份结束后用新的邀请链接重新加入了（侧栏那台从 ended 变回 ok）：黄条收起，重新连上", async () => {
+    const props = host({ hiveStatus: "ok" });
+    const { socket, rerender } = await open(props);
+    act(() => socket.close(4401));
+    rerender(<RemoteRoomHost {...props} hiveStatus="ended" />);
+    await settle();
+    expect(screen.getByText("你在 小明 的访客身份已经结束")).toBeTruthy();
+    const count = FakeSocket.instances.length;
+    rerender(<RemoteRoomHost {...props} hiveStatus="ok" />);
+    await settle();
+    expect(screen.queryByText("你在 小明 的访客身份已经结束")).toBeNull();
+    expect(FakeSocket.instances.length).toBe(count + 1);
   });
 
   it("切到别的房间再切回来、收起再打开：打开过的马上显示，不等快照；不显示时断开实时连接", async () => {

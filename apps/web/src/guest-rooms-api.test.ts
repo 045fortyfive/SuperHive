@@ -26,6 +26,14 @@ describe("sanitizeGuestServers：本机 Hive 回的别人的服务器", () => {
     ]);
   });
 
+  it("还没看的 @ 在哪几个房间（mentionRooms）照留，不像房间 ID 的、重复的去掉", () => {
+    const [server] = sanitizeGuestServers([
+      { ...base, key: "6c67d0d5187e", mentions: 2, mentionRooms: ["design", "design", "../x", 3] },
+    ]);
+    expect(server?.mentionRooms).toEqual(["design"]);
+    expect(sanitizeGuestServers([base])[0]).not.toHaveProperty("mentionRooms");
+  });
+
   it("本机 Hive 比网页旧、没报编号和开关：编号是空串（不能用本机界面打开），开关当开着，这一行照样列", () => {
     expect(sanitizeGuestServers([base])).toEqual([{ ...base, key: "", pushMentions: true }]);
   });

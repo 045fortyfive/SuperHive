@@ -58,6 +58,11 @@ export const guestServerSchema = z.object({
   tier: remoteTierSchema.optional(),
   /** 还没看的 @ 你的条数（后台连接记的，只在内存里）；没连过时没有 */
   mentions: z.number().int().nonnegative().optional(),
+  /**
+   * 还没看的 @ 你在哪几个房间（和 mentions 一起算：按你在那边各房间的已读位置）：侧栏照它标 @。
+   * 旧版本本机 Hive 没有，网页按条数和摘要估
+   */
+  mentionRooms: z.array(z.string().regex(ROOM_ID)).max(500).optional(),
   /** 这台的人 @ 你时推不推到你的飞书私聊：默认开，在设置里按服务器关 */
   pushMentions: z.boolean(),
 });

@@ -176,6 +176,19 @@ export function sanitizeGuestServers(value: unknown): GuestServer[] {
         server.mentions >= 0
           ? { mentions: server.mentions }
           : {}),
+        // 还没看的 @ 在哪几个房间：只留像房间 ID 的；老的本机 Hive 没有，网页按条数估
+        ...(Array.isArray(server.mentionRooms)
+          ? {
+              mentionRooms: [
+                ...new Set(
+                  server.mentionRooms.filter(
+                    (id): id is string =>
+                      typeof id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(id),
+                  ),
+                ),
+              ].slice(0, 500),
+            }
+          : {}),
         // 老的本机 Hive 没有这一项：和默认一样当开着
         pushMentions: server.pushMentions !== false,
       },

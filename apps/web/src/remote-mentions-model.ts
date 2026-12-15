@@ -3,8 +3,9 @@
  *
  * 本机 Hive 给的有两样：每台一个「还没看的 @ 你的条数」（GuestServer.mentions，按你在那边的已读位置算），
  * 和最近 @ 你的摘要（GET /api/local/guest-rooms/mentions 加上 remote.mention 事件，含已经看过的）。
- * 它不说每个房间各有几条没看，所以侧栏哪几行标 @ 这样认：这台还有没看的；摘要里有那个房间的；
- * 那个房间还有未读（看完了的房间里的 @ 一定看过了）；条数比这样的摘要少时，只标最新的那几条所在的房间。
+ * 新版本机 Hive 还给 mentionRooms（还没看的 @ 在哪几个房间），侧栏照它标。旧版本没有，只好估：
+ * 这台还有没看的；摘要里有那个房间的；那个房间还有未读（看完了的房间里的 @ 一定看过了）；
+ * 条数比这样的摘要少时，只标最新的那几条所在的房间（看过的 @ 之后那个房间又来了别的消息时会标错）。
  */
 import type { GuestServer, RemoteMention } from "@superhive/protocol";
 import type { RemoteServerGroup } from "./remote-servers-model";
@@ -39,6 +40,8 @@ export function remoteMentionRoomIds(
   mentions: readonly RemoteMention[],
 ): Set<string> {
   if (!server.key || server.mentions === 0 || server.status === "ended") return new Set();
+  // 新版本地 Hive 直接说了是哪几个房间（按各房间的已读位置算的），不用估
+  if (server.mentionRooms) return new Set(server.mentionRooms);
   const unread = new Set(server.rooms.filter((room) => room.unread).map((room) => room.id));
   const candidates = mentions.filter(
     (mention) => mention.key === server.key && unread.has(mention.roomId),
@@ -58,7 +61,7 @@ export function withRemoteMentions(
   hive: readonly GuestServer[],
   mentions: readonly RemoteMention[],
 ): RemoteServerGroup[] {
-  if (mentions.length === 0) return groups;
+  if (mentions.length === 0 && !hive.some((server) => server.mentionRooms?.length)) return groups;
   const marked = new Map(
     hive.map((server) => [server.origin, remoteMentionRoomIds(server, mentions)]),
   );
