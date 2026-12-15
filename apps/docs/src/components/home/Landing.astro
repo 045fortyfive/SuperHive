@@ -7,7 +7,7 @@ import { localePath, pageLang } from "../i18n";
 import { getSiteConfig, withBase } from "../../../scripts/site-config.mjs";
 import { projectLinks, repoUrl } from "../../../scripts/project-links.mjs";
 import { landingText } from "./landing-text";
-import { allRuntimes, runtimes } from "./runtime-logos";
+import { runtimes } from "./runtime-logos";
 import "./landing.css";
 
 const { base } = getSiteConfig();
@@ -28,8 +28,13 @@ const shot = (name: string, theme: "dark" | "light") => {
 const dark = shot("studio", "dark");
 const light = shot("studio", "light");
 const group = { dark: shot("feishu-group", "dark"), light: shot("feishu-group", "light") };
-const logoSvg = (runtime: (typeof allRuntimes)[number], suffix: string) =>
+const logoSvg = (runtime: (typeof runtimes)[number], suffix: string) =>
   runtime.svg.replaceAll(`hl-${runtime.id}-`, `hl-${runtime.id}-${suffix}-`);
+/** 「N 种 Agent 运行时」：一个标识对应几种运行时（editions）就算几种，Qoder 国际版、国内版算两种 */
+const runtimeCount = runtimes.reduce(
+  (sum, runtime) => sum + ("editions" in runtime ? runtime.editions : 1),
+  0,
+);
 const link = (key: string) =>
   projectLinks.find((item) =>
     key === "npm" ? item.href.includes("npmjs") : item.href.endsWith(`/${key}`),
@@ -53,61 +58,107 @@ const statementUnits =
 const statementWords = statementUnits.filter((unit) => !/^\s+$/.test(unit)).length;
 let wordIndex = 0;
 
-// 词云：运行时和能力名混排在 4 × 8 的格子里，用固定种子打乱再在格内抖动，构建结果稳定
-const rand = (() => {
-  let seed = 20261123;
+// 固定种子的伪随机数，构建结果稳定；词云和背景蜂巢各用一串，改了词云不会挪动蜂巢
+const seeded = (start: number) => {
+  let seed = start;
   return () => {
     seed = (seed * 1664525 + 1013904223) % 4294967296;
     return seed / 4294967296;
   };
-})();
-const COLS = 4;
-const ROWS = 8;
-const cells = Array.from({ length: COLS * ROWS }, (_, index) => index);
-for (let index = cells.length - 1; index > 0; index -= 1) {
-  const swap = Math.floor(rand() * (index + 1));
-  [cells[index], cells[swap]] = [cells[swap], cells[index]];
-}
-// 运行时放在离中心近的格子里，更醒目
-const center = (cell: number) => {
-  const col = cell % COLS;
-  const row = Math.floor(cell / COLS);
-  return Math.abs(col - 1.5) + Math.abs(row - 3.5) * 0.6;
 };
-const runtimeCells = [...cells].sort((a, b) => center(a) - center(b)).slice(0, runtimes.length);
-const termCells = cells.filter((cell) => !runtimeCells.includes(cell));
-const place = (cell: number, size: number) => {
-  const col = cell % COLS;
-  const row = Math.floor(cell / COLS);
-  const x = ((col + 0.12 + rand() * 0.5) / COLS) * 100;
-  const y = ((row + 0.15 + rand() * 0.6) / ROWS) * 100;
-  const depth = (0.4 + rand() * 1.4) * size;
-  const duration = 6 + rand() * 6;
-  const delay = -rand() * 10;
-  return `--x:${x.toFixed(1)}%;--y:${y.toFixed(1)}%;--d:${depth.toFixed(2)};--dur:${duration.toFixed(1)}s;--delay:${delay.toFixed(1)}s`;
+
+// 词云：运行时列表里的标识全放上，和能力名一起排成几行，每行两个运行时（单数时有一行一个）。
+// 行是上下互不重叠的横条，项在行里用 flex 排开、之间留随机宽度的空隙，上下随机靠上、居中或靠下，
+// 所以不会互相盖住，也不会伸出词云。词云窄时放不下全部能力名：每行先放一个，屏幕更宽时每行再加一个、
+// 再把剩下的加上（hl-term-wide / hl-term-wider，宽度见 landing.css）。
+// 按字数估宽度（单位 rem，按最大字号算），长的和短的凑进同一行，最宽的一行在最窄的词云里也放得下。
+const cloudRand = seeded(20261123);
+const pick = <T,>(items: readonly T[]) => items[Math.floor(cloudRand() * items.length)];
+const shuffle = <T,>(items: T[]) => {
+  for (let index = items.length - 1; index > 0; index -= 1) {
+    const swap = Math.floor(cloudRand() * (index + 1));
+    [items[index], items[swap]] = [items[swap], items[index]];
+  }
+  return items;
 };
-const cloud = [
-  ...runtimes.map((runtime, index) => ({
-    kind: "runtime" as const,
-    runtime,
-    style: place(runtimeCells[index], 1),
+/** 胶囊：字 + 标识 + 间距 + 内边距和边框 */
+const runtimeWidth = (name: string) => name.length * 0.52 + 3.3;
+const TERM_SIZES = [0.95, 0.8, 0.72];
+/** 等宽字体里西文字母半个字宽多一点，中文一个字宽 */
+const termWidth = (term: string, tier: number) =>
+  [...term].reduce((width, char) => width + (/[\u2e80-\uffff]/.test(char) ? 1 : 0.6), 0) *
+  TERM_SIZES[tier];
+
+type CloudItem =
+  | { kind: "runtime"; runtime: (typeof runtimes)[number] }
+  | { kind: "term"; term: string; tier: number; reveal: "always" | "wide" | "wider" };
+const cloudRows = Array.from({ length: Math.ceil(runtimes.length / 2) }, () => ({
+  width: 0,
+  items: [] as CloudItem[],
+}));
+/** 从宽到窄，每个放进眼下最窄、还有空位的一行 */
+const fill = (entries: { item: CloudItem; width: number }[], perRow: number) => {
+  const counts = new Map(cloudRows.map((row) => [row, 0]));
+  for (const entry of [...entries].sort((a, b) => b.width - a.width)) {
+    const row = cloudRows
+      .filter((candidate) => counts.get(candidate)! < perRow)
+      .reduce((narrowest, candidate) =>
+        candidate.width < narrowest.width ? candidate : narrowest,
+      );
+    row.items.push(entry.item);
+    row.width += entry.width;
+    counts.set(row, counts.get(row)! + 1);
+  }
+};
+fill(
+  runtimes.map((runtime) => ({
+    item: { kind: "runtime", runtime },
+    width: runtimeWidth(runtime.name),
   })),
-  ...s.agents.terms.map((term, index) => ({
-    kind: "term" as const,
-    term,
-    tier: index % 3,
-    style: place(termCells[index % termCells.length], 0.6),
-  })),
-];
+  2,
+);
+const rowCount = cloudRows.length;
+(["always", "wide", "wider"] as const).forEach((reveal, round) => {
+  const terms = s.agents.terms.slice(
+    round * rowCount,
+    round === 2 ? undefined : (round + 1) * rowCount,
+  );
+  fill(
+    terms.map((term, index) => {
+      const tier = (round * rowCount + index) % 3;
+      return { item: { kind: "term", term, tier, reveal }, width: termWidth(term, tier) };
+    }),
+    round === 2 ? Infinity : 1,
+  );
+});
+const cloud = shuffle(cloudRows).map((row, rowIndex) => {
+  // 视差：同一行的深度差不多，上面的行比下面的动得多一点；相邻两行之间差得少，滚动时行和行不会撞上
+  const depth = 1.3 - (0.6 * rowIndex) / Math.max(1, rowCount - 1);
+  const items = shuffle(row.items).map((item) => ({
+    ...item,
+    style: [
+      `--align:${pick(["flex-start", "center", "flex-end"])}`,
+      `--d:${(depth + (cloudRand() - 0.5) * 0.04).toFixed(2)}`,
+      `--dur:${(6 + cloudRand() * 6).toFixed(1)}s`,
+      `--delay:${(-cloudRand() * 10).toFixed(1)}s`,
+    ].join(";"),
+  }));
+  // 项和项之间、两头的空隙按随机比例分掉这一行剩下的宽度
+  const gaps = Array.from({ length: items.length + 1 }, () =>
+    (0.25 + cloudRand() * 1.5).toFixed(2),
+  );
+  return { items, gaps };
+});
 const marqueeRows = [s.agents.terms.slice(0, 12), s.agents.terms.slice(12)];
 
 // 背景蜂巢：几格六边形按固定节奏轮流亮起
+const hiveRand = seeded(20261123);
 const hiveCells = Array.from({ length: 14 }, (_, index) => ({
-  x: (4 + rand() * 92).toFixed(1),
-  y: (6 + rand() * 84).toFixed(1),
-  size: (2.4 + rand() * 3.2).toFixed(2),
-  delay: -(rand() * 8).toFixed(1),
-  dur: (5 + rand() * 5).toFixed(1),
+  x: (4 + hiveRand() * 92).toFixed(1),
+  y: (6 + hiveRand() * 84).toFixed(1),
+  size: (2.4 + hiveRand() * 3.2).toFixed(2),
+  delay: -(hiveRand() * 8).toFixed(1),
+  dur: (5 + hiveRand() * 5).toFixed(1),
   warm: index % 3 === 1,
 }));
 ---
@@ -281,21 +332,34 @@ const hiveCells = Array.from({ length: 14 }, (_, index) => ({
   >
     <div class="hl-cloud" aria-label={s.agents.cloudLabel} role="group" data-hl-cloud>
       {
-        cloud.map((item) =>
-          item.kind === "runtime" ? (
-            <span class="hl-cloud-item hl-cloud-runtime" style={item.style}>
-              <span class="hl-logo" set:html={logoSvg(item.runtime, "cloud")} />
-              {item.runtime.name}
-            </span>
-          ) : (
-            <span
-              class:list={["hl-cloud-item", "hl-cloud-term", `hl-tier-${item.tier}`]}
-              style={item.style}
-            >
-              {item.term}
-            </span>
-          ),
-        )
+        cloud.map((row) => (
+          <div class="hl-cloud-row">
+            <span class="hl-cloud-gap" style={`--g:${row.gaps[0]}`} />
+            {row.items.map((item, index) => (
+              <Fragment>
+                {item.kind === "runtime" ? (
+                  <span class="hl-cloud-item hl-cloud-runtime" style={item.style}>
+                    <span class="hl-logo" set:html={logoSvg(item.runtime, "cloud")} />
+                    {item.runtime.name}
+                  </span>
+                ) : (
+                  <span
+                    class:list={[
+                      "hl-cloud-item",
+                      "hl-cloud-term",
+                      `hl-tier-${item.tier}`,
+                      item.reveal !== "always" && `hl-term-${item.reveal}`,
+                    ]}
+                    style={item.style}
+                  >
+                    {item.term}
+                  </span>
+                )}
+                <span class="hl-cloud-gap" style={`--g:${row.gaps[index + 1]}`} />
+              </Fragment>
+            ))}
+          </div>
+        ))
       }
     </div>
     <div class="hl-inner hl-agents-copy">
@@ -308,12 +372,12 @@ const hiveCells = Array.from({ length: 14 }, (_, index) => ({
       </h2>
       <p class="hl-body">{s.agents.intro}</p>
       <p class="hl-stat">
-        <span class="hl-stat-num hl-grad">{s.agents.count}</span>
+        <span class="hl-stat-num hl-grad">{runtimeCount}</span>
         <span class="hl-stat-unit">{s.agents.countUnit}</span>
       </p>
       <ul class="hl-runtime-grid">
         {
-          allRuntimes.map((runtime) => (
+          runtimes.map((runtime) => (
             <li>
               <span class="hl-logo" set:html={logoSvg(runtime, "grid")} />
               {runtime.name}
