@@ -1,0 +1,36 @@
+/*
+ * 点按钮弹出的小面板（popover.tsx）：fixed 定位在锚点下面或上面，不占布局、不把外面的弹窗撑高。
+ * 比邀请、加入面板（z 80）和设置（z 90）高，比确认气泡（1200）、悬停提示（2000）低
+ */
+.app-popover {
+  position: fixed;
+  z-index: 1100;
+  display: grid;
+  gap: 12px;
+  width: min(380px, calc(100vw - 16px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  color: var(--text);
+  box-shadow: var(--shadow-popover);
+  animation: app-popover-in 120ms ease-out;
+}
+
+.app-popover:focus-visible {
+  outline: none;
+}
+
+@keyframes app-popover-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-popover {
+    animation: none;
+  }
+}

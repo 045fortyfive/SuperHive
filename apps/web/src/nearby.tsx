@@ -1,15 +1,15 @@
 /**
  * 附近的 SuperHive（docs/research/lan-nearby.md 第一、二步）的几块界面：
- * - NearbyInviteSection：邀请面板里的「发给附近的人」，点「发送」把一条只能用一次的邀请直接推到对方的 Hive；
+ * - NearbyInviteSection：邀请面板里的「邀请附近的人」，点「邀请」把一条只能用一次的邀请直接推到对方的 Hive；
  * - NearbyKnockSection：「加入别人的房间」面板里的「附近的 SuperHive」，向开着「允许别人申请加入」的 Hive 申请，
  *   显示配对码，对方批准后把链接交给面板接着走「一个面板加入」；
  * - NearbySettingsGroup：设置 →「这台电脑」里的「附近的人」，让附近的人看到我（关 / 1 小时 / 一直开着）、名字、
  *   收邀请、允许别人申请加入；
  * - NearbyOfferCards：别人发来的邀请（点「加入」才进）和申请（核对配对码、选好房间后批准），右上角一张张卡片。
  * - NearbyPanel：上面两个面板共用的那张能折叠的卡片：标题行（找到几台、在不在扫、再扫一遍）、名单、名单空着时的
- *   说明、「扫更多网段」（房主点了才在后台扫整个 /16，有进度条），底下一行「按地址添加」（组播被挡、不在一个网段时的
- *   兜底）和我的地址，最下面一行是我这台的开关（和设置页
- *   同一份：让附近的人看到我、收邀请、允许别人申请加入，默认都开着）。
+ *   说明；最下面一行左边「找不到对方？」点开是按地址添加（组播被挡、不在一个网段时的兜底）、我的地址、扫更多网段
+ *   （房主点了才在后台扫整个 /16，有进度条），右边一句我这台现在怎样，点开是我这台的开关（和设置页同一份：
+ *   让附近的人看到我、收邀请、允许别人申请加入，默认都开着）。两样都是弹出的小面板，不把卡片撑高。
  * 都只给房主；Server 没有这块功能（老版本、沙箱预览）时不显示。
  */
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
@@ -34,8 +34,9 @@ import { desktopBridge } from "./desktop-bridge";
 import { LanShareNote } from "./host-settings";
 import { type Locale, t, useLocale } from "./i18n";
 import { Input } from "./input";
-import { DurationPicker } from "./invite-dialog";
+import { DurationPicker, durationPhrase } from "./invite-dialog";
 import { openJoinDialog } from "./join-dialog-events";
+import { Popover } from "./popover";
 import { Pressable } from "./pressable";
 import {
   addNearbyPeer,
@@ -70,7 +71,7 @@ const KEEP_BROWSING_MS = 45_000;
 const EMPTY_HINT_MS = 6_000;
 /** 复制我的地址后对勾亮多久 */
 const COPIED_MS = 1_500;
-/** 按地址添加成功后「已添加 xx」留多久，之后换回「找不到对方？按地址添加」 */
+/** 按地址添加成功后「找不到对方？」旁边的「已添加 xx」留多久 */
 const FOUND_MS = 5_000;
 /** 附近找到这么多台才在列表上面出搜索框：少的时候一眼就看完了 */
 export const PEER_SEARCH_MIN = 6;
@@ -299,7 +300,7 @@ export function multicastSeemsBlocked(
   );
 }
 
-/** 名单空着时的那一块：图标、一句标题、一句说明、能直接点的按钮 */
+/** 名单空着时的那一块：左边图标，中间一句标题、一句说明，右边能直接点的按钮（一块横着放，不把卡片撑高） */
 function NearbyEmpty({
   icon,
   busy = false,
@@ -319,10 +320,12 @@ function NearbyEmpty({
   return (
     <div className={`nearby-empty${tone ? ` ${tone}` : ""}`} role="status">
       <span className={`nearby-empty-icon${busy ? " busy" : ""}`} aria-hidden="true">
-        <Icon name={icon} size={18} />
+        <Icon name={icon} size={16} />
       </span>
-      <strong>{title}</strong>
-      {text && <p>{text}</p>}
+      <span className="nearby-empty-copy">
+        <strong>{title}</strong>
+        {text && <p>{text}</p>}
+      </span>
       {children && <div className="nearby-empty-actions">{children}</div>}
     </div>
   );
@@ -414,8 +417,8 @@ function NearbyPill({
 }
 
 /**
- * 我的地址：对方找不到我时（组播被挡、不在一个网段），让对方点「按地址添加」输入它，对方问到这台时这台的名单里
- * 也会出现对方。别人看不到我时对方输入了也问不到，不显示（下面一行的开关能打开）
+ * 我的地址：对方找不到我时（组播被挡、不在一个网段），让对方在「找不到对方？」里按地址添加，对方问到这台时这台的名单里
+ * 也会出现对方。点一下复制。别人看不到我时对方输入了也问不到，不显示（我这台的开关里能打开）
  */
 function NearbyMine({ state }: { state: NearbyState | undefined }) {
   const [copied, setCopied] = useState(false);
@@ -428,24 +431,29 @@ function NearbyMine({ state }: { state: NearbyState | undefined }) {
   const mine = state?.addresses?.[0];
   if (!state || !mine || state.visibility === "off") return null;
   return (
-    <Tooltip content={t("对方找不到你时，把这个地址发给对方，让对方点「按地址添加」输入")}>
-      <Button
-        size="sm"
-        variant="ghost"
-        className="nearby-mine"
-        aria-label={t("复制我的地址 {0}", { 0: mine })}
-        onClick={() =>
-          void copyTextToClipboard(mine).then(
-            () => setCopied(true),
-            () => undefined,
-          )
-        }
-      >
-        <span className="nearby-mine-label">{t("我的地址")}</span>
-        <code>{mine}</code>
-        <Icon name={copied ? "check" : "copy"} size={13} />
-      </Button>
-    </Tooltip>
+    <div className="nearby-find-section">
+      <span className="nearby-find-row">
+        <strong>{t("我的地址")}</strong>
+        <Button
+          size="sm"
+          variant="ghost"
+          className="nearby-mine"
+          aria-label={t("复制我的地址 {0}", { 0: mine })}
+          onClick={() =>
+            void copyTextToClipboard(mine).then(
+              () => setCopied(true),
+              () => undefined,
+            )
+          }
+        >
+          <code>{mine}</code>
+          <Icon name={copied ? "check" : "copy"} size={13} />
+        </Button>
+      </span>
+      <small>
+        {t("对方也找不到你时，把这个地址发给对方，让对方在「找不到对方？」里按地址添加。")}
+      </small>
+    </div>
   );
 }
 
@@ -458,7 +466,7 @@ function untilTime(state: NearbyState): string | undefined {
   });
 }
 
-/** 面板里的小开关：字在左、滑块在右，说明放 Tooltip */
+/** 我这台的一个开关（弹出的小面板里一行）：左边名字和一句说明，右边滑块；整行可点 */
 function NearbySwitch({
   checked,
   label,
@@ -470,26 +478,45 @@ function NearbySwitch({
   tip: string;
   onChange: (checked: boolean) => void;
 }) {
+  const id = useId();
+  // 整行都能点；读屏念短名字，下面那句说明当描述
   return (
-    <Tooltip content={tip}>
-      <Pressable
-        role="switch"
-        aria-checked={checked}
-        className="nearby-switch"
-        onClick={() => onChange(!checked)}
-      >
-        <span>{label}</span>
-        <i className="switch-control" aria-hidden="true">
-          <b />
-        </i>
-      </Pressable>
-    </Tooltip>
+    <Pressable
+      role="switch"
+      aria-checked={checked}
+      aria-labelledby={`${id}-label`}
+      aria-describedby={`${id}-tip`}
+      className="nearby-switch"
+      onClick={() => onChange(!checked)}
+    >
+      <span className="nearby-control-copy">
+        <strong id={`${id}-label`}>{label}</strong>
+        <small id={`${id}-tip`}>{tip}</small>
+      </span>
+      <i className="switch-control" aria-hidden="true">
+        <b />
+      </i>
+    </Pressable>
   );
+}
+
+/** 卡片最下面右边那一句：我这台现在在附近的人那边怎样（看得到、几点自动关、看不到、不收邀请） */
+export function nearbyMeSummary(state: NearbyState): string {
+  const until = untilTime(state);
+  const seen =
+    state.visibility === "off"
+      ? t("附近的人看不到你")
+      : until
+        ? t("附近的人看得到你，{0} 自动关", { 0: until })
+        : t("附近的人看得到你");
+  return state.visibility !== "off" && !state.acceptOffers
+    ? t("{0} · 不收邀请", { 0: seen })
+    : seen;
 }
 
 /**
  * 我这台在附近的人那边怎么出现：让附近的人看到我（关 / 1 小时 / 一直开着）、收邀请、允许别人申请加入。
- * 和设置页「附近的人」是同一份设置，默认都开着；放在面板里直接开关，不用去设置里找（rd-mini #613）
+ * 和设置页「附近的人」是同一份设置，默认都开着；在面板里点卡片右下角那一句就能直接开关，不用去设置里找（rd-mini #613）
  */
 function NearbyMyControls({
   base,
@@ -529,8 +556,15 @@ function NearbyMyControls({
   const until = untilTime(state);
   return (
     <div className="nearby-controls">
-      <span className="nearby-visibility">
-        <span id={labelId}>{t("让附近的人看到我")}</span>
+      <div className="nearby-visibility">
+        <span className="nearby-control-copy">
+          <strong id={labelId}>{t("让附近的人看到我")}</strong>
+          <small>
+            {until
+              ? t("{0} 自动关", { 0: until })
+              : t("关掉以后附近的人找不到你，也没法给你发邀请、申请加入")}
+          </small>
+        </span>
         <Segmented
           variant="compact"
           aria-labelledby={labelId}
@@ -547,8 +581,7 @@ function NearbyMyControls({
             change({ visibility: next });
           }}
         />
-        {until && <small>{t("{0} 自动关", { 0: until })}</small>}
-      </span>
+      </div>
       <NearbySwitch
         checked={state.acceptOffers}
         label={t("收邀请")}
@@ -566,6 +599,9 @@ function NearbyMyControls({
           onChange={(acceptKnocks) => change({ acceptKnocks })}
         />
       )}
+      <small className="nearby-controls-note">
+        {t("和设置 →「这台电脑」→「附近的人」是同一份设置。")}
+      </small>
     </div>
   );
 }
@@ -585,6 +621,7 @@ function NearbyAddressForm({
   const [value, setValue] = useState("");
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string>();
+  const boxRef = useRef<HTMLInputElement>(null);
 
   const add = async () => {
     const address = value.trim();
@@ -605,16 +642,22 @@ function NearbyAddressForm({
       role="group"
       aria-label={t("按地址添加")}
       onKeyDown={(event) => {
-        // Esc 挂在整块上：焦点在「添加」「取消」上时也一样。有字先清字，没字收起；都别把面板一起关了
+        // Esc 挂在整块上：焦点在「添加」上时也一样。有字先清字（焦点回到框里：「添加」清完字就灰了，
+        // 焦点留在它上面会掉到页面上，再按 Esc 就把邀请面板关了），没字收起这个小面板；都别把邀请面板一起关了
         if (event.key !== "Escape") return;
         event.preventDefault();
         event.stopPropagation();
-        if (value) setValue("");
-        else if (!adding) onCancel();
+        if (value) {
+          setValue("");
+          setError(undefined);
+          boxRef.current?.focus();
+        } else if (!adding) onCancel();
       }}
     >
+      <strong>{t("按地址添加")}</strong>
       <ControlRow size="sm">
         <Input
+          ref={boxRef}
           value={value}
           autoFocus
           placeholder={t("对方的地址，比如 192.168.1.23")}
@@ -633,9 +676,6 @@ function NearbyAddressForm({
             void add();
           }}
         />
-        <Button disabled={adding} onClick={onCancel}>
-          {t("取消")}
-        </Button>
         <Button
           variant="primary"
           loading={adding}
@@ -823,10 +863,36 @@ function NearbyWideScan({
   );
 }
 
+/** 扫更多网段在后台扫着时，卡片最下面「找不到对方？」旁边写一句进度（点开小面板能看进度条、停下） */
+function wideRunningText(state: NearbyState | undefined): string | undefined {
+  const wide = state?.wideScan;
+  if (wide?.status !== "running") return undefined;
+  return t("正在扫更多网段 {0}/{1}", {
+    0: Math.min(wide.done ?? 0, wide.total ?? 0),
+    1: wide.total ?? 0,
+  });
+}
+
+function ChevronGlyph({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+      <path
+        d="m4 6 4 4 4-4"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 /**
- * 「附近的 SuperHive」这一块（邀请面板、加入面板共用）：一张能折叠的卡片。标题行写着找到几台、在不在扫，
- * 右边「再扫一遍」；展开是名单，名单空着时按情况（在找、没找到、出错、只听本机）给一句话和按钮；
- * 底下一行是「找不到对方？按地址添加」和我的地址。折没折起来记在本机，两个面板共用。
+ * 「附近的 SuperHive」这一块（邀请面板、加入面板共用）：一张能折叠的卡片。标题行写着找到几台、一句这块能干什么、
+ * 在不在扫，右边「再扫一遍」；展开是名单（一台一行），名单空着时按情况（在找、没找到、出错、只听本机）给一句话和按钮。
+ * 最下面一行：左边「找不到对方？」点开是按地址添加、我的地址、扫更多网段；右边一句我这台现在怎样，点开是我这台的开关。
+ * 这两样都是弹出的小面板，不把卡片撑高。折没折起来记在本机，两个面板共用。
  * top 放在标题行下面、折起来也露着（加入面板发出去的申请：配对码不能藏起来）
  */
 function NearbyPanel({
@@ -843,7 +909,7 @@ function NearbyPanel({
   base: string;
   token: string;
   title: string;
-  /** 标题下面一句：这块能干什么 */
+  /** 标题后面一句：这块能干什么 */
   hint: string;
   /** 扫完了一台也没有时的说明 */
   nothing: string;
@@ -855,21 +921,15 @@ function NearbyPanel({
   const { state, peers } = browse;
   const search = usePeerSearch(peers);
   const [collapsed, setCollapsed] = useState(() => storedBoolean(storedNearbyCollapsedKey, false));
-  const [adding, setAdding] = useState(false);
+  /** 弹出的小面板：find=找不到对方？，me=我这台的开关 */
+  const [popover, setPopover] = useState<"find" | "me">();
   const [found, setFound] = useState<NearbyPeer>();
-  /** 面板里改开关没成：写在名单下面，再改一次或点刷新时清掉 */
+  /** 面板里改开关、扫更多网段没成：写在名单下面，再改一次或点刷新时清掉 */
   const [settingError, setSettingError] = useState<string>();
-  const addRef = useRef<HTMLButtonElement>(null);
-  /** 地址框收起来（取消、Esc、加上了）时焦点回到「按地址添加」：不然掉到 body，Tab 会跑到面板后面 */
-  const refocusAdd = useRef(false);
+  const findRef = useRef<HTMLButtonElement>(null);
+  const meRef = useRef<HTMLButtonElement>(null);
 
-  useEffect(() => {
-    if (adding || !refocusAdd.current) return;
-    refocusAdd.current = false;
-    addRef.current?.focus();
-  }, [adding]);
-
-  // 「已添加 xx」留一会儿就换回「找不到对方？按地址添加」，那一行的高亮也跟着去掉
+  // 「已添加 xx」留一会儿就收起，那一行的高亮也跟着去掉
   useEffect(() => {
     if (!found) return;
     const timer = window.setTimeout(() => setFound(undefined), FOUND_MS);
@@ -881,10 +941,13 @@ function NearbyPanel({
   const toggle = () => {
     setCollapsed(!collapsed);
     localStorage.setItem(storedNearbyCollapsedKey, String(!collapsed));
+    setPopover(undefined);
   };
-  const closeAdding = () => {
-    refocusAdd.current = true;
-    setAdding(false);
+  const closePopover = useCallback(() => setPopover(undefined), []);
+  /** 关掉「找不到对方？」并把焦点还给它（地址框里 Esc、加上了一台）：不然焦点掉到 body，Tab 会跑到面板后面 */
+  const closeFind = () => {
+    setPopover(undefined);
+    findRef.current?.focus();
   };
   // 点了刷新：上次改开关没成的提示一起清掉（再扫失败的 rescan 自己清）
   const rescan = () => {
@@ -932,8 +995,15 @@ function NearbyPanel({
   );
 
   const problem = browse.scanError ?? settingError;
+  const problemAlert = problem && (
+    <p className="nearby-alert danger" role="alert">
+      <Icon name="alert" size={14} />
+      <span>{problem}</span>
+    </p>
+  );
+  const wideRunning = wideRunningText(state);
   return (
-    <section className="nearby-panel" aria-labelledby={titleId}>
+    <section className={`nearby-panel${collapsed ? " collapsed" : ""}`} aria-labelledby={titleId}>
       <div className="nearby-panel-head">
         <Pressable
           className="nearby-panel-toggle"
@@ -942,36 +1012,21 @@ function NearbyPanel({
           onClick={toggle}
         >
           <span className="nearby-panel-icon" aria-hidden="true">
-            <Icon name="devices" size={16} />
+            <Icon name="devices" size={15} />
           </span>
           <span className="nearby-panel-titles">
             <strong id={titleId}>
               {title}
               {peers.length > 0 && <span className="nearby-count">{peers.length}</span>}
             </strong>
-            {!collapsed && <small>{hint}</small>}
+            <small>{hint}</small>
           </span>
           {status && (
             <span className={`nearby-panel-status${status.tone ? ` ${status.tone}` : ""}`}>
               {status.text}
             </span>
           )}
-          <svg
-            className="nearby-panel-chevron"
-            viewBox="0 0 16 16"
-            width="14"
-            height="14"
-            aria-hidden="true"
-          >
-            <path
-              d="m4 6 4 4 4-4"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.6"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
+          <ChevronGlyph className="nearby-panel-chevron" />
         </Pressable>
         {!loopback && (
           <span className="nearby-panel-tools">
@@ -1008,7 +1063,7 @@ function NearbyPanel({
               <Icon name="info" size={14} />
               <span>
                 {t(
-                  "没收到附近电脑的组播（公司网络常这样），只能挨个地址去问，可能漏掉几台。找不到对方时，请对方把面板里的「我的地址」发给你，再点下面的「按地址添加」填进去。",
+                  "没收到附近电脑的组播（公司网络常这样），只能挨个地址去问，可能漏掉几台。找不到对方时，请对方把他那边「找不到对方？」里的「我的地址」发给你，再点下面的「找不到对方？」按地址添加。",
                 )}
               </span>
             </p>
@@ -1023,70 +1078,98 @@ function NearbyPanel({
               </Button>
             </div>
           )}
-          {problem && (
-            <p className="nearby-alert danger" role="alert">
-              <Icon name="alert" size={14} />
-              <span>{problem}</span>
-            </p>
-          )}
-          {!loopback && (
-            <NearbyWideScan
-              base={base}
-              token={token}
-              state={state}
-              now={browse.now}
-              onState={browse.applyState}
-              onError={setSettingError}
-            />
-          )}
+          {/* 小面板开着时提示写在小面板里（在那里点的开关、扫描），不然被它盖住 */}
+          {!popover && problemAlert}
           {!loopback && (
             <div className="nearby-panel-foot">
-              {adding ? (
-                <NearbyAddressForm
-                  base={base}
-                  token={token}
-                  onFound={(peer) => {
-                    setFound(peer);
-                    closeAdding();
-                  }}
-                  onCancel={closeAdding}
-                />
-              ) : (
-                <>
-                  <span className="nearby-foot-ask">
-                    {found ? (
-                      <span className="nearby-found" role="status">
-                        <Icon name="check" size={13} />
-                        {t("已添加 {0}", { 0: peerTitle(found) })}
-                      </span>
-                    ) : (
-                      t("找不到对方？")
-                    )}
-                    <Button
-                      ref={addRef}
-                      size="sm"
-                      variant="link"
-                      onClick={() => {
-                        setAdding(true);
-                        setFound(undefined);
-                      }}
-                    >
-                      {found ? t("再加一台") : t("按地址添加")}
-                    </Button>
+              <span className="nearby-foot-ask">
+                <Button
+                  ref={findRef}
+                  size="sm"
+                  variant="ghost"
+                  className="nearby-foot-trigger"
+                  aria-haspopup="dialog"
+                  aria-expanded={popover === "find"}
+                  onClick={() => setPopover((current) => (current === "find" ? undefined : "find"))}
+                >
+                  {t("找不到对方？")}
+                  <ChevronGlyph />
+                </Button>
+                {found ? (
+                  <span className="nearby-found" role="status">
+                    <Icon name="check" size={13} />
+                    {t("已添加 {0}", { 0: peerTitle(found) })}
                   </span>
-                  <NearbyMine state={state} />
-                </>
+                ) : wideRunning ? (
+                  <span className="nearby-foot-progress" role="status">
+                    {wideRunning}
+                  </span>
+                ) : null}
+              </span>
+              {state && (
+                <Tooltip content={t("让附近的人看到我、收邀请、允许别人申请加入")}>
+                  <Button
+                    ref={meRef}
+                    size="sm"
+                    variant="ghost"
+                    className={`nearby-foot-trigger nearby-me${state.visibility === "off" ? " off" : ""}`}
+                    aria-haspopup="dialog"
+                    aria-expanded={popover === "me"}
+                    onClick={() => setPopover((current) => (current === "me" ? undefined : "me"))}
+                  >
+                    <Icon name={state.visibility === "off" ? "eye-off" : "eye"} size={13} />
+                    {nearbyMeSummary(state)}
+                    <Icon name="settings" size={13} />
+                  </Button>
+                </Tooltip>
               )}
             </div>
           )}
-          {!loopback && (
-            <NearbyMyControls
-              base={base}
-              token={token}
-              state={state}
-              onState={browse.applyState}
-              onError={setSettingError}
-            />
+          {popover === "find" && !loopback && (
+            <Popover
+              anchorRef={findRef}
+              label={t("找不到对方？")}
+              className="nearby-find"
+              onClose={closePopover}
+            >
+              <NearbyAddressForm
+                base={base}
+                token={token}
+                onFound={(peer) => {
+                  setFound(peer);
+                  closeFind();
+                }}
+                onCancel={closeFind}
+              />
+              <NearbyMine state={state} />
+              <NearbyWideScan
+                base={base}
+                token={token}
+                state={state}
+                now={browse.now}
+                onState={browse.applyState}
+                onError={setSettingError}
+              />
+              {problemAlert}
+            </Popover>
+          )}
+          {popover === "me" && !loopback && (
+            <Popover
+              anchorRef={meRef}
+              align="end"
+              label={t("我这台在附近的人那边")}
+              className="nearby-me-popover"
+              onClose={closePopover}
+            >
+              <NearbyMyControls
+                base={base}
+                token={token}
+                state={state}
+                onState={browse.applyState}
+                onError={setSettingError}
+              />
+              {problemAlert}
+            </Popover>
           )}
         </div>
       )}
@@ -1094,11 +1177,12 @@ function NearbyPanel({
   );
 }
 
-/* ---------- 邀请面板：发给附近的人 ---------- */
+/* ---------- 邀请面板：邀请附近的人 ---------- */
 
 /**
- * 有效期、能不能带 Agent、能不能看执行过程和工作区文件用面板里已经选好的。sent 是这个房间发过的定向邀请（邀请列表里来的），
- * 每一行的「等对方加入」「已加入」按它判断
+ * 有效期、能不能直接让 Agent 干活、能不能看执行过程和工作区文件、能不能再邀请别人，都用面板顶部「对方进来后可以」
+ * 里已经选好的；每一行的「邀请」悬停时写明按上面的设置、多久内有效。sent 是这个房间发过的定向邀请（邀请列表里来的），
+ * 每一行的「已邀请，等对方加入」「已加入」按它判断
  */
 export function NearbyInviteSection({
   base,
@@ -1112,6 +1196,7 @@ export function NearbyInviteSection({
   inviter,
   invites,
   onSent,
+  onUnavailable,
 }: {
   base: string;
   adminToken: string;
@@ -1129,10 +1214,17 @@ export function NearbyInviteSection({
   invites: readonly Invite[];
   /** 发出去了：邀请列表刷新一下 */
   onSent: () => void;
+  /** 这台 Server 没有附近的人（老版本、关掉了）：这一块不出现，面板顶部的说明跟着只说邀请链接 */
+  onUnavailable?: () => void;
 }) {
   const browse = useNearbyBrowse(base, adminToken);
+  const validity = durationPhrase(minutes);
   const [sending, setSending] = useState<string>();
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const unavailable = Boolean(browse.unavailable);
+  useEffect(() => {
+    if (unavailable) onUnavailable?.();
+  }, [onUnavailable, unavailable]);
 
   if (browse.unavailable) return null;
 
@@ -1173,10 +1265,10 @@ export function NearbyInviteSection({
       browse={browse}
       base={base}
       token={adminToken}
-      title={t("发给附近的 SuperHive")}
-      hint={t("用上面的设置发一条只能用一次的邀请，对方点「加入」才会进来。")}
+      title={t("邀请附近的人")}
+      hint={t("按上面的设置发一条只能用一次的邀请，对方点「加入」才进来")}
       nothing={t(
-        "对方要开着「让附近的人看到我」（默认开着）。不在同一网段的同事找不到时，点下面的「按地址添加」，填对方面板里的「我的地址」；加过一个，他那个网段的其他人也会出现。也可以把邀请链接发给对方。",
+        "对方要开着「让附近的人看到我」（默认开着）。不在同一网段的同事找不到时，点下面的「找不到对方？」按地址添加，填对方那边的「我的地址」；加过一个，他那个网段的其他人也会出现。也可以把邀请链接发给对方。",
       )}
       renderPeer={(peer, fresh) => {
         const invite = latestFor(peer);
@@ -1193,23 +1285,40 @@ export function NearbyInviteSection({
                   {t("已加入")}
                 </NearbyPill>
               ) : sent === "waiting" ? (
-                <NearbyPill icon="clock">{t("已发送，等对方加入")}</NearbyPill>
+                <NearbyPill icon="clock">{t("已邀请，等对方加入")}</NearbyPill>
               ) : !accepts ? (
                 <NearbyPill tone="muted">{t("不收邀请")}</NearbyPill>
               ) : undefined
             }
             action={
               accepts && (
-                <Button
-                  size="sm"
-                  variant={invite ? "secondary" : "primary"}
-                  loading={sending === peer.id}
-                  disabled={(sending !== undefined && sending !== peer.id) || minutes === undefined}
-                  aria-label={invite ? t("再发一次") : t("发送")}
-                  onClick={() => void send(peer)}
+                <Tooltip
+                  content={
+                    validity
+                      ? t("按上面的设置邀请 {0}，{1}；对方点「加入」才进来", {
+                          0: peerTitle(peer),
+                          1: validity,
+                        })
+                      : t("上面的自定义有效期还没填对")
+                  }
                 >
-                  {invite ? t("再发一次") : t("发送")}
-                </Button>
+                  <Button
+                    size="sm"
+                    variant={invite ? "ghost" : "secondary"}
+                    loading={sending === peer.id}
+                    disabled={
+                      (sending !== undefined && sending !== peer.id) || minutes === undefined
+                    }
+                    aria-label={
+                      invite
+                        ? t("再邀请 {0} 一次", { 0: peerTitle(peer) })
+                        : t("邀请 {0}", { 0: peerTitle(peer) })
+                    }
+                    onClick={() => void send(peer)}
+                  >
+                    {invite ? t("再邀请一次") : t("邀请")}
+                  </Button>
+                </Tooltip>
               )
             }
             extra={

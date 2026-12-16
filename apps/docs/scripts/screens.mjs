@@ -197,17 +197,17 @@ export const SHOTS = [
     clip: `__shot.rect("[role=dialog]")`,
   },
   {
-    // 邀请成员弹窗：有效期和四个开关（直接干活、执行过程、看工作区文件、再邀请别人），还没生成链接；
-    // 只截到「生成并复制链接」这一块，下面附近的人和链接列表不截（演示 Server 不开附近的人）
+    // 邀请成员面板：最上面「对方进来后可以」的四个开关（直接干活、执行过程、看工作区文件、再邀请别人）和有效期，
+    // 下面「邀请链接」一行，还没生成链接（演示 Server 不开附近的人，没有「邀请附近的人」那块）
     name: "invite",
     room: "api",
     prepare: [
       `__shot.click(".member-invite-action", (el) => /邀请成员|Invite members/.test(el.textContent))`,
       `__shot.find(".invite-members-dialog")`,
-      `__shot.find(".invite-members-dialog .invite-switch")`,
+      `__shot.find(".invite-members-dialog .invite-perm-switch")`,
       `__shot.isolate(".room-dialog-layer:has(.invite-members-dialog)")`,
     ],
-    clip: `__shot.until(".invite-members-dialog", ".invite-create", 20)`,
+    clip: `__shot.until(".invite-members-dialog", ".invite-link", 20)`,
   },
   {
     name: "clis",

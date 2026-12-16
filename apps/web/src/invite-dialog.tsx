@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useState, type KeyboardEvent, type ReactNode } from "react";
 import { confirmAction } from "./confirm-dialog";
 import type { Invite, Participant } from "@superhive/protocol";
 import {
@@ -12,6 +12,7 @@ import {
   renewInvite,
   revokeInvite,
 } from "./access-api";
+import { Icon } from "./app-icons";
 import { copyTextToClipboard } from "./clipboard";
 import { agentJoinLink, parseJoinInput } from "./join-link";
 import { agentProviderLabel, guestAgentCommand, selectableAgentProviders } from "./agent-setup";
@@ -22,7 +23,7 @@ import { Input } from "./input";
 import { Select } from "./select";
 import { LanShareNote } from "./host-settings";
 import { NearbyInviteSection, sentInviteStatus } from "./nearby";
-import { ShareAddressField, ShareAddressTailscaleTip } from "./share-address";
+import { ShareAddressField, ShareAddressTailscaleTip, useShareAddress } from "./share-address";
 import { Pressable } from "./pressable";
 import { Tooltip } from "./tooltip";
 
@@ -30,13 +31,18 @@ type DurationChoice = { kind: "preset"; minutes: number | null } | { kind: "cust
 
 const CUSTOM_LIMITS = { hours: { min: 1, max: 24 * 365 }, days: { min: 1, max: 365 } } as const;
 
-/** 1 小时 / 12 小时 / 24 小时 / 永久 / 自定义（步进器 + 小时/天），返回分钟数，null 为永久 */
+/**
+ * 1 小时 / 12 小时 / 24 小时 / 永久 / 自定义（步进器 + 小时/天），返回分钟数，null 为永久。
+ * compact：邀请弹窗顶部那一行用的小号，点「自定义」时步进器接在同一行后面，不另起一行（面板高度不跳）
+ */
 export function DurationPicker({
   onChange,
   defaultMinutes = 24 * 60,
+  compact = false,
 }: {
   onChange: (minutes: number | null | undefined) => void;
   defaultMinutes?: number | null;
+  compact?: boolean;
 }) {
   const [choice, setChoice] = useState<DurationChoice>({ kind: "preset", minutes: defaultMinutes });
   const [amount, setAmount] = useState(3);
@@ -55,8 +61,12 @@ export function DurationPicker({
   const clamp = (value: number) => Math.min(limits.max, Math.max(limits.min, value));
 
   return (
-    <div className="duration-picker">
-      <div className="duration-segments" role="radiogroup" aria-label={t("有效期")}>
+    <div className={`duration-picker${compact ? " compact" : ""}`}>
+      <div
+        className={`duration-segments${compact ? " compact" : ""}`}
+        role="radiogroup"
+        aria-label={t("有效期")}
+      >
         {DURATION_PRESETS.map((preset) => {
           const on = choice.kind === "preset" && choice.minutes === preset.minutes;
           return (
@@ -145,6 +155,15 @@ export function DurationPicker({
   );
 }
 
+/** 选好的有效期用一句话说：24 小时内有效、3 天内有效、一直有效（「邀请」按钮的悬停提示里用） */
+export function durationPhrase(minutes: number | null | undefined): string | undefined {
+  if (minutes === undefined) return undefined;
+  if (minutes === null) return t("一直有效");
+  if (minutes >= 2 * 24 * 60 && minutes % (24 * 60) === 0)
+    return t("{0} 天内有效", { 0: minutes / (24 * 60) });
+  return t("{0} 小时内有效", { 0: Math.round(minutes / 60) });
+}
+
 function inviteState(invite: Invite, now: number): "revoked" | "expired" | "active" {
   if (invite.revokedAt) return "revoked";
   if (invite.expiresAt && Date.parse(invite.expiresAt) <= now) return "expired";
@@ -166,39 +185,44 @@ function CloseGlyph() {
 }
 
 /**
- * 访客四项权限开关的标题和说明（房主发邀请、在成员菜单「改权限…」里改时共用，两处一字不差、顺序一样）。
- * 访客自己发邀请时「直接让 Agent 干活」的说明另写（说的是房主的 Agent）
+ * 访客四项权限的标题和说明（房主发邀请、在成员菜单「改权限…」里改时共用，顺序一样）。
+ * 「改权限…」是一行一个开关，标题、说明都摊开写；邀请弹窗顶部地方小，开关上只写 label（短的），
+ * 标题和说明收进旁边 ⓘ 的悬停里。访客自己发邀请时「直接让 Agent 干活」的说明另写（说的是房主的 Agent）
  */
 export function ownerPermissionTexts() {
   return {
     allowAgents: {
+      label: t("直接让 Agent 干活"),
       title: t("允许对方直接让房间里的 Agent 干活"),
       note: t(
         "关闭时，对方 @ 你的 Agent 要你点「批准」才执行；打开时直接执行，Agent 也能为对方的活开任务目录。建房间、往别的房间派活、邮箱、发飞书群仍只听你的。你的 Agent 可能有本机完全权限。",
       ),
     },
     showTrace: {
+      label: t("看执行过程"),
       title: t("让对方看到 Agent 的执行过程"),
       note: t(
         "打开时，对方在「详情」里能实时看到 Agent 跑的命令、读写的文件和中途说的话（已遮掉密钥）。关闭时只看到「执行中」这类精简状态。",
       ),
     },
     showFiles: {
+      label: t("看工作区文件"),
       title: t("允许对方查看工作区文件和改动"),
       note: t(
         "只读：对方能在「代码」里浏览文件、看 git 变更和提交，不能修改；疑似密钥文件（.env、私钥等）的内容只有房主能看。",
       ),
     },
     allowInvite: {
+      label: t("再邀请别人"),
       title: t("允许对方再邀请别人"),
       note: t(
-        "打开时，对方能给这个房间发邀请链接，期限和权限不超过他自己的；他邀请来的人不能再邀请别人。他发的链接在邀请弹窗的列表里都看得到，你随时能撤销；他被移出或到期时，他邀请来的人一起离开。",
+        "打开时，对方能给这个房间发邀请链接，期限和权限不超过他自己的；他邀请来的人不能再邀请别人。他发的链接在邀请面板的「已发的邀请」里都看得到，你随时能撤销；他被移出或到期时，他邀请来的人一起离开。",
       ),
     },
   };
 }
 
-/** 邀请弹窗和「改权限…」里的一个开关：整行可点，右边是开关 */
+/** 「改权限…」里的一个开关：整行可点，右边是开关 */
 export function PermissionSwitch({
   checked,
   onToggle,
@@ -231,6 +255,57 @@ export function PermissionSwitch({
   );
 }
 
+/** 一个 ⓘ：悬停、键盘聚焦时出说明（title 加粗在第一行）；读屏通过 aria-describedby 念 */
+function InfoTip({ label, title, content }: { label: string; title?: string; content: string }) {
+  return (
+    <Tooltip {...(title ? { title } : {})} content={content}>
+      <IconButton size="sm" className="invite-info" label={label} tooltip={false}>
+        <Icon name="info" size={14} />
+      </IconButton>
+    </Tooltip>
+  );
+}
+
+/**
+ * 邀请弹窗顶部的一个权限开关：滑块 + 短名字，旁边 ⓘ 放完整的标题和说明。
+ * 读屏念短名字，再念完整的说明（aria-describedby），和「改权限…」里的长说明一字不差
+ */
+function PermissionToggle({
+  checked,
+  onToggle,
+  label,
+  title,
+  note,
+}: {
+  checked: boolean;
+  onToggle: () => void;
+  label: string;
+  title: string;
+  note: string;
+}) {
+  const noteId = useId();
+  return (
+    <span className="invite-perm">
+      <Pressable
+        role="switch"
+        aria-checked={checked}
+        aria-describedby={noteId}
+        className="invite-perm-switch"
+        onClick={onToggle}
+      >
+        <i className="switch-control" aria-hidden="true">
+          <b />
+        </i>
+        <span>{label}</span>
+      </Pressable>
+      <span id={noteId} className="sr-only">
+        {t("{0}：{1}", { 0: title, 1: note })}
+      </span>
+      <InfoTip label={t("「{0}」是什么意思", { 0: label })} title={title} content={note} />
+    </span>
+  );
+}
+
 /** 打开邀请面板的访客（房主允许他再邀请别人）在这个房间的期限和权限 */
 export type InvitingGuest = {
   expiresAt: string | null;
@@ -239,12 +314,60 @@ export type InvitingGuest = {
   showFiles: boolean;
 };
 
+type InviteView = "invite" | "sent";
+
+/** 标题右边的两个页签：邀请（主视图）、已发的邀请（N）。←→ 切换，Tab 只停在选中的那个 */
+function InviteTabs({
+  view,
+  onChange,
+  sentCount,
+  ids,
+}: {
+  view: InviteView;
+  onChange: (view: InviteView) => void;
+  sentCount: number;
+  ids: Record<InviteView, { tab: string; panel: string }>;
+}) {
+  const order: InviteView[] = ["invite", "sent"];
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const next = order[(order.indexOf(view) + (event.key === "ArrowRight" ? 1 : -1) + 2) % 2]!;
+    onChange(next);
+    document.getElementById(ids[next].tab)?.focus();
+  };
+  return (
+    <div className="invite-tabs" role="tablist" aria-label={t("邀请成员")} onKeyDown={onKeyDown}>
+      {order.map((item) => (
+        <Pressable
+          key={item}
+          id={ids[item].tab}
+          role="tab"
+          aria-selected={view === item}
+          aria-controls={ids[item].panel}
+          tabIndex={view === item ? 0 : -1}
+          className={view === item ? "on" : ""}
+          onClick={() => onChange(item)}
+        >
+          {item === "invite" ? t("邀请") : t("已发的邀请")}
+          {item === "sent" && sentCount > 0 && (
+            <span className="invite-tab-count">{sentCount}</span>
+          )}
+        </Pressable>
+      ))}
+    </div>
+  );
+}
+
 /**
- * 生成限时邀请：选有效期与是否允许调度 Agent，复制链接发给任意多人。
- * 下方是本房间的邀请链接：有效的可复制、续期、撤销（对凭它进来的所有人一起生效），失效的默认收起。
+ * 邀请成员：先在顶部「对方进来后可以」里定好权限和有效期，下面两种邀请方式都按它：
+ * - 邀请附近的人（房主才有）：点「邀请」把一条只能用一次的邀请推到对方的 Hive，对方点「加入」才进；
+ * - 邀请链接：生成并复制，有效期内谁拿到都能用，生成后链接就在这一行里。
+ * 已经发出去的（链接、发给附近的人的）放在「已发的邀请」页签里：有效的可复制、续期、撤销（对凭它进来的所有人一起
+ * 生效），失效的默认收起。主视图不跟着它们变长；面板本身不滚动，附近的人多了只让名单那一块自己滚。
  *
  * guest：房主允许再邀请别人的访客打开的。只发这个房间；期限和权限不超过他自己的（他没有的开关不出现，
- * Server 也会压），没有「允许对方再邀请别人」、附近的人和续期；列表里只有他自己发的。
+ * Server 也会压），没有「再邀请别人」、附近的人和续期；列表里只有他自己发的。
  */
 export function InviteDialog({
   base,
@@ -283,8 +406,20 @@ export function InviteDialog({
   const [renewMinutes, setRenewMinutes] = useState<number | null | undefined>(24 * 60);
   const [copiedId, setCopiedId] = useState<string>();
   const [showInactive, setShowInactive] = useState(false);
+  const [view, setView] = useState<InviteView>("invite");
+  /** 附近的人那块不出现（访客、Server 没有这个功能）：顶部只说邀请链接按这里的设置 */
+  const [nearbyMissing, setNearbyMissing] = useState(false);
+  const markNearbyMissing = useCallback(() => setNearbyMissing(true), []);
   const now = Date.now();
   const texts = ownerPermissionTexts();
+  const idBase = useId();
+  const ids = {
+    invite: { tab: `${idBase}-tab-invite`, panel: `${idBase}-panel-invite` },
+    sent: { tab: `${idBase}-tab-sent`, panel: `${idBase}-panel-sent` },
+  };
+  const termsId = `${idBase}-terms`;
+  const linkTitleId = `${idBase}-link`;
+  const shareUrls = useShareAddress().urls;
 
   const refresh = useCallback(
     () =>
@@ -307,7 +442,7 @@ export function InviteDialog({
     return () => window.clearInterval(timer);
   }, [refresh, waitingDirected]);
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
+    const onKey = (event: globalThis.KeyboardEvent) => {
       if (event.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
@@ -372,7 +507,10 @@ export function InviteDialog({
         <div className="invite-item-main">
           <span className={`invite-dot ${state}`} aria-hidden="true" />
           <div className="invite-item-copy">
-            <strong>{formatDeadline(invite.expiresAt)}</strong>
+            <strong>
+              {invite.sentTo ? t("发给 {0}", { 0: invite.sentTo.name }) : t("邀请链接")}
+              <span className="invite-item-deadline">{formatDeadline(invite.expiresAt)}</span>
+            </strong>
             <small>
               {inviteStateLabels[state]}
               {state === "active" && invite.expiresAt
@@ -380,10 +518,10 @@ export function InviteDialog({
                 : ""}
               {invite.sentTo
                 ? invite.uses > 0
-                  ? t(" · 发给 {0}，已加入", { 0: invite.sentTo.name })
+                  ? t(" · 已加入")
                   : state === "active"
-                    ? t(" · 发给 {0}，等对方加入", { 0: invite.sentTo.name })
-                    : t(" · 发给 {0}，没有用", { 0: invite.sentTo.name })
+                    ? t(" · 等对方加入")
+                    : t(" · 没有用")
                 : t(" · 已有 {0} 人加入", { 0: invite.uses })}
               {invite.allowAgents ? t(" · 可直接调度 Agent") : ""}
               {invite.showTrace === false ? t(" · 只看精简状态") : ""}
@@ -460,8 +598,153 @@ export function InviteDialog({
     );
   };
 
+  const errorLine = error && (
+    <p className="room-dialog-error" role="alert">
+      {error}
+    </p>
+  );
+
+  // 访客自己没有的权限给不出去：那个开关不出现；只有房主发的邀请能打开「再邀请别人」（只往下传一层）
+  const toggles: ReactNode[] = [
+    (!guest || guest.allowAgents) && (
+      <PermissionToggle
+        key="allowAgents"
+        checked={allowAgents}
+        onToggle={() => setAllowAgents((value) => !value)}
+        {...texts.allowAgents}
+        {...(guest
+          ? {
+              note: t(
+                "关闭时，对方 @ 房间里的 Agent 要房主批准才执行；打开时直接执行。房主的 Agent 可能有房主电脑的完全权限。",
+              ),
+            }
+          : {})}
+      />
+    ),
+    (!guest || guest.showTrace) && (
+      <PermissionToggle
+        key="showTrace"
+        checked={showTrace}
+        onToggle={() => setShowTrace((value) => !value)}
+        {...texts.showTrace}
+      />
+    ),
+    (!guest || guest.showFiles) && (
+      <PermissionToggle
+        key="showFiles"
+        checked={showFiles}
+        onToggle={() => setShowFiles((value) => !value)}
+        {...texts.showFiles}
+      />
+    ),
+    !guest && (
+      <PermissionToggle
+        key="allowInvite"
+        checked={allowInvite}
+        onToggle={() => setAllowInvite((value) => !value)}
+        {...texts.allowInvite}
+      />
+    ),
+  ].filter(Boolean);
+
+  // 「直接让 Agent 干活」就近一句话：开着时是警示，关着时说明要批准。两种说法一样长，来回切不跳
+  const agentsOn = allowAgents && (!guest || guest.allowAgents);
+  const agentsNote = guest
+    ? agentsOn
+      ? t("对方 @ 房间里的 Agent 会直接执行，不用房主批准；房主的 Agent 可能有房主电脑的完全权限。")
+      : t("对方 @ 房间里的 Agent 时，要房主批准才执行。")
+    : agentsOn
+      ? t("对方 @ 你的 Agent 会直接执行，不用你批准；你的 Agent 可能有本机完全权限。")
+      : t("对方 @ 你的 Agent 时，要你点「批准」才执行。");
+
+  const terms = (
+    <section className="invite-terms" aria-labelledby={termsId}>
+      <div className="invite-terms-head">
+        <h3 id={termsId}>{t("对方进来后可以")}</h3>
+        <small>
+          {guest || nearbyMissing
+            ? t("邀请链接按这里的设置")
+            : t("邀请附近的人、邀请链接都按这里的设置")}
+        </small>
+      </div>
+      <div className="invite-perms" role="group" aria-labelledby={termsId}>
+        {toggles.length > 0 ? (
+          toggles
+        ) : (
+          <span className="invite-perms-none">{t("只能在房间里看消息、发消息")}</span>
+        )}
+      </div>
+      <div className="invite-terms-row">
+        <span className="invite-terms-label">
+          {t("有效期")}
+          <InfoTip
+            label={t("有效期是什么意思")}
+            content={t("到期后，凭这个邀请进来的人和他们带进来的 Agent 会被断开，已发的消息保留。")}
+          />
+        </span>
+        <DurationPicker compact onChange={setMinutes} />
+      </div>
+      {guest?.expiresAt && (
+        <small className="invite-terms-cap">
+          {t("最长到你自己到期的时候（{0}），选得更长也按这个算。", {
+            0: formatDeadline(guest.expiresAt),
+          })}
+        </small>
+      )}
+      <p className={`invite-terms-note${agentsOn ? " warn" : ""}`}>
+        <Icon name={agentsOn ? "alert" : "shield"} size={14} />
+        <span>{agentsNote}</span>
+      </p>
+    </section>
+  );
+
+  const createdLink = created ? linkFor(created.token) : undefined;
+  const link = (
+    <section className="invite-link" aria-labelledby={linkTitleId}>
+      <div className="invite-link-title">
+        <strong id={linkTitleId}>{t("邀请链接")}</strong>
+        {created ? (
+          <small className="invite-link-status" role="status">
+            <Icon name="check" size={13} />
+            {created.copied ? t("已复制邀请链接") : t("邀请链接已生成，请手动复制")}
+            {" · "}
+            {formatDeadline(created.invite.expiresAt)}
+          </small>
+        ) : (
+          <small>{t("按上面的设置生成，有效期内谁拿到都能用，可以发给多人")}</small>
+        )}
+      </div>
+      {/* 地址：候选不止一个时右边一组小分段，这一格写选中的地址和谁能打开；只有局域网时写 Tailscale 提示 */}
+      <ShareAddressField hint={!created} />
+      {createdLink ? (
+        <code className="invite-link-url">{createdLink}</code>
+      ) : shareUrls.length > 1 ? null : shareUrls.length === 1 && shareUrls[0]!.kind === "lan" ? (
+        <ShareAddressTailscaleTip className="invite-link-line" />
+      ) : (
+        <small className="invite-link-line">
+          {t("发出去以后，在「已发的邀请」里随时能续期、撤销。")}
+        </small>
+      )}
+      <div className="invite-link-actions">
+        {created && createdLink && (
+          <Button size="sm" onClick={() => void copy(created.invite.id, createdLink)}>
+            {copiedId === created.invite.id ? t("已复制") : t("复制")}
+          </Button>
+        )}
+        <Button
+          size="sm"
+          variant={created ? "secondary" : "primary"}
+          disabled={busy || minutes === undefined}
+          onClick={() => void submit()}
+        >
+          {busy ? t("正在生成…") : created ? t("再生成一个链接") : t("生成并复制链接")}
+        </Button>
+      </div>
+    </section>
+  );
+
   return (
-    <div className="room-dialog-layer">
+    <div className="room-dialog-layer invite-members-layer">
       <Pressable className="room-dialog-scrim" aria-label={t("关闭邀请弹窗")} onClick={onClose} />
       <div
         className="invite-dialog invite-members-dialog"
@@ -470,173 +753,98 @@ export function InviteDialog({
         aria-labelledby="invite-dialog-title"
       >
         <header className="invite-dialog-header">
-          <div>
+          <div className="invite-dialog-titles">
             <h2 id="invite-dialog-title">{t("邀请成员")}</h2>
-            <p>
-              {t("邀请别人加入")} <b># {roomId}</b>
-              {guest
-                ? t(
-                    "。链接有效期内谁拿到都能用。凭它进来的人不能再邀请别人；你被移出或到期时，他们一起离开。房主能看到、撤销你发的链接。",
-                  )
-                : t("。链接有效期内谁拿到都能用，到期后所有人一起失效。")}
-            </p>
+            <span className="invite-room-tag"># {roomId}</span>
           </div>
+          <InviteTabs view={view} onChange={setView} sentCount={active.length} ids={ids} />
           <IconButton className="dialog-close" label={t("关闭")} onClick={onClose}>
             <CloseGlyph />
           </IconButton>
+          {guest && (
+            <p className="invite-guest-note">
+              {t(
+                "凭你的链接进来的人不能再邀请别人；你被移出或到期时，他们一起离开。房主能看到、撤销你发的链接。",
+              )}
+            </p>
+          )}
         </header>
 
         <div className="invite-dialog-body">
-          {lanBlocked ? (
-            <LanShareNote
-              message={t("局域网访问已关闭，别的设备上的人打不开邀请链接。")}
-              onOpen={lanBlocked.openSettings}
-            />
-          ) : (
-            <form
-              className="invite-create"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void submit();
-              }}
+          <div className="invite-views">
+            {/* 主视图一直在（看「已发的邀请」时只是藏起来）：两个页签一样高，切过去面板不跳 */}
+            <div
+              id={ids.invite.panel}
+              className={`invite-main${view === "invite" ? "" : " covered"}`}
+              role="tabpanel"
+              aria-labelledby={ids.invite.tab}
+              inert={view !== "invite"}
             >
-              <ShareAddressField />
-              <div className="invite-field">
-                <span className="invite-label">{t("有效期")}</span>
-                <DurationPicker onChange={setMinutes} />
-                <small>
-                  {t("到期后，凭这个链接进来的人和他们带进来的 Agent 会被断开，已发的消息保留。")}
-                  {guest?.expiresAt
-                    ? t("最长到你自己到期的时候（{0}），选得更长也按这个算。", {
-                        0: formatDeadline(guest.expiresAt),
-                      })
-                    : ""}
-                </small>
-              </div>
-
-              {/* 访客自己没有的权限给不出去：那个开关不出现 */}
-              {(!guest || guest.allowAgents) && (
-                <PermissionSwitch
-                  checked={allowAgents}
-                  onToggle={() => setAllowAgents((value) => !value)}
-                  title={texts.allowAgents.title}
-                  note={
-                    guest
-                      ? t(
-                          "关闭时，对方 @ 房间里的 Agent 要房主批准才执行；打开时直接执行。房主的 Agent 可能有房主电脑的完全权限。",
-                        )
-                      : texts.allowAgents.note
-                  }
+              {lanBlocked ? (
+                <LanShareNote
+                  message={t("局域网访问已关闭，别的设备上的人打不开邀请链接。")}
+                  onOpen={lanBlocked.openSettings}
                 />
+              ) : (
+                <>
+                  {terms}
+                  {/* 附近的人列的是房主电脑看得到的局域网设备，不给访客看 */}
+                  {!guest && (
+                    <NearbyInviteSection
+                      base={base}
+                      adminToken={adminToken}
+                      roomId={roomId}
+                      minutes={minutes}
+                      allowAgents={allowAgents}
+                      showTrace={showTrace}
+                      showFiles={showFiles}
+                      allowInvite={allowInvite}
+                      inviter={inviter}
+                      invites={invites}
+                      onSent={() => void refresh()}
+                      onUnavailable={markNearbyMissing}
+                    />
+                  )}
+                  {link}
+                </>
               )}
-
-              {(!guest || guest.showTrace) && (
-                <PermissionSwitch
-                  checked={showTrace}
-                  onToggle={() => setShowTrace((value) => !value)}
-                  {...texts.showTrace}
-                />
-              )}
-
-              {(!guest || guest.showFiles) && (
-                <PermissionSwitch
-                  checked={showFiles}
-                  onToggle={() => setShowFiles((value) => !value)}
-                  {...texts.showFiles}
-                />
-              )}
-
-              {/* 只有房主发的邀请能打开：访客邀请来的人不能再邀请别人，只往下传一层 */}
-              {!guest && (
-                <PermissionSwitch
-                  checked={allowInvite}
-                  onToggle={() => setAllowInvite((value) => !value)}
-                  {...texts.allowInvite}
-                />
-              )}
-
-              {error && (
-                <p className="room-dialog-error" role="alert">
-                  {error}
-                </p>
-              )}
-
-              {created && (
-                <div className="invite-created" role="status">
-                  <div className="invite-created-head">
-                    <strong>
-                      {created.copied ? t("已复制邀请链接") : t("邀请链接已生成，请手动复制")}
-                    </strong>
-                    <small>
-                      {t("{0} · 可以发给多人", { 0: formatDeadline(created.invite.expiresAt) })}
-                    </small>
-                  </div>
-                  <div className="invite-link-row">
-                    <code>{linkFor(created.token)}</code>
+              {view === "invite" && errorLine}
+            </div>
+            {view === "sent" && (
+              <section
+                id={ids.sent.panel}
+                className="invite-list"
+                role="tabpanel"
+                aria-labelledby={ids.sent.tab}
+              >
+                <h3 className="sr-only">{guest ? t("我发的有效链接") : t("有效的邀请")}</h3>
+                {errorLine}
+                {active.length === 0 ? (
+                  <p className="invite-empty">
+                    {guest ? t("你还没有发过有效的邀请链接。") : t("还没有有效的邀请。")}
+                  </p>
+                ) : (
+                  <ul>{active.map(renderInvite)}</ul>
+                )}
+                {inactive.length > 0 && (
+                  <>
                     <Button
-                      size="sm"
-                      onClick={() => void copy(created.invite.id, linkFor(created.token))}
+                      variant="link"
+                      className="invite-toggle"
+                      aria-expanded={showInactive}
+                      onClick={() => setShowInactive((value) => !value)}
                     >
-                      {copiedId === created.invite.id ? t("已复制") : t("复制")}
+                      {t("{0}已到期 / 已撤销的 · {1}", {
+                        0: showInactive ? t("收起") : t("显示"),
+                        1: inactive.length,
+                      })}
                     </Button>
-                  </div>
-                </div>
-              )}
-
-              <div className="dialog-actions">
-                <ShareAddressTailscaleTip className="dialog-actions-start" />
-                <Button type="submit" variant="primary" disabled={busy || minutes === undefined}>
-                  {busy ? t("正在生成…") : created ? t("再生成一个链接") : t("生成并复制链接")}
-                </Button>
-              </div>
-            </form>
-          )}
-
-          {/* 和上面的设置分开一张卡片：用上面选好的有效期、开关，直接发给附近的人 */}
-          {/* 附近的人列的是房主电脑看得到的局域网设备，不给访客看 */}
-          {!lanBlocked && !guest && (
-            <NearbyInviteSection
-              base={base}
-              adminToken={adminToken}
-              roomId={roomId}
-              minutes={minutes}
-              allowAgents={allowAgents}
-              showTrace={showTrace}
-              showFiles={showFiles}
-              allowInvite={allowInvite}
-              inviter={inviter}
-              invites={invites}
-              onSent={() => void refresh()}
-            />
-          )}
-
-          <section className="invite-list" aria-label={guest ? t("我发的邀请") : t("本房间的邀请")}>
-            <h3>
-              {guest ? t("我发的有效链接") : t("有效的链接")}
-              <span>{active.length}</span>
-            </h3>
-            {active.length === 0 ? (
-              <p className="invite-empty">{t("还没有有效的邀请链接。")}</p>
-            ) : (
-              <ul>{active.map(renderInvite)}</ul>
+                    {showInactive && <ul className="inactive">{inactive.map(renderInvite)}</ul>}
+                  </>
+                )}
+              </section>
             )}
-            {inactive.length > 0 && (
-              <>
-                <Button
-                  variant="link"
-                  className="invite-toggle"
-                  aria-expanded={showInactive}
-                  onClick={() => setShowInactive((value) => !value)}
-                >
-                  {t("{0}已到期 / 已撤销的链接 · {1}", {
-                    0: showInactive ? t("收起") : t("显示"),
-                    1: inactive.length,
-                  })}
-                </Button>
-                {showInactive && <ul className="inactive">{inactive.map(renderInvite)}</ul>}
-              </>
-            )}
-          </section>
+          </div>
         </div>
       </div>
     </div>
