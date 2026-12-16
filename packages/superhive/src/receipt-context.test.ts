@@ -80,7 +80,7 @@ describe("receipt result context", () => {
     expect(prompt).toContain(direct.content);
     expect(prompt.split("attachmentId=evidence")).toHaveLength(2);
     expect(prompt).toContain(receipt.content);
-    expect(prompt).toContain(`回执 ${receipt.id} 对应的结果见 #10 id=${direct.id}`);
+    expect(prompt).toContain(`回执 ${receipt.id} 对应的结果见下面触发消息里的 #10 id=${direct.id}`);
     expect(prompt).not.toContain("正文预览已截断");
   });
 
@@ -110,7 +110,8 @@ describe("receipt result context", () => {
     const prompt = buildMentionPrompt({ messages: [long], triggers, receiptResults });
     expect(prompt.split("共享证据")).toHaveLength(2);
     expect(prompt).toContain(`回执 ${receipt.id} 对应的结果全文`);
-    expect(prompt).toContain(`回执 ${other.id} 对应的结果见 #10 id=${long.id}`);
+    expect(prompt).toContain(`回执 ${other.id} 对应的结果见上面已展开的 #10 id=${long.id}`);
+    expect(prompt).not.toContain("见下面触发消息里的");
     expect(prompt).toContain(`"messageId":"${long.id}","offset":16000,"maxChars":8000`);
     expect(prompt).toContain("依据结果作答前须读完");
     expect(prompt).not.toContain("答复前须补读完");
