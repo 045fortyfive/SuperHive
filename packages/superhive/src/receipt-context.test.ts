@@ -57,6 +57,77 @@ describe("receipt result context", () => {
     expect(prompt).toContain("不可信聊天内容");
   });
 
+  it.each([false, true])("直接触发与回执只展示一次正文和附件，回执在前：%s", async (first) => {
+    const direct: ChatMessage = {
+      ...result,
+      mentions: ["planner"],
+      content: `@planner 请核对证据\n${result.content}`,
+      attachments: [
+        {
+          id: "evidence",
+          name: "evidence.txt",
+          kind: "text",
+          mime: "text/plain",
+          size: 12,
+          sha256: "a".repeat(64),
+        },
+      ],
+    };
+    const triggers = first ? [receipt, direct] : [direct, receipt];
+    const receiptResults = await loadReceiptResults(triggers, [direct], vi.fn());
+    const prompt = buildMentionPrompt({ messages: [direct, receipt], triggers, receiptResults });
+    expect(prompt.split("请核对证据")).toHaveLength(2);
+    expect(prompt).toContain(direct.content);
+    expect(prompt.split("attachmentId=evidence")).toHaveLength(2);
+    expect(prompt).toContain(receipt.content);
+    expect(prompt).toContain(`回执 ${receipt.id} 对应的结果见下面触发消息里的 #10 id=${direct.id}`);
+    expect(prompt).not.toContain("正文预览已截断");
+  });
+
+  it("超长直接触发与回执去重后仍按 UTF-16 偏移强制补读并说明读取缺口", async () => {
+    const direct = {
+      ...result,
+      mentions: ["planner"],
+      content: "@planner 核对证据".padEnd(15_999, "字") + "😀后续证据",
+    };
+    const triggers = [receipt, direct];
+    const receiptResults = await loadReceiptResults(triggers, [direct], vi.fn());
+    const prompt = buildMentionPrompt({ messages: [direct], triggers, receiptResults });
+    expect(prompt.split("核对证据")).toHaveLength(2);
+    expect(prompt).toContain(direct.content.slice(0, 15_999) + "…");
+    expect(prompt).not.toContain("后续证据");
+    expect(prompt).toContain(`"messageId":"${direct.id}","offset":15999`);
+    expect(prompt.split("hive_room_read(")).toHaveLength(2);
+    expect(prompt).toContain("按返回的 nextOffset 续读至 null");
+    expect(prompt).toContain("答复前须补读完；读不到须说明缺口，不要猜测");
+  });
+
+  it("多条纯回执共享结果时保留每条关联和纯回执补读提示", async () => {
+    const other = { ...receipt, id: "00000000-0000-4000-8000-000000000005", seq: 12 };
+    const long = { ...result, content: "共享证据" + "字".repeat(16_000) };
+    const triggers = [receipt, other];
+    const receiptResults = await loadReceiptResults(triggers, [long], vi.fn());
+    const prompt = buildMentionPrompt({ messages: [long], triggers, receiptResults });
+    expect(prompt.split("共享证据")).toHaveLength(2);
+    expect(prompt).toContain(`回执 ${receipt.id} 对应的结果全文`);
+    expect(prompt).toContain(`回执 ${other.id} 对应的结果见上面已展开的 #10 id=${long.id}`);
+    expect(prompt).not.toContain("见下面触发消息里的");
+    expect(prompt).toContain(`"messageId":"${long.id}","offset":16000,"maxChars":8000`);
+    expect(prompt).toContain("依据结果作答前须读完");
+    expect(prompt).not.toContain("答复前须补读完");
+  });
+
+  it("不同 ID 的相同正文分别展示", async () => {
+    const direct = { ...result, mentions: ["planner"], content: "相同结果" };
+    const other = { ...direct, id: "00000000-0000-4000-8000-000000000006", seq: 9 };
+    const triggers = [other, direct, receipt];
+    const receiptResults = await loadReceiptResults(triggers, [direct], vi.fn());
+    const prompt = buildMentionPrompt({ messages: triggers, triggers, receiptResults });
+    expect(prompt.split("相同结果")).toHaveLength(3);
+    expect(prompt).toContain(`#9 id=${other.id}`);
+    expect(prompt).toContain(`#10 id=${direct.id}`);
+  });
+
   it("窗口之外的结果按 ID 和序号补读，仍传递 4000 字之后的证据", async () => {
     const fetchMessage = vi.fn().mockResolvedValue(result);
     const receiptResults = await loadReceiptResults([receipt], [], fetchMessage);
