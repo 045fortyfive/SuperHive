@@ -71,3 +71,33 @@ export function mergeSidebarEntries<T extends Activity>(
   }
   return { pinned: local.pinned, others };
 }
+
+/** 比房间名用：去掉首尾空白，不分大小写、全半角（「Build」和「build」在侧栏里一样容易看混） */
+function roomNameKey(name: string): string {
+  return name.normalize("NFKC").trim().toLocaleLowerCase();
+}
+
+/**
+ * 列表里和别的房间撞名的别人的房间：本机的（置顶的、飞书分组里的都算）、别的服务器上的同名房间都算。
+ * 这些行在 ↗ 图标后写短服务器名才分得清是哪个；不撞名的只留图标。返回这些别人的房间的 id
+ */
+export function remoteNameClashes<T extends { name: string }>(entries: {
+  pinned: readonly SidebarEntry<T>[];
+  others: readonly SidebarListEntry<T>[];
+}): Set<string> {
+  const counts = new Map<string, number>();
+  const add = (name: string) => {
+    const key = roomNameKey(name);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  };
+  for (const entry of [...entries.pinned, ...entries.others]) {
+    if (entry.kind === "group") entry.rooms.forEach((room) => add(room.name));
+    else add(entry.room.name);
+  }
+  return new Set(
+    entries.others
+      .filter((entry) => entry.kind === "remote")
+      .filter((entry) => (counts.get(roomNameKey(entry.room.name)) ?? 0) > 1)
+      .map((entry) => entry.id),
+  );
+}

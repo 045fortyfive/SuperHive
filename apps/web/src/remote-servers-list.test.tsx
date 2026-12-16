@@ -193,7 +193,7 @@ afterEach(() => {
 });
 
 describe("别人的房间并进房间列表", () => {
-  it("你去过的：名字右边的标签写对方 Hive 的名字，未读、@ 我、等你处理的标记和本机房间行同一套；只有 Agent 在的房间留在最下面", async () => {
+  it("你去过的：一行，名字右边只有 ↗ 图标（对方 Hive 是谁在悬停里），未读、@ 我、等你处理的标记和本机房间行同一套；只有 Agent 在的房间留在最下面", async () => {
     installBridge();
     const { local } = installLocal();
     render(<Harness local={local} />);
@@ -213,14 +213,16 @@ describe("别人的房间并进房间列表", () => {
       within(design)
         .getByRole("button", { name: /^# 设计评审/ })
         .getAttribute("aria-label"),
-    ).toBe("# 设计评审，小明的 Hive，2 个任务需要处理，有人 @ 你，有未读消息，1 个任务进行中");
+    ).toBe(
+      "# 设计评审，小明的 Hive（10.0.0.2:8787），2 个任务需要处理，有人 @ 你，有未读消息，1 个任务进行中",
+    );
     expect(design.querySelector(".room-task.attention")?.textContent).toBe("2");
     expect(design.querySelector(".room-task.mention")?.textContent).toBe("@");
     expect(design.querySelector(".room-task.running")).not.toBeNull();
     expect(design.querySelector(".room-unread")).not.toBeNull();
-    // 标签：图标加对方 Hive 的名字；悬停说清地址
+    // 标签只剩图标（不撞名不写服务器名）；读屏名字和悬停说清是谁的 Hive、地址
     const tag = design.querySelector<HTMLElement>(".room-item-remote")!;
-    expect(tag.textContent).toBe("小明的 Hive");
+    expect(tag.textContent).toBe("");
     expect(tag.getAttribute("aria-label")).toBe("小明的 Hive（10.0.0.2:8787）");
     expect(tag.hasAttribute("data-stale")).toBe(false);
     expect(tag.querySelectorAll("svg")).toHaveLength(1);
@@ -233,24 +235,29 @@ describe("别人的房间并进房间列表", () => {
       within(current)
         .getByRole("button", { name: /^# 房间 general/ })
         .getAttribute("aria-label"),
-    ).toBe("# 房间 general，小明的 Hive，窗口已打开");
+    ).toBe("# 房间 general，小明的 Hive（10.0.0.2:8787），窗口已打开");
     // 窗口没开着的服务器：标签里带个小时钟，悬停说这是什么时候的数；没有「窗口已打开」的圆点
-    const closed = row(/^# 设计，10\.0\.0\.3:8787$/);
+    const closed = row(/^# 设计，10\.0\.0\.3:8787，/);
     expect(closed.querySelector(".remote-server-open-dot")).toBeNull();
     const closedTag = closed.querySelector<HTMLElement>(".room-item-remote")!;
-    expect(closedTag.textContent).toBe("10.0.0.3:8787");
+    expect(closedTag.textContent).toBe("");
     expect(closedTag.getAttribute("data-stale")).toBe("closed");
     expect(closedTag.querySelectorAll("svg")).toHaveLength(2);
     expect(closedTag.getAttribute("aria-label")).toBe(
       "10.0.0.3:8787，还没打开，显示的是对方页面上次汇报的，5 分钟前",
     );
     expect(await hoverTooltip(closed.querySelector(".room-item-main") ?? closed)).toBe(
-      "在单独的窗口里打开 # 设计",
+      "在单独的窗口里打开 # 设计\n在 10.0.0.3:8787 上\n你的 Agent：design-bot 在这个房间里",
     );
-    // 你进得去的房间里也有你的 Agent：写在房间名下面
-    expect([...closed.querySelectorAll(".remote-agent")].map((item) => item.textContent)).toEqual([
-      "design-bot在线",
-    ]);
+    // 你进得去的房间里也有你的 Agent：不另占一行，写在读屏名字和悬停里；都在线时右边也没有标记
+    expect(
+      within(closed)
+        .getByRole("button", { name: /^# 设计，/ })
+        .getAttribute("aria-label"),
+    ).toBe("# 设计，10.0.0.3:8787，你的 Agent：design-bot 在这个房间里");
+    expect(closed.querySelector(".remote-agents")).toBeNull();
+    expect(closed.querySelector(".remote-agent")).toBeNull();
+    expect(closed.querySelector(".room-agents-away")).toBeNull();
     expect(design.querySelector(".remote-agents")).toBeNull();
 
     // 最下面的组头：写服务器名字和只有 Agent 在的房间数；窗口开着带小圆点
@@ -261,13 +268,14 @@ describe("别人的房间并进房间列表", () => {
       .getAllByRole("button")
       .find((button) => button.getAttribute("aria-expanded") !== null)!;
     expect(toggle.getAttribute("aria-label")).toBe("小明的 Hive，1 个房间只有你的 Agent 在");
-    // 只有 Agent 在的房间（kx002 你没进去过）：同一个房间的两个 Agent 并成一行，各自带状态
+    // 只有 Agent 在的房间（kx002 你没进去过）：同一个房间的两个 Agent 并成一行；在线的只写名字，不在线的才写状态
     const agentRoom = within(first!).getByRole("button", {
       name: /^# kx002，guest-bot · 在线、review-bot · 已离线，打开设置$/,
     });
     expect(
       [...agentRoom.querySelectorAll(".remote-agent")].map((item) => item.textContent),
-    ).toEqual(["guest-bot在线", "review-bot已离线"]);
+    ).toEqual(["guest-bot", "review-bot已离线"]);
+    expect(agentRoom.querySelector(".remote-agent.running .remote-agent-status")).toBeNull();
     expect(agentRoom.querySelector(".remote-agent.stopped .local-agent-dot")).not.toBeNull();
     expect(within(first!).queryByRole("button", { name: /^# 设计评审/ })).toBeNull();
     // 只有 Agent 在的服务器也列出来：组头和一行房间，没有忘掉
@@ -284,7 +292,7 @@ describe("别人的房间并进房间列表", () => {
     expect(remote.open).toHaveBeenCalledWith("http://10.0.0.2:8787/#kx001");
     fireEvent.click(screen.getByRole("button", { name: /^# 房间 general/ }));
     expect(remote.open).toHaveBeenLastCalledWith("http://10.0.0.2:8787/#general");
-    fireEvent.click(screen.getByRole("button", { name: /^# 设计，10\.0\.0\.3:8787$/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^# 设计，10\.0\.0\.3:8787，/ }));
     expect(remote.open).toHaveBeenLastCalledWith("http://10.0.0.3:8787/#design");
     fireEvent.click(screen.getByRole("button", { name: /^# kx002/ }));
     expect(openRemoteJoins).toHaveBeenCalledWith("join-1");
@@ -377,7 +385,7 @@ describe("别人的房间并进房间列表", () => {
     expect(menu.mock.calls[1]![1]).toBe(target);
     // 悬停说清这是谁、能做什么
     expect(await hoverTooltip(button)).toBe(
-      "你的 guest-bot、review-bot 在这个房间里，你本人没进去。点一下可以让它离线、退出房间",
+      "你的 guest-bot、review-bot（已离线） 在这个房间里，你本人没进去。点一下可以让它离线、退出房间",
     );
   });
 
@@ -439,7 +447,7 @@ describe("别人的房间并进房间列表", () => {
     push(servers.slice(1));
     expect(screen.queryByRole("group", { name: "小明的 Hive" })).toBeNull();
     expect(screen.queryByRole("button", { name: /^# 设计评审/ })).toBeNull();
-    expect(screen.getByRole("button", { name: /^# 设计，10\.0\.0\.3:8787$/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^# 设计，10\.0\.0\.3:8787，/ })).toBeTruthy();
   });
 
   it("老版本桌面端没有房间数据：没有并进来的房间，也不列服务器；浏览器里打开时整块不出", async () => {
@@ -590,13 +598,15 @@ describe("浏览器里（网页版）：本机 Hive 记着的你以访客身份�
     return { local, guestRooms };
   }
 
-  it("没有桌面端也列出来：标签写对方 Hive 的名字，未读照本机 Hive 问到的；悬停说清数从哪来、连不上时说连不上", async () => {
+  it("没有桌面端也列出来：图标的读屏名字写对方 Hive 的名字，未读照本机 Hive 问到的；悬停说清数从哪来、连不上时说连不上", async () => {
     const { local, guestRooms } = installHive();
     render(<Harness local={local} />);
     const design = (await screen.findByRole("button", { name: /^# 设计评审/ })).closest(
       ".room-item",
     )!;
-    expect(design.querySelector(".room-item-remote")?.textContent).toContain("小明的 Hive");
+    expect(design.querySelector(".room-item-remote")?.getAttribute("aria-label")).toContain(
+      "小明的 Hive",
+    );
     expect(design.querySelector(".room-unread")).not.toBeNull();
     const weekly = screen.getByRole("button", { name: /^# 周会/ }).closest(".room-item")!;
     expect(weekly.querySelector(".room-unread")).toBeNull();
@@ -912,5 +922,217 @@ describe("放在主窗口右边（新版桌面端）", () => {
     expect(state?.shown).toBeUndefined();
     act(() => state!.openWindow("http://10.0.0.2:8787/#kx001"));
     expect(embed.openWindow).toHaveBeenCalledWith("http://10.0.0.2:8787/#kx001");
+  });
+});
+
+describe("别人的房间一行：你带进去的 Agent 不另占一行", () => {
+  const z = "http://10.253.210.185:8787";
+  const entry = (agents: RemoteJoin[]): RemoteGuestRoom => ({
+    kind: "remote",
+    id: `remote:${z}#zbot`,
+    origin: z,
+    host: "10.253.210.185:8787",
+    serverName: "10.253.210.185:8787",
+    open: true,
+    window: false,
+    reportedAt: undefined,
+    stale: undefined,
+    room: room("zbot", { name: "Zbot", unread: true, running: 1 }),
+    agents,
+  });
+  const renderRow = (agents: RemoteJoin[], canManage?: boolean) => {
+    render(
+      <RemoteRoomRow
+        entry={entry(agents)}
+        canManage={canManage}
+        onOpen={vi.fn()}
+        onMenu={vi.fn()}
+      />,
+    );
+    const item = document.querySelector<HTMLElement>(".remote-room")!;
+    return {
+      item,
+      button: within(item).getByRole("button", { name: /^# Zbot/ }),
+      marker: item.querySelector<HTMLElement>(".room-agents-away"),
+    };
+  };
+
+  it("都在线：只有一行，没有 Agent 那一行，右边也没有标记；是谁写在悬停（分行：在哪、标记、你的 Agent）和读屏名字里，「在线」不写", async () => {
+    const { item, button, marker } = renderRow([
+      join("j1", z, "zbot", "book-bee", "online"),
+      join("j2", z, "zbot", "book-claude", "online"),
+      join("j3", z, "zbot", "rd-claude", "online"),
+    ]);
+    expect(item.querySelector(".remote-agents")).toBeNull();
+    expect(item.querySelector(".remote-agent")).toBeNull();
+    expect(marker).toBeNull();
+    expect(item.textContent).not.toContain("在线");
+    // 地址不写在行里：只留 ↗ 图标；任务在跑、未读照旧在右边
+    expect(item.querySelector(".room-item-remote")!.textContent).toBe("");
+    expect(item.querySelector(".room-task.running")).not.toBeNull();
+    expect(item.querySelector(".room-unread")).not.toBeNull();
+    expect(button.getAttribute("aria-label")).toBe(
+      "# Zbot，10.253.210.185:8787，有未读消息，1 个任务进行中，你的 Agent：book-bee、book-claude、rd-claude 在这个房间里",
+    );
+    expect(await hoverTooltip(button)).toBe(
+      [
+        "打开 # Zbot",
+        "在 10.253.210.185:8787 上",
+        "有未读消息，1 个任务进行中",
+        "你的 Agent：book-bee、book-claude、rd-claude 在这个房间里",
+      ].join("\n"),
+    );
+  });
+
+  it("有离线的：右边一个小而淡的标记（灰点），悬停写清是谁、右键能让它重新上线；行的悬停里只给它写状态", async () => {
+    const { item, button, marker } = renderRow([
+      join("j1", z, "zbot", "rd-bee", "online"),
+      join("j2", z, "zbot", "rd-claude", "stopped"),
+    ]);
+    expect(marker).not.toBeNull();
+    expect(marker!.classList.contains("stopped")).toBe(true);
+    expect(marker!.querySelector(".local-agent-dot")).not.toBeNull();
+    // 认得出运行时的画它的标识；只有一个不在线时不写个数
+    expect(marker!.querySelector(".provider-logo")).not.toBeNull();
+    expect(marker!.querySelector(".room-agents-away-count")).toBeNull();
+    expect(marker!.getAttribute("aria-label")).toBe(
+      "你带进来的 rd-claude 离线了，右键可以让它重新上线",
+    );
+    expect(await hoverTooltip(marker!, { from: item.querySelector(".room-item-label")! })).toBe(
+      "你带进来的 rd-claude 离线了，右键可以让它重新上线",
+    );
+    expect(button.getAttribute("aria-label")).toBe(
+      "# Zbot，10.253.210.185:8787，有未读消息，1 个任务进行中，你的 Agent：rd-bee、rd-claude（已离线） 在这个房间里",
+    );
+    // 标记排在任务、未读这些标记前面
+    expect(marker!.nextElementSibling?.classList.contains("room-task")).toBe(true);
+  });
+
+  it("连接中是黄点，只说在连接；不记得启动参数的说能退出房间；这台设备管不了的只说去设置里看", () => {
+    const connecting = renderRow([join("j1", z, "zbot", "rd-claude", "connecting")]);
+    expect(connecting.marker!.classList.contains("starting")).toBe(true);
+    expect(connecting.marker!.getAttribute("aria-label")).toBe("你带进来的 rd-claude 正在连接");
+    cleanup();
+    const noRestart = renderRow([
+      { ...join("j1", z, "zbot", "rd-claude", "stopped"), canRestart: false },
+    ]);
+    expect(noRestart.marker!.getAttribute("aria-label")).toBe(
+      "你带进来的 rd-claude 离线了，右键可以让它退出房间",
+    );
+    cleanup();
+    const elsewhere = renderRow([join("j1", z, "zbot", "rd-claude", "stopped")], false);
+    expect(elsewhere.marker!.getAttribute("aria-label")).toBe(
+      "你带进来的 rd-claude 离线了，这台设备管不了，右键可以到设置里看",
+    );
+  });
+
+  it("几个都不在线：一个标记后面写个数（有离线的就是灰点），说明里列全", () => {
+    const { marker } = renderRow([
+      join("j1", z, "zbot", "book-bee", "connecting"),
+      join("j2", z, "zbot", "rd-bee", "stopped"),
+      join("j3", z, "zbot", "rd-claude", "stopped"),
+    ]);
+    expect(document.querySelectorAll(".room-agents-away")).toHaveLength(1);
+    expect(marker!.classList.contains("stopped")).toBe(true);
+    expect(marker!.querySelector(".room-agents-away-count")?.textContent).toBe("3");
+    expect(marker!.getAttribute("aria-label")).toBe(
+      "你带进来的 rd-bee、rd-claude 离线了，book-bee 正在连接，右键可以让它们重新上线",
+    );
+  });
+});
+
+describe("只有你的 Agent 在的那一行：几个 Agent 一行放不下", () => {
+  const z = "http://10.253.210.185:8787";
+  /** jsdom 不排版：按类名给出宽度，整排写下要 400，这一行只有 width 宽 */
+  function fakeWidths(width: { current: number }) {
+    vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.classList.contains("remote-agents") && this.classList.contains("full")
+        ? 400
+        : this.classList.contains("remote-agents")
+          ? Math.min(width.current, 180)
+          : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.classList.contains("remote-agents") ? width.current : 0;
+    });
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("放不下时写「book-bee 等 3 个」，不把每个名字都截成「boo…」；悬停和读屏名字里列全；侧栏拉宽了换回整排", async () => {
+    const observers: Array<() => void> = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: () => void) {
+          observers.push(callback);
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const width = { current: 200 };
+    fakeWidths(width);
+    installBridge([]);
+    const { local } = installLocal([
+      join("j1", z, "release", "book-bee", "online"),
+      join("j2", z, "release", "book-claude-reviewer", "online"),
+      join("j3", z, "release", "rd-claude", "online"),
+    ]);
+    render(<Harness local={local} onAgentMenu={vi.fn()} />);
+    const button = await screen.findByRole("button", { name: /^# release，/ });
+    const line = () => button.querySelector<HTMLElement>(".remote-agents")!;
+    expect(line().classList.contains("summary")).toBe(true);
+    expect(line().textContent).toBe("book-bee 等 3 个");
+    expect(button.querySelectorAll(".remote-agent")).toHaveLength(1);
+    expect(button.getAttribute("aria-label")).toBe(
+      "# release，book-bee · 在线、book-claude-reviewer · 在线、rd-claude · 在线，更多操作",
+    );
+    expect(await hoverTooltip(button)).toBe(
+      "你的 book-bee、book-claude-reviewer、rd-claude 在这个房间里，你本人没进去。点一下可以让它离线、退出房间",
+    );
+    // 拉宽到放得下整排：换回一个个名字
+    width.current = 420;
+    act(() => observers.forEach((callback) => callback()));
+    expect(line().classList.contains("full")).toBe(true);
+    expect([...button.querySelectorAll(".remote-agent")].map((item) => item.textContent)).toEqual([
+      "book-bee",
+      "book-claude-reviewer",
+      "rd-claude",
+    ]);
+  });
+
+  it("缩写时挑不在线的那个写出来，后面写几个离线、几个在连接；放得下的照旧一个个写", async () => {
+    const width = { current: 200 };
+    fakeWidths(width);
+    installBridge([]);
+    const { local } = installLocal([
+      join("j1", z, "release", "book-bee", "online"),
+      join("j2", z, "release", "book-claude-reviewer", "connecting"),
+      join("j3", z, "release", "rd-claude", "stopped"),
+    ]);
+    render(<Harness local={local} onAgentMenu={vi.fn()} />);
+    const button = await screen.findByRole("button", { name: /^# release，/ });
+    const summary = button.querySelector<HTMLElement>(".remote-agents.summary")!;
+    expect(summary.querySelector(".remote-agent")!.classList.contains("stopped")).toBe(true);
+    expect(summary.querySelector(".remote-agent-name")!.textContent).toBe("rd-claude 等 3 个");
+    expect(summary.querySelector(".remote-agent-status")!.textContent).toBe("1 个离线、1 个连接中");
+    cleanup();
+    width.current = 500;
+    render(<Harness local={local} onAgentMenu={vi.fn()} />);
+    const wide = await screen.findByRole("button", { name: /^# release，/ });
+    expect(wide.querySelector(".remote-agents.summary")).toBeNull();
+    expect([...wide.querySelectorAll(".remote-agent")].map((item) => item.textContent)).toEqual([
+      "book-bee",
+      "book-claude-reviewer连接中",
+      "rd-claude已离线",
+    ]);
   });
 });

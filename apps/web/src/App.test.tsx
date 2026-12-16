@@ -11,6 +11,7 @@ import type {
   Invocation,
   Participant,
   PluginSummary,
+  RemoteJoin,
   Schedule,
   ServerEvent,
   WhiteboardEntry,
@@ -216,7 +217,10 @@ const localApi: {
   /** 换新会话接口下一次怎么回：queued=已安排；newSessionError 有值时回这个错误 */
   newSessionQueued: boolean;
   newSessionError: string | undefined;
+  /** 带到别人房间的 Agent（GET /api/local/remote-joins）；让它离线、重新上线改这里的状态 */
+  remoteJoins: RemoteJoin[];
 } = {
+  remoteJoins: [],
   enabled: false,
   agents: [],
   removedAgents: [],
@@ -340,6 +344,7 @@ describe("App mention autocomplete", () => {
     localApi.newSessionRequests = [];
     localApi.newSessionQueued = false;
     localApi.newSessionError = undefined;
+    localApi.remoteJoins = [];
     roomPins.ids = [];
     roomPins.requests = [];
     onboardingApi.state = undefined;
@@ -475,6 +480,14 @@ describe("App mention autocomplete", () => {
             const agent = localAgent({ name: body.name });
             localApi.agents.push(agent);
             return jsonResponse({ agent }, 201);
+          }
+          if (url.endsWith("/api/local/remote-joins"))
+            return jsonResponse({ joins: localApi.remoteJoins });
+          const joinAction = /\/api\/local\/remote-joins\/([^/]+)\/(stop|start)$/.exec(url);
+          if (joinAction) {
+            const join = localApi.remoteJoins.find((item) => item.id === joinAction[1])!;
+            join.status = joinAction[2] === "stop" ? "stopped" : "online";
+            return jsonResponse({ join });
           }
           if (url.endsWith("/api/local/agents"))
             return jsonResponse({ agents: localApi.agents, removedAgents: localApi.removedAgents });
@@ -8701,6 +8714,140 @@ describe("App mention autocomplete", () => {
     }
   });
 
+  it("别人的房间里也有你带进去的 Agent：这一行不另占一行；右键菜单在「忘掉这个服务器」上面多一段，带名字的项能点", async () => {
+    localStorage.setItem("superhive.username", "Alice");
+    localApi.enabled = true;
+    const remoteJoin = (id: string, name: string, status: RemoteJoin["status"]): RemoteJoin => ({
+      id,
+      server: "http://10.0.0.2:8787",
+      roomId: "kx001",
+      name,
+      runtime: "claude",
+      access: "read-only",
+      cwd: null,
+      model: null,
+      pid: status === "stopped" ? null : 100,
+      background: true,
+      status,
+      rooms: [],
+      startedAt: "2026-12-01T00:00:00Z",
+      updatedAt: "2026-12-01T00:00:00Z",
+      stoppedAt: null,
+      logFile: null,
+      canRestart: true,
+      lastError: null,
+    });
+    localApi.remoteJoins = [
+      remoteJoin("join-claude", "rd-claude", "online"),
+      remoteJoin("join-bee", "rd-bee", "stopped"),
+    ];
+    const noop = () => () => undefined;
+    window.superhiveDesktop = {
+      version: 1,
+      platform: "darwin",
+      terminal: {
+        create: async () => ({ id: "t", shell: "zsh", cwd: "/" }),
+        write: noop,
+        resize: noop,
+        kill: noop,
+        onData: noop,
+        onExit: noop,
+        onNewRequest: noop,
+      },
+      remote: {
+        list: vi.fn(async () => [
+          {
+            origin: "http://10.0.0.2:8787",
+            host: "10.0.0.2:8787",
+            url: "http://10.0.0.2:8787/#kx001",
+            lastOpenedAt: "",
+            open: true,
+            name: "小明的 Hive",
+            reportedAt: new Date().toISOString(),
+            rooms: [
+              {
+                id: "kx001",
+                name: "设计评审",
+                unread: false,
+                mention: false,
+                attention: 0,
+                running: 0,
+                current: false,
+                lastActivityAt: new Date(Date.now() - 60_000).toISOString(),
+              },
+            ],
+          },
+        ]),
+        open: vi.fn(async () => true),
+        remove: vi.fn(async () => true),
+        onChange: noop,
+        onJoinRequest: noop,
+      },
+    } as unknown as NonNullable<typeof window.superhiveDesktop>;
+    try {
+      render(<App />);
+      await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+      const socket = FakeWebSocket.instances[0]!;
+      act(() => socket.open());
+      const self = participant("00000000-0000-4000-8000-000000000001", "Alice", "human");
+      act(() =>
+        socket.serverEvent({
+          type: "room.snapshot",
+          self,
+          participants: [self],
+          messages: [],
+          latestSeq: 0,
+        }),
+      );
+      const roomsPanel = screen.getByLabelText("房间列表");
+      // 你的 Agent 写在读屏名字（和悬停）里，按名字排，只有不在线的才写状态
+      const row = await within(roomsPanel).findByRole("button", {
+        name: "# 设计评审，小明的 Hive（10.0.0.2:8787），你的 Agent：rd-bee（已离线）、rd-claude 在这个房间里",
+      });
+      const item = row.closest<HTMLElement>(".remote-room")!;
+      expect(item.querySelector(".remote-agents")).toBeNull();
+      expect(item.querySelector(".room-agents-away")?.getAttribute("aria-label")).toBe(
+        "你带进来的 rd-bee 离线了，右键可以让它重新上线",
+      );
+
+      fireEvent.contextMenu(row, { clientX: 40, clientY: 80 });
+      const menu = screen.getByRole("menu", { name: "# 设计评审" });
+      const labels = within(menu)
+        .getAllByRole("menuitem")
+        .map((entry) => entry.textContent);
+      // 你的 Agent 一段在「在新窗口打开」和「忘掉这个服务器…」中间，每项都写名字（菜单说的是房间，「让它离线」说不清是谁）
+      expect(labels).toEqual([
+        "在新窗口打开",
+        "让 rd-bee 重新上线",
+        "让 rd-bee 退出房间…",
+        "让 rd-claude 离线",
+        "让 rd-claude 退出房间…",
+        "在设置里查看你的 Agent",
+        "忘掉这个服务器…",
+      ]);
+      fireEvent.click(within(menu).getByRole("menuitem", { name: "让 rd-claude 离线" }));
+      await waitFor(() =>
+        expect(
+          localApi.requests.some(
+            (request) =>
+              request.method === "POST" &&
+              request.url.endsWith("/api/local/remote-joins/join-claude/stop"),
+          ),
+        ).toBe(true),
+      );
+      expect(await screen.findByText("rd-claude 已离线。")).toBeTruthy();
+      // 马上重拉一次：rd-claude 也离线了，标记上写两个人
+      await waitFor(() =>
+        expect(item.querySelector(".room-agents-away")?.getAttribute("aria-label")).toBe(
+          "你带进来的 rd-bee、rd-claude 离线了，右键可以让它们重新上线",
+        ),
+      );
+      expect(item.querySelector(".room-agents-away-count")?.textContent).toBe("2");
+    } finally {
+      delete window.superhiveDesktop;
+    }
+  });
+
   it("桌面端里并进房间列表的别人的房间：右键菜单在新窗口打开、忘掉这个服务器；确认弹窗 Esc 后焦点回到这一行", async () => {
     localStorage.setItem("superhive.username", "Alice");
     const noop = () => () => undefined;
@@ -8764,9 +8911,10 @@ describe("App mention autocomplete", () => {
       );
       const roomsPanel = screen.getByLabelText("房间列表");
       const row = await within(roomsPanel).findByRole("button", { name: /^# 设计评审/ });
-      expect(row.closest(".remote-room")?.querySelector(".room-item-remote")?.textContent).toBe(
-        "小明的 Hive",
-      );
+      // 名字右边只有 ↗ 图标：是谁的 Hive 在它的读屏名字和悬停里
+      const tag = row.closest(".remote-room")?.querySelector(".room-item-remote");
+      expect(tag?.textContent).toBe("");
+      expect(tag?.getAttribute("aria-label")).toBe("小明的 Hive（10.0.0.2:8787）");
       row.focus();
       const openMenu = () => {
         fireEvent.contextMenu(row, { clientX: 40, clientY: 80 });

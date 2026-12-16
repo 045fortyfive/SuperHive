@@ -1,10 +1,12 @@
 /**
  * 别人的服务器上的房间，在本机侧栏里分两处：
  * - 你自己进去过的（有访客身份的）：并进「房间列表」，和本机房间一起按最近活跃排（见 sidebar-remote-rooms.ts）；
- *   名字右边一个小标签写对方 Hive 的名字，未读、有人 @ 你、等你处理的标记和本机的房间行同一套；
- *   点一下在主窗口右边打开（左侧栏不变，这一行标成当前房间）；右键（触屏是「⋯」、长按）的菜单里有「在新窗口打开」「忘掉这个服务器」。
+ *   一行，和本机房间一样高：名字右边一个 ↗ 小图标（对方 Hive 是谁在悬停里，同名时才写短服务器名），
+ *   未读、有人 @ 你、等你处理的标记和本机的房间行同一套；你带进去的 Agent 不另占一行，不在线时右边才有个小标记；
+ *   点一下在主窗口右边打开（左侧栏不变，这一行标成当前房间）；右键（触屏是「⋯」、长按）的菜单里有「在新窗口打开」、
+ *   管你在这个房间的 Agent、「忘掉这个服务器」。
  * - 只有你的 Agent 在的（用接入命令带进去的）：留在最下面「你的 Agent 在别人的服务器上」里，按服务器分组，
- *   房间名下面写哪个 Agent、在不在线；点一下（或右键、长按）弹出菜单：让它离线 / 重新上线、退出房间、在设置里查看，
+ *   房间名下面写哪个 Agent（在线的只写名字，不在线的写状态）；点一下（或右键、长按）弹出菜单：让它离线 / 重新上线、退出房间、在设置里查看，
  *   不用去终端。你本人没有访客身份，不假装能进房间。
  * 组能折叠；开着单独窗口的服务器带小圆点；对方页面没打开、或打开了还没汇报时显示的是上次记下的数，标明时间。
  */
@@ -12,6 +14,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -53,6 +56,7 @@ import {
   withRemoteMentions,
 } from "./remote-mentions-model";
 import { openPendingTab } from "./pending-tab";
+import { ProviderLogo, providerLogoName } from "./provider-logos";
 
 /** 「带到别处的 Agent」清单多久拉一次（和设置里那一块一样） */
 const JOINS_POLL_MS = 5_000;
@@ -661,8 +665,11 @@ function RemoteServerSection({
 }
 
 /**
- * 房间列表里别人的房间：和本机房间行同一套标记，名字右边的小标签写对方 Hive 的名字（对方页面没打开、
- * 或页面没汇报时标签里带个小时钟，显示的是上次记下的数；对方开着单独的窗口、窗口里正开着这个房间时带个小圆点）。
+ * 房间列表里别人的房间：一行，和本机房间行一样高、同一套标记。名字右边一个 ↗ 小图标表示这是别人的房间，
+ * 对方 Hive 的名字和地址在悬停里；列表里另有同名的房间（本机的、别的服务器上的）时图标后才写短服务器名。
+ * 对方页面没打开、或页面没汇报时图标后带个小时钟，显示的是上次记下的数；对方开着单独的窗口、窗口里正开着这个房间时带个小圆点。
+ * 你带进来的 Agent 也在这个房间时不另占一行：都在线就什么都不显示，有不在线的在右边放一个小而淡的头像带状态点；
+ * 是谁写在悬停里，管它们（离线、重新上线、退出房间）在右键菜单里。
  * 点一下在主窗口右边打开它（左侧栏不变），这时这一行和本机房间一样标成当前房间；
  * 老版本桌面端、或那个服务器开着单独的窗口时，切到那个窗口打开它
  */
@@ -670,6 +677,8 @@ export function RemoteRoomRow({
   entry,
   active = false,
   inWindow = false,
+  showServer = false,
+  canManage = true,
   onOpen,
   onMenu,
 }: {
@@ -678,8 +687,12 @@ export function RemoteRoomRow({
   active?: boolean;
   /** 点了会在单独的窗口里打开（老版本桌面端，或开着单独的窗口） */
   inWindow?: boolean;
+  /** 列表里另有同名的房间（见 sidebar-remote-rooms 的 remoteNameClashes）：图标后写短服务器名才分得清 */
+  showServer?: boolean | undefined;
+  /** 这台设备能不能管本机：你的 Agent 不在线时那个小标记的悬停说明跟着写（管不了的只能去设置里看）；默认能 */
+  canManage?: boolean | undefined;
   onOpen: (entry: RemoteGuestRoom) => void;
-  /** 右键、触屏的「⋯」和长按打开的菜单（菜单由 App 画：在新窗口打开、忘掉这个服务器） */
+  /** 右键、触屏的「⋯」和长按打开的菜单（菜单由 App 画：在新窗口打开、你的 Agent、忘掉这个服务器） */
   onMenu:
     | ((event: ReactMouseEvent<HTMLElement>, entry: RemoteGuestRoom, anchor?: HTMLElement) => void)
     | undefined;
@@ -701,14 +714,20 @@ export function RemoteRoomRow({
       ? t("在单独的窗口里打开 # {0}", { 0: room.name })
       : t("打开 # {0}", { 0: room.name });
   const reason = staleReason(entry.stale, entry);
-  // 标签的悬停提示：在谁的 Hive 上；显示的是旧的数时说清原因和是什么时候的
-  const tag = [
-    entry.serverName === entry.host
-      ? entry.host
-      : t("{0}（{1}）", { 0: entry.serverName, 1: entry.host }),
-    ...(reason ? [reason, reportedTimeText(entry.reportedAt, now)] : []),
-  ].join(t("，"));
+  const server = serverLabel(entry);
+  // 图标的悬停提示：在谁的 Hive 上；显示的是旧的数时说清原因和是什么时候的
+  const tag = [server, ...(reason ? [reason, reportedTimeText(entry.reportedAt, now)] : [])].join(
+    t("，"),
+  );
   const showing = Boolean(entry.window && room.current);
+  const agents = entry.agents ?? [];
+  // 你的 Agent 是谁写在悬停和读屏的名字里，只有不在线的才写状态
+  const yours = agents.length
+    ? t("你的 Agent：{0} 在这个房间里", { 0: agentNames(agents) })
+    : undefined;
+  const away = agents.filter((join) => join.status !== "online");
+  const awayText = away.length ? awayHint(away, canManage) : undefined;
+  const where = t("在 {0} 上", { 0: server });
   return (
     <div
       className={`room-item remote-room ${active ? "active" : ""} ${ended ? "ended" : ""}`}
@@ -717,16 +736,18 @@ export function RemoteRoomRow({
       {...longPress}
       onContextMenu={(event) => onMenu?.(event, entry)}
     >
-      <Tooltip content={marks.length ? [open, ...marks].join(t("，")) : open}>
+      {/* 悬停分行写：打开哪个房间；在谁的 Hive 上；有什么标记；你的 Agent */}
+      <Tooltip content={[open, where, marks.join(t("，")), yours ?? ""].filter(Boolean).join("\n")}>
         <Pressable
           className="room-item-main"
           aria-current={active}
           aria-label={[
             `# ${room.name}`,
-            entry.serverName,
+            server,
             ...(showing ? [t("窗口已打开")] : []),
             ...(ended ? [t("访客身份已到期")] : []),
             ...marks,
+            ...(yours ? [yours] : []),
           ].join(t("，"))}
           {...(ended && onMenu ? { "aria-haspopup": "menu" as const } : {})}
           onClick={(event) =>
@@ -738,22 +759,42 @@ export function RemoteRoomRow({
               <span className="room-item-name"># {room.name}</span>
               <Tooltip content={tag}>
                 <span
-                  className="room-item-remote"
+                  className={`room-item-remote ${showServer ? "named" : ""}`}
                   role="img"
                   aria-label={tag}
                   {...(entry.stale ? { "data-stale": entry.stale } : {})}
                 >
                   <Icon name="external" size={12} />
-                  <span className="room-item-remote-name" aria-hidden="true">
-                    {entry.serverName}
-                  </span>
+                  {showServer && (
+                    <span className="room-item-remote-name" aria-hidden="true">
+                      {shortServerName(entry)}
+                    </span>
+                  )}
                   {showing && <span className="remote-server-open-dot" aria-hidden="true" />}
                   {reason && <Icon name="clock" size={11} />}
                 </span>
               </Tooltip>
             </span>
-            {entry.agents && entry.agents.length > 0 && <AgentLine agents={entry.agents} />}
           </span>
+          {awayText && (
+            <Tooltip content={awayText}>
+              <span
+                className={`room-agents-away local-agent ${away.some((join) => join.status === "stopped") ? agentDotClass.stopped : agentDotClass.connecting}`}
+                role="img"
+                aria-label={awayText}
+              >
+                <span className="room-agents-away-avatar" aria-hidden="true">
+                  <AgentGlyph join={away[0]!} />
+                  <span className="local-agent-dot" />
+                </span>
+                {away.length > 1 && (
+                  <span className="room-agents-away-count" aria-hidden="true">
+                    {away.length}
+                  </span>
+                )}
+              </span>
+            </Tooltip>
+          )}
           {room.running > 0 && (
             <span className="room-task running" aria-hidden="true">
               <span className="room-task-spinner" />
@@ -785,15 +826,137 @@ export function RemoteRoomRow({
   );
 }
 
-/** 房间名下面的一行：哪个 Agent 在这个房间里、在不在线（在线绿、连接中黄、离线灰，旁边写状态） */
+/** 对方 Hive 是谁：有名字写「名字（地址）」，没有就是地址 */
+function serverLabel(entry: Pick<RemoteGuestRoom, "serverName" | "host">): string {
+  return entry.serverName === entry.host
+    ? entry.host
+    : t("{0}（{1}）", { 0: entry.serverName, 1: entry.host });
+}
+
+/** SuperHive 默认的端口：只有地址的服务器，同名时图标后写的短名字去掉它 */
+const DEFAULT_HIVE_PORT = ":8787";
+
+/**
+ * 同名房间时图标后写的短服务器名：对方 Hive 有名字写名字；只有地址时去掉默认端口（10.253.210.185:8787 → 10.253.210.185），
+ * 换了端口的留着。还是太长就由样式截断，全名在悬停里
+ */
+function shortServerName(entry: Pick<RemoteGuestRoom, "serverName" | "host">): string {
+  if (entry.serverName !== entry.host) return entry.serverName;
+  return entry.host.endsWith(DEFAULT_HIVE_PORT)
+    ? entry.host.slice(0, -DEFAULT_HIVE_PORT.length)
+    : entry.host;
+}
+
+/** 几个 Agent 的名字：在线的只写名字，不在线的后面括上状态 */
+function agentNames(agents: readonly RemoteJoin[]): string {
+  return agents
+    .map((join) =>
+      join.status === "online"
+        ? join.name
+        : t("{0}（{1}）", { 0: join.name, 1: statusText(join.status) }),
+    )
+    .join(t("、"));
+}
+
+/** 你带进来的 Agent 有不在线的：右边那个小标记的悬停说明——谁、怎么了、右键能做什么（和菜单里给的项一致） */
+function awayHint(away: readonly RemoteJoin[], canManage: boolean): string {
+  const names = (list: readonly RemoteJoin[]) => list.map((join) => join.name).join(t("、"));
+  const stopped = away.filter((join) => join.status === "stopped");
+  const connecting = away.filter((join) => join.status === "connecting");
+  const restartable = stopped.filter((join) => join.canRestart);
+  const action = !stopped.length
+    ? undefined
+    : !canManage
+      ? t("这台设备管不了，右键可以到设置里看")
+      : restartable.length > 1
+        ? t("右键可以让它们重新上线")
+        : restartable.length
+          ? t("右键可以让它重新上线")
+          : t("右键可以让它退出房间");
+  return [
+    stopped.length ? t("你带进来的 {0} 离线了", { 0: names(stopped) }) : undefined,
+    connecting.length
+      ? stopped.length
+        ? t("{0} 正在连接", { 0: names(connecting) })
+        : t("你带进来的 {0} 正在连接", { 0: names(connecting) })
+      : undefined,
+    action,
+  ]
+    .filter((part): part is string => Boolean(part))
+    .join(t("，"));
+}
+
+/** Agent 的小头像：认得出运行时用它的标识，认不出用人形图标 */
+function AgentGlyph({ join }: { join: RemoteJoin }) {
+  const logo = providerLogoName(join.runtime);
+  return logo ? <ProviderLogo provider={logo} /> : <Icon name="user" size={10} />;
+}
+
+/**
+ * 只有你的 Agent 在的房间，房间名下面一行写哪几个 Agent：在线的只写点和名字，不在线的才写状态。
+ * 几个 Agent 一行放不下时不把每个名字都截成「boo…」，改写「rd-bee 等 3 个」（挑不在线的那个出来写），全部名字在这一行的悬停里
+ */
 function AgentLine({ agents }: { agents: readonly RemoteJoin[] }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [summary, setSummary] = useState(false);
+  /** 整排写下要多宽：缩写以后侧栏拉宽到放得下时换回整排 */
+  const needed = useRef(0);
+  const signature = agents.map((join) => `${join.id}:${join.name}:${join.status}`).join("|");
+  const many = agents.length > 1;
+  // 换了 Agent、状态变了：先按整排画出来再量
+  useLayoutEffect(() => {
+    setSummary(false);
+    needed.current = 0;
+  }, [signature]);
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!element || !many) return;
+    const check = () => {
+      if (!summary) {
+        if (element.scrollWidth > element.clientWidth) {
+          needed.current = element.scrollWidth;
+          setSummary(true);
+        }
+      } else if (element.clientWidth >= needed.current) setSummary(false);
+    };
+    check();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(check);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [summary, signature, many]);
+  if (summary) {
+    const lead =
+      agents.find((join) => join.status === "stopped") ??
+      agents.find((join) => join.status === "connecting") ??
+      agents[0]!;
+    const offline = agents.filter((join) => join.status === "stopped").length;
+    const connecting = agents.filter((join) => join.status === "connecting").length;
+    const status = [
+      offline ? t("{0} 个离线", { 0: offline }) : undefined,
+      connecting ? t("{0} 个连接中", { 0: connecting }) : undefined,
+    ].filter((part): part is string => Boolean(part));
+    return (
+      <span ref={ref} className="remote-agents summary">
+        <span className={`remote-agent local-agent ${agentDotClass[lead.status]}`}>
+          <span className="local-agent-dot" aria-hidden="true" />
+          <span className="remote-agent-name">
+            {t("{0} 等 {1} 个", { 0: lead.name, 1: agents.length })}
+          </span>
+          {status.length > 0 && <span className="remote-agent-status">{status.join(t("、"))}</span>}
+        </span>
+      </span>
+    );
+  }
   return (
-    <span className="remote-agents">
+    <span ref={ref} className={`remote-agents ${many ? "full" : ""}`}>
       {agents.map((join) => (
         <span key={join.id} className={`remote-agent local-agent ${agentDotClass[join.status]}`}>
           <span className="local-agent-dot" aria-hidden="true" />
           <span className="remote-agent-name">{join.name}</span>
-          <span className="remote-agent-status">{statusText(join.status)}</span>
+          {join.status !== "online" && (
+            <span className="remote-agent-status">{statusText(join.status)}</span>
+          )}
         </span>
       ))}
     </span>
@@ -801,7 +964,7 @@ function AgentLine({ agents }: { agents: readonly RemoteJoin[] }) {
 }
 
 /**
- * 只有你的 Agent 在的房间：房间名下面一行写哪个 Agent、在不在线。
+ * 只有你的 Agent 在的房间：房间名下面一行写哪个 Agent（见 AgentLine）。
  * 点一下在这一行下面弹出菜单（让它离线 / 重新上线、退出房间、在设置里查看），右键、长按弹出同一份；
  * 没有菜单时点一下打开设置里那一行
  */
@@ -821,7 +984,10 @@ function RemoteAgentRoomRow({
   const agents = row.agents
     .map((join) => `${join.name} · ${statusText(join.status)}`)
     .join(t("、"));
-  const names = row.agents.map((join) => join.name).join(t("、"));
+  // 都离线时说明里已经写了「现在离线」，名字后面不再一个个括上
+  const names = row.agents.every((join) => join.status === "stopped")
+    ? row.agents.map((join) => join.name).join(t("、"))
+    : agentNames(row.agents);
   const hint = agentRoomHint(row, names, Boolean(onMenu), canManage);
   return (
     <Tooltip content={hint}>

@@ -640,8 +640,7 @@
 }
 
 /* 字号、行高、颜色和下面一行的分支标签一致，外面加一圈细边框成小标签 */
-.room-item-feishu,
-.room-item-remote {
+.room-item-feishu {
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
@@ -656,8 +655,7 @@
   white-space: nowrap;
 }
 
-.room-item-feishu svg,
-.room-item-remote svg {
+.room-item-feishu svg {
   flex: 0 0 auto;
 }
 
@@ -666,17 +664,84 @@
   min-width: 5em;
 }
 
-/* 别人的服务器：对方 Hive 的名字（或地址）可能很长，放得下就整个露出来，放不下省略，房间名不跟着挤；
-   对方窗口没开着、显示的是上次的数时名字后面带一个小时钟，对方窗口里正开着这个房间时带个小圆点 */
+/* 别人的房间：名字右边只有一个淡的 ↗ 小图标，不加边框、不写地址（对方 Hive 是谁在悬停里），行高和本机房间一样。
+   列表里另有同名房间时（.named）图标后写短服务器名，太长省略，房间名不跟着挤；
+   对方窗口里正开着这个房间时带个小圆点，显示的是上次的数时带个小时钟 */
 .room-item-remote {
-  flex: 0 1 auto;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 3px;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  line-height: 14px;
+  white-space: nowrap;
+}
+
+.room-item-remote svg {
+  flex: 0 0 auto;
+}
+
+/* 只剩图标时紧跟在名字后面：名字不用再留出 5 个字宽（那是给长标签让位的），太长照旧省略 */
+.room-item.remote-room .room-item-title > .room-item-name {
   min-width: 0;
+}
+
+/* 写了服务器名时先缩它，缩到只剩图标和两三个字再缩房间名 */
+.room-item-remote.named {
+  flex: 0 1000 auto;
+  min-width: 3.5em;
+  overflow: hidden;
 }
 
 .room-item-remote-name {
   min-width: 0;
+  max-width: 10em;
   overflow: hidden;
+  color: var(--text-secondary);
   text-overflow: ellipsis;
+}
+
+/* 你带进这个房间的 Agent 有不在线的：右边一个小而淡的头像，右下角是状态点（连接中黄、离线灰）；
+   不止一个时后面写个数。都在线时不画，正常状态不占地方 */
+.room-agents-away {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 3px;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.room-agents-away-avatar {
+  position: relative;
+  display: inline-grid;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--bg-hover);
+  color: var(--text-tertiary);
+}
+
+.room-agents-away-avatar > .provider-logo,
+.room-agents-away-avatar > .icon {
+  width: 10px;
+  height: 10px;
+  opacity: 0.7;
+  filter: grayscale(1);
+}
+
+.room-agents-away .local-agent-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 7px;
+  height: 7px;
+  box-shadow: 0 0 0 1.5px var(--bg-sidebar);
 }
 
 .room-item-remote .remote-server-open-dot {
@@ -2321,7 +2386,7 @@ body.room-dragging * {
   color: var(--accent);
 }
 
-/* 房间名下面一行：哪个 Agent 在、在不在线。和房间行的分支标签同一行位置，但是普通字体 */
+/* 只有你的 Agent 在的房间，房间名下面一行：哪个 Agent 在，不在线的写状态。和房间行的分支标签同一行位置，但是普通字体 */
 .remote-agents {
   display: flex;
   min-width: 0;
@@ -2357,6 +2422,15 @@ body.room-dragging * {
 .remote-agent-status {
   flex: 0 0 auto;
   color: var(--text-tertiary);
+}
+
+/* 几个 Agent 整排写下：名字不缩成「boo…」，放不下时改写「rd-bee 等 3 个」（.summary，那时名字才省略） */
+.remote-agents.full > .remote-agent {
+  flex: 0 0 auto;
+}
+
+.remote-agents.full .remote-agent-name {
+  overflow: visible;
 }
 
 /* 忘掉的按钮平时不占位置（组头一行要放服务器名字和旧数据的时间）：悬停、键盘聚焦时出现在右边，

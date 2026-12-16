@@ -97,7 +97,8 @@ export function remoteJoinActionError(
 
 /**
  * 侧栏里只有你的 Agent 在的那一行的菜单：在线（或连接中）的能让它离线，离线了的能重新上线（记得启动参数时），
- * 都能退出房间；最后是「在设置里查看」。一行里有几个 Agent 时每个一段，菜单项带上名字
+ * 都能退出房间；最后是「在设置里查看」。一行里有几个 Agent 时每个一段，菜单项带上名字。
+ * 你本人也在的房间（房间列表里那一行）的右键菜单里也放这一段：那里菜单说的是房间，只有一个 Agent 也带上名字（named）
  */
 export function remoteAgentRoomMenu(
   row: RemoteAgentRoom,
@@ -106,10 +107,13 @@ export function remoteAgentRoomMenu(
     canManage: boolean;
     act: (join: RemoteJoin, action: RemoteJoinActionKind) => void;
     openSettings: (joinId: string) => void;
+    /** 菜单项一律带上 Agent 的名字（「让它离线」在房间的菜单里说不清是谁） */
+    named?: boolean;
   },
 ): { title: string; items: ContextMenuItem[] } {
   const room = row.roomId ? `# ${row.roomId}` : t("所有房间");
-  const single = row.agents.length === 1 ? row.agents[0] : undefined;
+  const only = row.agents.length === 1 ? row.agents[0] : undefined;
+  const single = options.named ? undefined : only;
   const disabled = !options.canManage;
   const forJoin = (join: RemoteJoin): ContextMenuItem[] => {
     const live = join.status !== "stopped";
@@ -149,8 +153,12 @@ export function remoteAgentRoomMenu(
       ),
       "separator",
       {
-        label: t("在设置里查看"),
-        onSelect: () => options.openSettings((single ?? row.agents[0]!).id),
+        label: !options.named
+          ? t("在设置里查看")
+          : only
+            ? t("在设置里查看 {0}", { 0: only.name })
+            : t("在设置里查看你的 Agent"),
+        onSelect: () => options.openSettings((only ?? row.agents[0]!).id),
       },
     ],
   };
