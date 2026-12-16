@@ -38,7 +38,10 @@ export type RemoteGuestRoom = {
   room: DesktopRemoteRoom;
   /** 客户端替这台服务器的页面弹系统通知；老版本桌面端没有（菜单里不给开关） */
   notify?: boolean;
-  /** 你的 Agent 也在这个房间：写在房间名下面（你进得去，就不另列一行只有 Agent 的） */
+  /**
+   * 你的 Agent 也在这个房间（你进得去，就不另列一行只有 Agent 的）：不另占一行，是谁写在悬停里，
+   * 不在线时右边有个小标记，右键菜单里能管它们
+   */
   agents?: readonly RemoteJoin[];
   /**
    * 这一行是本机 Hive 记着的（网页版，或桌面端分区里没有这个房间）：点开先向本机 Hive 要交接码，

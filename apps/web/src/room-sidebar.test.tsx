@@ -1180,7 +1180,7 @@ describe("sidebar 里别人的房间", () => {
     };
   };
 
-  it("并进房间列表：按传进来的先后画在本机房间之间，名字右边带对方 Hive 的标签；「房间列表」的数把它们算进去", () => {
+  it("并进房间列表：按传进来的先后画在本机房间之间，名字右边只有一个 ↗ 图标（对方 Hive 是谁在悬停里）；「房间列表」的数把它们算进去", () => {
     const state = remoteState(servers);
     const { container } = render(
       <RoomSidebar
@@ -1198,7 +1198,11 @@ describe("sidebar 里别人的房间", () => {
     expect(roomIds(container.querySelector(".room-scroll")!)).toEqual(["general", "kx001"]);
     const item = container.querySelector<HTMLElement>('.remote-room[data-room="kx001"]')!;
     expect(item.querySelector(".room-item-name")?.textContent).toBe("# 设计评审");
-    expect(item.querySelector(".room-item-remote")?.textContent).toBe("小明的 Hive");
+    // 不撞名：图标后不写服务器名，谁的 Hive 写在图标的读屏名字和悬停里
+    const tag = item.querySelector<HTMLElement>(".room-item-remote")!;
+    expect(tag.textContent).toBe("");
+    expect(tag.classList.contains("named")).toBe(false);
+    expect(tag.getAttribute("aria-label")).toBe("小明的 Hive（10.0.0.2:8787）");
     expect(
       screen.getByText("房间列表").parentElement?.querySelector(".panel-meta")?.textContent,
     ).toBe("3");
@@ -1207,6 +1211,52 @@ describe("sidebar 里别人的房间", () => {
     fireEvent.click(within(item).getByRole("button", { name: /^# 设计评审/ }));
     expect(state.openRoom).toHaveBeenCalledWith(state.guest[0]);
     expect(item.classList.contains("active")).toBe(false);
+  });
+
+  it("列表里另有同名的房间（本机的、别的服务器上的，不分大小写）：图标后写短服务器名，不撞名的不写", () => {
+    const other: DesktopRemoteServer = {
+      origin: "http://10.253.210.185:8787",
+      host: "10.253.210.185:8787",
+      url: "http://10.253.210.185:8787/#build",
+      lastOpenedAt: "2026-12-04T09:00:00Z",
+      open: true,
+      reportedAt: "2026-12-04T09:05:00Z",
+      rooms: ["Build", "zwork", "设计评审"].map((name) => ({
+        id: name.toLowerCase(),
+        name,
+        unread: false,
+        mention: false,
+        attention: 0,
+        running: 0,
+        current: false,
+      })),
+    };
+    const state = remoteState([...servers, other]);
+    const { container } = render(
+      <RoomSidebar
+        {...props({
+          renderRoomItem,
+          sidebarRooms: {
+            pinned: [{ kind: "room", id: "build", room: room("build") }],
+            others: [{ kind: "room", id: "general", room: room("general") }, ...state.guest],
+          },
+          remote: state,
+        })}
+      />,
+    );
+    const tagOf = (origin: string, roomId: string) =>
+      container.querySelector<HTMLElement>(
+        `.remote-room[data-origin="${origin}"][data-room="${roomId}"] .room-item-remote`,
+      )!;
+    // 本机置顶的 build 和对方的 Build 撞名：只有地址的服务器写地址，去掉默认端口
+    expect(tagOf(other.origin, "build").textContent).toBe("10.253.210.185");
+    expect(tagOf(other.origin, "build").classList.contains("named")).toBe(true);
+    // 两台服务器上都有「设计评审」：两行都写，有名字的写名字
+    expect(tagOf("http://10.0.0.2:8787", "kx001").textContent).toBe("小明的 Hive");
+    expect(tagOf(other.origin, "设计评审".toLowerCase()).textContent).toBe("10.253.210.185");
+    // 不撞名的只留图标
+    expect(tagOf(other.origin, "zwork").textContent).toBe("");
+    expect(tagOf(other.origin, "zwork").getAttribute("aria-label")).toBe("10.253.210.185:8787");
   });
 
   it("主窗口右边正放着这个房间：这一行标成当前房间（同一个服务器的别的房间不标）", () => {

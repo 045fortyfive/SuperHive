@@ -111,6 +111,46 @@ describe("侧栏里只有 Agent 在的那一行的菜单", () => {
     expect(find(menu.items, "在设置里查看").disabled).toBeUndefined();
   });
 
+  it("放进房间的右键菜单（named）：只有一个 Agent 也带上名字，「在设置里查看」写查看谁；管不了的照样置灰", () => {
+    const openSettings = vi.fn();
+    const act = vi.fn();
+    const claude = join("join-9", "rd-claude", "online");
+    const single = remoteAgentRoomMenu(row(claude), {
+      canManage: true,
+      act,
+      openSettings,
+      named: true,
+    });
+    expect(labels(single.items)).toEqual([
+      "让 rd-claude 离线",
+      "让 rd-claude 退出房间…",
+      "—",
+      "在设置里查看 rd-claude",
+    ]);
+    find(single.items, "让 rd-claude 离线").onSelect();
+    expect(act).toHaveBeenLastCalledWith(claude, "stop");
+    find(single.items, "在设置里查看 rd-claude").onSelect();
+    expect(openSettings).toHaveBeenLastCalledWith("join-9");
+    const several = remoteAgentRoomMenu(
+      row(join("1", "rd-bee", "stopped"), join("2", "rd-claude", "online")),
+      { canManage: false, act, openSettings, named: true },
+    );
+    expect(labels(several.items)).toEqual([
+      "让 rd-bee 重新上线",
+      "让 rd-bee 退出房间…",
+      "—",
+      "让 rd-claude 离线",
+      "让 rd-claude 退出房间…",
+      "—",
+      "在设置里查看你的 Agent",
+    ]);
+    expect(find(several.items, "让 rd-bee 重新上线").disabled).toBe(true);
+    expect(find(several.items, "让 rd-claude 退出房间…").disabled).toBe(true);
+    expect(find(several.items, "在设置里查看你的 Agent").disabled).toBeUndefined();
+    find(several.items, "在设置里查看你的 Agent").onSelect();
+    expect(openSettings).toHaveBeenLastCalledWith("1");
+  });
+
   it("加入了对方所有房间的（没带房间）：标题写所有房间", () => {
     const menu = remoteAgentRoomMenu(
       { key: "x#", roomId: null, agents: [join("1", "macmini-bee", "online", { roomId: null })] },

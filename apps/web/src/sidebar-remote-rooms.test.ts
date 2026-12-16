@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RoomSummary } from "@superhive/protocol";
 import { sidebarEntries } from "./room-groups";
-import { mergeSidebarEntries } from "./sidebar-remote-rooms";
+import { mergeSidebarEntries, remoteNameClashes } from "./sidebar-remote-rooms";
 import type { RemoteGuestRoom } from "./remote-servers-model";
 
 const at = (minutesAgo: number) =>
@@ -139,5 +139,48 @@ describe("mergeSidebarEntries：别人的房间并进房间列表", () => {
     expect(mergeSidebarEntries(sidebarEntries(rooms), guest, frozen).pinned).toEqual([
       { kind: "room", id: "pin", room: rooms.pinned[0] },
     ]);
+  });
+});
+
+describe("和别的房间撞名的别人的房间", () => {
+  const named = (entry: RemoteGuestRoom, name: string): RemoteGuestRoom => ({
+    ...entry,
+    room: { ...entry.room, name },
+  });
+
+  it("本机的（飞书分组里的也算）、别的服务器上的同名房间都算；不分大小写、全半角，首尾空白不算", () => {
+    const rooms = {
+      pinned: [local("general", 1)],
+      // ops 绑了飞书群，在「飞书」那一组里
+      others: [local("ops", 2, { imGroups: 1 }), local("web", 3)],
+    };
+    const a = "http://10.0.0.2:8787";
+    const b = "http://10.0.0.3:8787";
+    const entries = mergeSidebarEntries(
+      sidebarEntries(rooms),
+      [
+        named(remote(a, "build", 1), "Build"),
+        named(remote(b, "build", 2), " ｂｕｉｌｄ "),
+        named(remote(a, "general", 3), "General"),
+        named(remote(a, "ops", 4), "OPS"),
+        named(remote(a, "zwork", 5), "zwork"),
+      ],
+      undefined,
+    );
+    expect([...remoteNameClashes(entries)].sort()).toEqual([
+      `remote:${a}#build`,
+      `remote:${a}#general`,
+      `remote:${a}#ops`,
+      `remote:${b}#build`,
+    ]);
+  });
+
+  it("谁都不撞：一个都不写", () => {
+    const entries = mergeSidebarEntries(
+      sidebarEntries({ pinned: [], others: [local("general", 1)] }),
+      [remote("http://10.0.0.2:8787", "zwork", 1)],
+      undefined,
+    );
+    expect(remoteNameClashes(entries).size).toBe(0);
   });
 });

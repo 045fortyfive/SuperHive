@@ -10,6 +10,9 @@
 //   collapsed：默认就把最下面第一个服务器（只有 Agent 在的）折叠起来。
 //   old：对方是旧版本网页、没报最近活跃时间：这些房间排在本机房间后面。
 //   none：没有桌面端（浏览器），整块不出。
+//   tidy：照 #1634 的截图，一台只有地址的服务器三个房间，Zbot、Build 里带着你的 Agent（都在线）。
+//   tidy-away：同上，有一个 Agent 离线、一个在重连。tidy-clash：另一台服务器上也有个 Build（同名）。
+//   tidy-agents：同上，再加两个只有你的 Agent 在的房间（一行三个放不下、一行有离线的）。
 // 假装页面开在 Server 所在电脑上（/api/local/session），并给出两份「带到别处的 Agent」。
 // 点房间、忘掉只改内存里的数据。
 (() => {
@@ -116,6 +119,59 @@
       },
     ];
     joins = [];
+  }
+  // tidy*：照 mac-book #1634 的截图——一台只有地址的服务器三个房间，Zbot 带三个 Agent、有任务在跑和未读，
+  // Build 带两个；你的 Agent 都在线
+  if (mode.startsWith("tidy")) {
+    const zserver = "http://10.253.210.185:8787";
+    servers = [
+      {
+        origin: zserver,
+        host: "10.253.210.185:8787",
+        url: `${zserver}/#zbot`,
+        lastOpenedAt: minutesAgo(2),
+        open: true,
+        reportedAt: new Date(now - 3_000).toISOString(),
+        rooms: [
+          room("zwork", "zwork", { lastActivityAt: minutesAgo(0.5) }),
+          room("zbot", "Zbot", { unread: true, running: 1, lastActivityAt: minutesAgo(0.6) }),
+          room("build", "Build", { lastActivityAt: minutesAgo(0.7) }),
+        ],
+      },
+    ];
+    joins = [
+      join("j-z1", zserver, "zbot", "book-bee", "online"),
+      join("j-z2", zserver, "zbot", "book-claude", "online"),
+      join("j-z3", zserver, "zbot", "rd-claude", "online"),
+      join("j-b1", zserver, "build", "rd-bee", "online"),
+      join("j-b2", zserver, "build", "rd-claude", "online"),
+    ];
+    // tidy-away：Build 里的 rd-claude 离线了，Zbot 里的 book-claude 在重连
+    if (mode === "tidy-away") {
+      joins[4] = join("j-b2", zserver, "build", "rd-claude", "stopped");
+      joins[1] = join("j-z2", zserver, "zbot", "book-claude", "connecting");
+    }
+    // tidy-clash：另一台有名字的服务器上也有个 Build，两行都要在图标后写短服务器名才分得清
+    if (mode === "tidy-clash")
+      servers.push({
+        origin: "http://10.0.0.2:8787",
+        host: "10.0.0.2:8787",
+        url: "http://10.0.0.2:8787/#build",
+        lastOpenedAt: minutesAgo(3),
+        open: true,
+        name: "小明的 Hive",
+        reportedAt: new Date(now - 3_000).toISOString(),
+        rooms: [room("build", "Build", { unread: true, lastActivityAt: minutesAgo(0.65) })],
+      });
+    // tidy-agents：最下面「只有你的 Agent 在」那一组：一行三个、名字长的放不下，一行有离线的
+    if (mode === "tidy-agents")
+      joins.push(
+        join("j-r1", zserver, "release", "book-bee", "online"),
+        join("j-r2", zserver, "release", "book-claude-reviewer", "online"),
+        join("j-r3", zserver, "release", "rd-claude", "online"),
+        join("j-o1", zserver, "ops", "rd-bee", "online"),
+        join("j-o2", zserver, "ops", "rd-claude", "stopped"),
+      );
   }
   // 对方是旧版本网页：没报最近活跃时间
   if (mode === "old")

@@ -2534,7 +2534,8 @@ export function App({
 
   /**
    * 房间列表里别人的房间（你进得去的）的右键菜单（触屏是「⋯」和长按）：在新窗口打开（单独的窗口，
-   * 点这一行是放在主窗口右边）；忘掉这个服务器。
+   * 点这一行是放在主窗口右边）；你带进这个房间的 Agent（让它离线 / 重新上线、退出房间、在设置里查看，
+   * 和「你的 Agent 在别人的服务器上」那一行同一套，菜单项带上名字）；忘掉这个服务器。
    * 标为已读、置顶这些是本机房间的，别人的房间不行，不给
    */
   function openRemoteRoomMenu(
@@ -2549,13 +2550,29 @@ export function App({
       (anchor ?? event.currentTarget)
         .closest(".room-item")
         ?.querySelector<HTMLElement>(".room-item-main") ?? undefined;
-    // 本机 Hive 记的访客身份到期、被移出了：打开只会到对方的「需要邀请」页，只给重新加入和忘掉
+    // 你带进这个房间的 Agent：一段，前面隔一条线；不用去设置页也能管它们（这台设备管不了的置灰）
+    const agentItems: ContextMenuItem[] = entry.agents?.length
+      ? [
+          "separator",
+          ...remoteAgentRoomMenu(
+            { key: entry.id, roomId: entry.room.id, agents: entry.agents },
+            {
+              canManage: local.canManage,
+              act: (join, action) => void actOnRemoteJoin(join, action, trigger),
+              openSettings: openRemoteJoinsSettings,
+              named: true,
+            },
+          ).items,
+        ]
+      : [];
+    // 本机 Hive 记的访客身份到期、被移出了：打开只会到对方的「需要邀请」页，只给重新加入和忘掉（你的 Agent 可能还在里面，照样能管）
     if (entry.via === "hive" && entry.hiveStatus === "ended") {
       setContextMenu({
         ...(anchor ? anchoredMenuPoint(anchor) : contextMenuPoint(event)),
         title: t("# {0} · 身份已到期", { 0: entry.room.name }),
         items: [
           { label: t("用新的邀请链接重新加入…"), onSelect: () => openJoinDialog() },
+          ...agentItems,
           "separator",
           {
             label: t("忘掉这个服务器…"),
@@ -2602,6 +2619,7 @@ export function App({
           : []),
         // 本机 Hive 记着这台：@ 我时推到飞书私聊（remote-mentions.tsx）
         ...remoteMentionMenuItems(entry, remote, setError),
+        ...agentItems,
         "separator",
         {
           label: t("忘掉这个服务器…"),
