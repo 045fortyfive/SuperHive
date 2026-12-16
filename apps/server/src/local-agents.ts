@@ -58,7 +58,7 @@ import { slowOps } from "./slow-ops.js";
 import { limiter, type Limiter } from "./limiter.js";
 import { BeeStatusProbe } from "./bee-config.js";
 import { applyProxyEnv, type ProxyEnvPatch } from "./network-proxy.js";
-import { commandFor } from "./windows-command.js";
+import { resolveCommand } from "./windows-command.js";
 
 /**
  * 本机 Agent 管家：在 Hive Server 所在电脑上，按房主在网页上的选择拉起 `hive join` 子进程。
@@ -728,7 +728,14 @@ export const defaultProbe: ProviderProbe = (command, env) =>
   new Promise((resolve) => {
     let probe;
     try {
-      probe = commandFor(command, ["--version"]);
+      // Windows 上继承的 Path 可能排在指定的 PATH 前面，解析垫片和执行命令要用同一份环境。
+      if (process.platform === "win32" && env?.PATH !== undefined) {
+        env = { ...env, PATH: env.PATH };
+        for (const key of Object.keys(env)) {
+          if (key !== "PATH" && key.toUpperCase() === "PATH") delete env[key];
+        }
+      }
+      probe = resolveCommand(command, env ? { env } : {});
     } catch (error) {
       // Windows：找到了垫片，却解析不出要运行的程序（比如要 bun、没装 bun）
       resolve({
@@ -740,7 +747,7 @@ export const defaultProbe: ProviderProbe = (command, env) =>
     }
     execFile(
       probe.command,
-      probe.args,
+      [...probe.args, "--version"],
       {
         timeout: PROVIDER_PROBE_TIMEOUT_MS,
         encoding: "utf8",
