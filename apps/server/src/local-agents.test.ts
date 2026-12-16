@@ -2081,27 +2081,64 @@ describe("LocalAgentSupervisor", () => {
 
   it("tells a CLI that's there but won't run apart from one that isn't installed", async () => {
     const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "hive-provider-probe-")));
-    const script = (name: string, body: string, mode = 0o755) => {
-      writeFileSync(path.join(dir, name), `#!/bin/sh\n${body}\n`);
-      chmodSync(path.join(dir, name), mode);
-    };
-    script("kimi", 'echo "kimi, version 2.9.0"');
-    // 坏掉的 asdf 垫片：退出码 126
-    script("codex", 'echo "No version is set for command codex" >&2; exit 126');
-    // 没有执行权限
-    script("grok", 'echo "grok 1.0.98"', 0o644);
+    const win = process.platform === "win32";
     try {
+      if (win) {
+        const shim = (root: string, name: string, body: string) => {
+          writeFileSync(path.join(root, `${name}.cmd`), `@node "%~dp0\\${name}.cjs" %*\r\n`);
+          writeFileSync(
+            path.join(root, `${name}.cjs`),
+            'if (process.argv[2] !== "--version") process.exit(7);\n' + body,
+          );
+        };
+        // Server 的 Path 上有另一个版本，探测时要用 commandPath 指定的那份。
+        const parent = path.join(dir, "server path");
+        mkdirSync(parent);
+        shim(parent, "kimi", 'console.log("kimi, version 0.0.1")');
+        vi.stubEnv("Path", undefined);
+        vi.stubEnv("Path", parent);
+        vi.stubEnv("PATHEXT", ".EXE;.CMD;.BAT;.COM");
+        shim(dir, "kimi", 'console.log("kimi, version 2.9.0")');
+        shim(
+          dir,
+          "codex",
+          'console.error("No version is set for command codex"); process.exit(126)',
+        );
+        writeFileSync(path.join(dir, "grok.cmd"), "@echo unknown shim\r\n");
+      } else {
+        const script = (name: string, body: string, mode = 0o755) => {
+          writeFileSync(path.join(dir, name), `#!/bin/sh\n${body}\n`);
+          chmodSync(path.join(dir, name), mode);
+        };
+        script("kimi", 'echo "kimi, version 2.9.0"');
+        // 坏掉的 asdf 垫片：退出码 126
+        script("codex", 'echo "No version is set for command codex" >&2; exit 126');
+        // 没有执行权限
+        script("grok", 'echo "grok 1.0.98"', 0o644);
+      }
       const database = new HiveDatabase(":memory:");
       const { supervisor } = supervisorWith(database, {
         probe: defaultProbe,
         commandPath: async () => dir,
+        // 不让本机的 ANTHROPIC_API_KEY 给下方的未安装结果加上计费提示。
+        claudeKeyConfigured: () => true,
       });
       const providers = await supervisor.providers();
       const find = (name: string) => providers.find((item) => item.provider === name);
       expect(find("kimi")).toMatchObject({ installed: true, version: "kimi, version 2.9.0" });
+      if (win) {
+        expect(await defaultProbe("kimi")).toEqual({
+          installed: true,
+          version: "kimi, version 0.0.1",
+        });
+      }
       expect(find("codex")).toMatchObject({ installed: false, version: null });
       expect(find("codex")?.error).toContain("No version is set for command codex");
-      expect(find("grok")).toMatchObject({ installed: false, error: "EACCES" });
+      expect(find("grok")).toMatchObject({
+        installed: false,
+        version: null,
+        error: win ? expect.stringContaining("grok.cmd") : "EACCES",
+      });
       // 哪里都找不到：只是没装，不带原因
       expect(find("claude")).toEqual({
         provider: "claude",
@@ -2110,6 +2147,7 @@ describe("LocalAgentSupervisor", () => {
         version: null,
       });
     } finally {
+      if (win) vi.unstubAllEnvs();
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -2659,6 +2697,7 @@ describe("LocalAgentSupervisor", () => {
         expect(file.startsWith(settingsDir)).toBe(true);
         return strays;
       },
+      isStrayAlive: () => false,
       killStray: (pid, signal) => killed.push([pid, signal]),
     });
     const agent = supervisor.create({
@@ -2675,11 +2714,20 @@ describe("LocalAgentSupervisor", () => {
     // 删除：自己的进程结束后，再结束旧进程、请同名连接下线，宽限期后还在就 SIGKILL（假 pid 早已不在，不再补刀）
     killed.length = 0;
     strays = [424243];
+    const child = spawner.children[0]!;
+    const windows = process.platform === "win32";
     const removing = supervisor.remove(agent.id);
+    if (windows) {
+      expect(shutdowns).toEqual(["rd-claude4"]);
+      child.exit(0);
+    }
     await vi.waitFor(() => expect(killed).toEqual([[424243, "SIGTERM"]]));
-    expect(shutdowns).toEqual(["rd-claude4"]);
+    expect(child.exited).toBe(true);
+    expect(child.signals).toEqual(windows ? [] : ["SIGTERM"]);
+    expect(shutdowns).toEqual(windows ? ["rd-claude4", "rd-claude4"] : ["rd-claude4"]);
     timers.fireNext();
     await removing;
+    expect(killed).toEqual([[424243, "SIGTERM"]]);
     expect(supervisor.list()).toEqual([]);
     database.close();
   });
