@@ -230,7 +230,7 @@ const CRASH_WINDOW_MS = 10 * 60_000;
 const CRASH_LIMIT = 5;
 /** 连续运行超过 1 分钟视为稳定，之后再退出时退避从头计算 */
 const STABLE_RUN_MS = 60_000;
-const STOP_GRACE_MS = 5_000;
+export const STOP_GRACE_MS = 5_000;
 /** 启动前等旧进程退出时，多久看一次 */
 const STRAY_POLL_MS = 200;
 /** 服务启动时要重新拉起多个 Agent：逐个错开，免得一下子起一堆 CLI 抢 CPU、同时去刷登录态 */

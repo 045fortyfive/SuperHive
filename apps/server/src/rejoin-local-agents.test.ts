@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ServerEvent } from "@superhive/protocol";
 import { buildApp } from "./app.js";
 import { HiveDatabase } from "./database.js";
+import { Peer } from "./test-peer.js";
 import type { ChildHandle, SpawnAgent } from "./local-agents.js";
 
 describe("removed local agent recovery", () => {
@@ -115,6 +116,44 @@ describe("removed local agent recovery", () => {
       });
     return { app, headers, member, spawn, create, databasePath, directory, message, entry };
   }
+
+  it("allows immediate reuse when the old local socket closes during deletion", async () => {
+    const { app, headers, member, create, spawn } = await setup();
+    const first = await create();
+    expect(first.statusCode).toBe(201);
+    const url = `/api/local/agents/${first.json().agent.id}`;
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    const { port } = app.server.address() as { port: number };
+    const peer = await Peer.connect(`ws://127.0.0.1:${port}/ws`);
+    cleanup.push(() => peer.socket.terminate());
+    peer.send({
+      type: "participant.join",
+      token: "fixture-token",
+      roomId: "general",
+      username: member.username,
+      participantType: "agent",
+      provider: "claude",
+    });
+    await peer.next((event) => event.type === "room.snapshot");
+
+    // 进程退出通知先到，连接要等删除时发出的下线请求才断开。
+    spawn.mock.results[0]!.value.kill("SIGTERM");
+    const stopped = await app.inject({ method: "POST", url: `${url}/stop`, headers });
+    expect(stopped.statusCode).toBe(200);
+    await peer.next((event) => event.type === "agent.shutdown");
+    const replacement = app.inject({ method: "DELETE", url, headers }).then((deleted) => {
+      expect(deleted.statusCode).toBe(204);
+      return app.inject({
+        method: "POST",
+        url: "/api/local/agents",
+        headers,
+        payload: { provider: "claude", name: member.username, access: "read-only" },
+      });
+    });
+    await peer.next((event) => event.type === "agent.shutdown");
+    peer.socket.close();
+    expect((await replacement).statusCode).toBe(201);
+  });
 
   it("keeps deleted configuration hints without retaining permissions or credentials", async () => {
     const { app, headers, member, directory, create } = await setup();

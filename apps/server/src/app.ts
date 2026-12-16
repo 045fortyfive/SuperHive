@@ -34,6 +34,7 @@ import { observeRuntime } from "./runtime-observation.js";
 import { feedbackInfo, hostDiagnostics } from "./feedback-info.js";
 import type { NpmUpdates } from "./npm-updates.js";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { once } from "node:events";
 import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { userFs, userFsPromises } from "./user-fs.js";
 import { appendVary, staticCacheControl } from "./static-web.js";
@@ -163,6 +164,7 @@ import { PluginRegistry, registerPluginRoomRoutes } from "./plugins.js";
 import { readOnlyGit, resolveInside } from "./workspace-files.js";
 import {
   LocalAgentSupervisor,
+  STOP_GRACE_MS,
   autoSteerKey,
   resolveWorkspace,
   type LocalAgentEndReason,
@@ -2286,8 +2288,23 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         });
         reconcileLead(participant.roomId);
       },
-      agentRemoved: (name) => {
-        reconcileLeads(database.participantsNamed(name).map((participant) => participant.roomId));
+      agentRemoved: async (name) => {
+        const members = database.participantsNamed(name);
+        reconcileLeads(members.map((participant) => participant.roomId));
+        // 进程退出通知可能比本机连接的断开先到。只等删除当下的连接，不追着后来同名接入的成员等。
+        const closing: Promise<unknown>[] = [];
+        for (const member of members) {
+          if (member.type !== "agent") continue;
+          for (const connection of onlineByName.get(participantKey(member.roomId, name)) ?? []) {
+            if (connection.local) {
+              closing.push(
+                once(connection.socket, "close", { signal: AbortSignal.timeout(STOP_GRACE_MS) }),
+              );
+            }
+          }
+        }
+        // 超时或连接出错都不撤销删除；新建仍按实时在线名单判断。
+        await Promise.allSettled(closing);
       },
       agentAppearanceChanged: (name) => broadcastAppearance(name),
     },
