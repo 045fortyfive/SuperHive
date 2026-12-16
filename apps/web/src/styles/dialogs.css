@@ -1502,13 +1502,8 @@
 
 /*
  * 发链接用哪个地址（局域网 / Tailscale / 对外地址），见 share-address.tsx：
- * 邀请弹窗用和「有效期」同款的分段按钮，接入命令的终端标题栏用小号自绘下拉，设置 · 设备用设置页的小号分段
+ * 邀请弹窗「邀请链接」那一行和设置 · 设备用设置页的小号分段，接入命令的终端标题栏用小号自绘下拉
  */
-.share-address-field {
-  /* 和下面的「有效期」隔开一点：说明这行字小，只靠表单的 16px 看着挤 */
-  margin-bottom: 4px;
-}
-
 .share-address-hint {
   display: flex;
   flex-wrap: wrap;
@@ -1533,7 +1528,7 @@
   color: var(--text);
 }
 
-/* 只有局域网时，「生成并复制链接」左边那行提示 */
+/* 只有局域网时，「邀请链接」下面那行提示 */
 .share-address-tip {
   display: inline-flex;
   flex-wrap: wrap;
@@ -1541,21 +1536,6 @@
   gap: 4px;
   color: var(--text-tertiary);
   font-size: var(--text-xs);
-}
-
-/* 窄屏时「有效期」折成三列；地址只有两三个就留在一行，四个以上排成两列 */
-@media (max-width: 560px) {
-  .duration-segments.share-address-segments {
-    grid-auto-flow: column;
-    grid-template-columns: none;
-    border-radius: var(--radius-pill);
-  }
-
-  .duration-segments.share-address-segments.many {
-    grid-auto-flow: row;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    border-radius: var(--radius-lg);
-  }
 }
 
 /* 设置 · 设备：很窄的屏幕上四个以上排成两列，「Tailscale IP」不被挤出按钮 */

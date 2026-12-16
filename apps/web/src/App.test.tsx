@@ -1507,7 +1507,7 @@ describe("App mention autocomplete", () => {
       "true",
     );
     await user.click(within(inviteDialog).getByRole("button", { name: "生成并复制链接" }));
-    expect(await within(inviteDialog).findByText("已复制邀请链接")).toBeTruthy();
+    expect(await within(inviteDialog).findByText(/^已复制邀请链接 · /)).toBeTruthy();
     // 页面开在 localhost 上时，邀请链接换成 Server 公布的局域网地址，别人才打得开
     expect(await navigator.clipboard.readText()).toBe(
       `http://10.0.0.8:${window.location.port}/#general?invite=hvi_test`,
@@ -9615,7 +9615,7 @@ describe("App mention autocomplete", () => {
       within(inviteDialog).getByRole("radio", { name: "对外地址" }).getAttribute("aria-checked"),
     ).toBe("true");
     await user.click(within(inviteDialog).getByRole("button", { name: "生成并复制链接" }));
-    expect(await within(inviteDialog).findByText("已复制邀请链接")).toBeTruthy();
+    expect(await within(inviteDialog).findByText(/^已复制邀请链接 · /)).toBeTruthy();
     expect(await navigator.clipboard.readText()).toBe(
       "https://rd-mac.tail1234.ts.net/#general?invite=hvi_test",
     );

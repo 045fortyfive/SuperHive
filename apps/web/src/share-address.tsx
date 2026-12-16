@@ -180,33 +180,34 @@ function useShareAddressChoice() {
 }
 
 /**
- * 邀请弹窗的「地址」：和「有效期」同款，粗体标题、分段按钮，下面一行小字写选中的地址和谁能打开；
- * 选了 Tailscale 时带一个「怎么共享」，链到远程访问指南
+ * 邀请弹窗「邀请链接」那一行的「地址」：小号分段（右边，和按钮一排），一行小字写选中的地址和谁能打开
+ * （选了 Tailscale 时带一个「怎么共享」，链到远程访问指南）。两样各自是那一行网格里的一格
+ * （share-address-choice、share-address-hint），所以不包外层；hint=false（链接已经生成，那一格放链接）时不写小字
  */
-export function ShareAddressField() {
+export function ShareAddressField({ hint = true }: { hint?: boolean }) {
   const { options, selected, select, visible } = useShareAddressChoice();
   const id = useId();
   if (!visible || !selected) return null;
   const viaTailscale = selected.kind === "tailscale" || selected.kind === "tailscale-ip";
   return (
-    <div className="invite-field share-address-field">
-      <span className="invite-label" id={`${id}-label`}>
-        {t("地址")}
-      </span>
+    <>
       <Segmented
-        className={`share-address-segments${options.length > 3 ? " many" : ""}`}
+        variant="compact"
+        className={`share-address-choice${options.length > 3 ? " many" : ""}`}
         value={selected.kind}
         options={options}
         onChange={select}
-        aria-labelledby={`${id}-label`}
-        aria-describedby={`${id}-hint`}
+        aria-label={t("地址")}
+        {...(hint ? { "aria-describedby": `${id}-hint` } : {})}
       />
-      <small className="share-address-hint" id={`${id}-hint`}>
-        <code>{selected.url}</code>
-        <span>{shareUrlAudience(selected.kind)}</span>
-        {viaTailscale && <DocsLink to="remoteAccessShare">{t("怎么共享")}</DocsLink>}
-      </small>
-    </div>
+      {hint && (
+        <small className="share-address-hint" id={`${id}-hint`}>
+          <code>{selected.url}</code>
+          <span>{shareUrlAudience(selected.kind)}</span>
+          {viaTailscale && <DocsLink to="remoteAccessShare">{t("怎么共享")}</DocsLink>}
+        </small>
+      )}
+    </>
   );
 }
 

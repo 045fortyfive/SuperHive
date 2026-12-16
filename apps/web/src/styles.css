@@ -28,6 +28,7 @@
 @import "./styles/worktrees.css";
 @import "./styles/workspace.css";
 @import "./styles/confirm-popover.css";
+@import "./styles/popover.css";
 @import "./styles/confirm-dialog.css";
 @import "./styles/tooltip.css";
 @import "./styles/disclosure.css";

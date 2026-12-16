@@ -81,6 +81,18 @@ function directed(overrides: Partial<Invite> = {}): Invite {
   };
 }
 
+/** 「找不到对方？」小面板：按地址添加、我的地址、扫更多网段 */
+async function openFind(user: { click: (element: Element) => Promise<void> }) {
+  await user.click(await screen.findByRole("button", { name: "找不到对方？" }));
+  return screen.getByRole("dialog", { name: "找不到对方？" });
+}
+
+/** 卡片右下角那一句（我这台在附近的人那边怎样）点开：让附近的人看到我、收邀请、允许别人申请加入 */
+async function openMine(user: { click: (element: Element) => Promise<void> }) {
+  await user.click(await screen.findByRole("button", { name: /^附近的人看/ }));
+  return screen.getByRole("dialog", { name: "我这台在附近的人那边" });
+}
+
 /** 要名单：面板刚打开带 ?open=1（让 Server 扫一遍），保活不带 */
 function isPeerList(url: string): boolean {
   return /\/api\/nearby\/peers(\?open=1)?$/.test(url);
@@ -271,7 +283,7 @@ describe("NearbyInviteSection", () => {
     act(() => emitNearbyEvent({ type: "nearby.peers", peers: manyPeers(PEER_SEARCH_MIN + 2) }));
     const search = await screen.findByRole("searchbox", { name: "按名字或 IP 找附近的 SuperHive" });
     await user.type(search, "MACBOOK");
-    expect(screen.getAllByRole("button", { name: "发送" })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: /^邀请 / })).toHaveLength(1);
     expect(screen.getByText("小王的 MacBook")).toBeTruthy();
     await user.clear(search);
     await user.type(search, "192.168.2.3");
@@ -280,15 +292,15 @@ describe("NearbyInviteSection", () => {
     await user.clear(search);
     await user.type(search, "前台");
     expect(screen.getByText("没有名字或 IP 里带「前台」的。")).toBeTruthy();
-    expect(screen.queryAllByRole("button", { name: "发送" })).toHaveLength(0);
+    expect(screen.queryAllByRole("button", { name: /^邀请 / })).toHaveLength(0);
     // 搜着的时候有几台下线了：框还在，打的字也还在
     act(() => emitNearbyEvent({ type: "nearby.peers", peers: manyPeers(2) }));
     expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("前台");
     await user.clear(search);
-    expect(screen.getAllByRole("button", { name: "发送" })).toHaveLength(2);
+    expect(screen.getAllByRole("button", { name: /^邀请 / })).toHaveLength(2);
   });
 
-  it("列出附近的人，点「发送」用面板里选好的时长和开关发过去", async () => {
+  it("列出附近的人，点「邀请」用面板顶部选好的有效期和开关发过去；悬停写明按上面的设置、多久内有效", async () => {
     const user = userEvent.setup();
     const onSent = vi.fn();
     const calls = stubFetch((url, init) => {
@@ -313,7 +325,13 @@ describe("NearbyInviteSection", () => {
     );
     expect(await screen.findByText("小王的 MacBook")).toBeTruthy();
     expect(screen.getByText("192.168.1.33 · bbbb")).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "发送" }));
+    const invite = screen.getByRole("button", { name: "邀请 小王的 MacBook" });
+    expect(invite.textContent).toBe("邀请");
+    await user.hover(invite);
+    expect((await screen.findByRole("tooltip")).textContent).toBe(
+      "按上面的设置邀请 小王的 MacBook，1 小时内有效；对方点「加入」才进来",
+    );
+    await user.click(invite);
     await waitFor(() => expect(onSent).toHaveBeenCalled());
     expect(calls.find((call) => call.method === "POST")).toEqual({
       url: `http://hive/api/nearby/peers/${PEER.id}/invite`,
@@ -330,7 +348,7 @@ describe("NearbyInviteSection", () => {
     });
   });
 
-  it("发过的显示「等对方加入」「已加入」；不收邀请的灰着，没有发送按钮", async () => {
+  it("邀请过的显示「已邀请，等对方加入」「已加入」、按钮变「再邀请一次」；不收邀请的灰着，没有邀请按钮", async () => {
     stubFetch((url) =>
       isPeerList(url)
         ? {
@@ -354,8 +372,11 @@ describe("NearbyInviteSection", () => {
         onSent={() => {}}
       />,
     );
-    expect(await screen.findByText("已发送，等对方加入")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "再发一次" })).toBeTruthy();
+    expect(await screen.findByText("已邀请，等对方加入")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "再邀请 小王的 MacBook 一次" }).textContent).toBe(
+      "再邀请一次",
+    );
+    expect(screen.getAllByRole("button", { name: /^(再)?邀请 / })).toHaveLength(1);
     expect(screen.getByText("不收邀请")).toBeTruthy();
     rerender(
       <NearbyInviteSection
@@ -370,7 +391,7 @@ describe("NearbyInviteSection", () => {
       />,
     );
     expect(await screen.findByText("已加入")).toBeTruthy();
-    expect(screen.queryByText("已发送，等对方加入")).toBeNull();
+    expect(screen.queryByText("已邀请，等对方加入")).toBeNull();
   });
 
   it("Server 推来新的名单就换上；发送失败把原因写在那一行", async () => {
@@ -398,7 +419,7 @@ describe("NearbyInviteSection", () => {
     );
     expect(await screen.findByText("正在找附近的 SuperHive…")).toBeTruthy();
     act(() => emitNearbyEvent({ type: "nearby.peers", peers: [PEER] }));
-    await user.click(await screen.findByRole("button", { name: "发送" }));
+    await user.click(await screen.findByRole("button", { name: "邀请 小王的 MacBook" }));
     expect((await screen.findByRole("alert")).textContent).toContain("连不上");
   });
 
@@ -506,7 +527,7 @@ describe("按地址找（组播被挡时的兜底）", () => {
     />
   );
 
-  it("点「按地址添加」输入对方的地址回车就问；问到了写明加了谁、收起输入框，没问到写出原因", async () => {
+  it("「找不到对方？」里按地址添加：输入对方的地址回车就问；问到了写明加了谁、收起小面板，没问到写出原因", async () => {
     const user = userEvent.setup();
     const calls = stubFetch((url, init) => {
       if (isPeerList(url) && init?.method === "POST") {
@@ -530,17 +551,17 @@ describe("按地址找（组播被挡时的兜底）", () => {
     });
     render(inviteSection());
     expect(screen.queryByLabelText("对方的地址")).toBeNull();
-    await user.click(await screen.findByRole("button", { name: "按地址添加" }));
-    const box = screen.getByLabelText("对方的地址");
+    const find = await openFind(user);
+    const box = within(find).getByLabelText("对方的地址");
     expect(document.activeElement).toBe(box);
     await user.type(box, "10.0.9.8{Enter}");
     expect((await screen.findByRole("alert")).textContent).toBe("连不上 10.0.9.8。");
     await user.clear(box);
     await user.type(box, "10.0.9.7");
-    await user.click(screen.getByRole("button", { name: "添加" }));
+    await user.click(within(find).getByRole("button", { name: "添加" }));
     expect(await screen.findByText("已添加 小王的 MacBook")).toBeTruthy();
-    expect(screen.queryByLabelText("对方的地址")).toBeNull();
-    expect(screen.getByRole("button", { name: "再加一台" })).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "找不到对方？" })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "找不到对方？" }));
     expect(calls.filter((call) => call.method === "POST").map((call) => call.body)).toEqual([
       { address: "10.0.9.8" },
       { address: "10.0.9.7" },
@@ -630,7 +651,7 @@ describe("按地址找（组播被挡时的兜底）", () => {
     expect(await screen.findByText("附近没有找到")).toBeTruthy();
     expect(
       screen.getByText(
-        /^对方要开着「让附近的人看到我」（默认开着）。不在同一网段的同事找不到时，点下面的「按地址添加」，填对方面板里的「我的地址」；加过一个，他那个网段的其他人也会出现。/,
+        /^对方要开着「让附近的人看到我」（默认开着）。不在同一网段的同事找不到时，点下面的「找不到对方？」按地址添加，填对方那边的「我的地址」；加过一个，他那个网段的其他人也会出现。/,
       ),
     ).toBeTruthy();
   });
@@ -643,13 +664,17 @@ describe("按地址找（组播被挡时的兜底）", () => {
       return undefined;
     });
     const { unmount } = render(inviteSection());
-    await user.click(await screen.findByRole("button", { name: "复制我的地址 192.168.1.20:8787" }));
+    const find = await openFind(user);
+    expect(find.textContent).toContain("对方也找不到你时，把这个地址发给对方");
+    await user.click(within(find).getByRole("button", { name: "复制我的地址 192.168.1.20:8787" }));
     expect(await navigator.clipboard.readText()).toBe("192.168.1.20:8787");
     unmount();
     state = { ...STATE, visibility: "off", addresses: ["192.168.1.20:8787"] };
     render(inviteSection());
-    expect(await screen.findByRole("radiogroup", { name: "让附近的人看到我" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /复制我的地址/ })).toBeNull();
+    expect(await screen.findByRole("button", { name: "附近的人看不到你" })).toBeTruthy();
+    const hidden = await openFind(user);
+    expect(within(hidden).getByLabelText("对方的地址")).toBeTruthy();
+    expect(within(hidden).queryByRole("button", { name: /复制我的地址/ })).toBeNull();
   });
 
   it("面板里直接开关：让附近的人看到我、收邀请、允许别人申请加入，改完套 Server 回的设置", async () => {
@@ -672,7 +697,11 @@ describe("按地址找（组播被挡时的兜底）", () => {
       return undefined;
     });
     render(inviteSection());
-    const visibility = await screen.findByRole("radiogroup", { name: "让附近的人看到我" });
+    // 平常只是卡片右下角一句话，点开才是三个开关
+    expect(screen.queryByRole("radiogroup", { name: "让附近的人看到我" })).toBeNull();
+    const mine = await openMine(user);
+    expect(mine.textContent).toContain("和设置 →「这台电脑」→「附近的人」是同一份设置。");
+    const visibility = within(mine).getByRole("radiogroup", { name: "让附近的人看到我" });
     expect(
       within(visibility).getByRole("radio", { name: "一直开着" }).getAttribute("aria-checked"),
     ).toBe("true");
@@ -690,14 +719,19 @@ describe("按地址找（组播被挡时的兜底）", () => {
         within(visibility).getByRole("radio", { name: "1 小时" }).getAttribute("aria-checked"),
       ).toBe("true"),
     );
-    expect(screen.getByText(/自动关$/)).toBeTruthy();
+    expect(screen.getAllByText(/自动关$/).length).toBeGreaterThan(0);
+    expect(screen.getByRole("button", { name: /^附近的人看得到你，.* 自动关$/ })).toBeTruthy();
     await user.click(knocks);
     await waitFor(() => expect(knocks.getAttribute("aria-checked")).toBe("false"));
     await user.click(offers);
     await waitFor(() => expect(offers.getAttribute("aria-checked")).toBe("false"));
+    expect(screen.getByRole("button", { name: /· 不收邀请$/ })).toBeTruthy();
     await user.click(within(visibility).getByRole("radio", { name: "关" }));
-    // 看不到我了：我的地址收起来
-    await waitFor(() => expect(screen.queryByRole("button", { name: /复制我的地址/ })).toBeNull());
+    // 看不到我了：右下角那一句跟着变，「找不到对方？」里的我的地址收起来
+    expect(await screen.findByRole("button", { name: "附近的人看不到你" })).toBeTruthy();
+    const find = await openFind(user);
+    expect(screen.queryByRole("dialog", { name: "我这台在附近的人那边" })).toBeNull();
+    expect(within(find).queryByRole("button", { name: /复制我的地址/ })).toBeNull();
     expect(calls.filter((call) => call.method === "PUT").map((call) => call.body)).toEqual([
       { visibility: "hour" },
       { acceptKnocks: false },
@@ -707,6 +741,7 @@ describe("按地址找（组播被挡时的兜底）", () => {
   });
 
   it("「让附近的人看到我」连按方向键：从刚点的那一项往后走，不等 Server 回来", async () => {
+    const user = userEvent.setup();
     let state: NearbyState = { ...STATE, visibility: "off", addresses: ["192.168.1.20:8787"] };
     const calls = stubFetch((url, init) => {
       if (url.endsWith("/api/nearby/settings") && init?.method === "PUT") {
@@ -717,7 +752,8 @@ describe("按地址找（组播被挡时的兜底）", () => {
       return undefined;
     });
     render(inviteSection());
-    const group = await screen.findByRole("radiogroup", { name: "让附近的人看到我" });
+    const mine = await openMine(user);
+    const group = within(mine).getByRole("radiogroup", { name: "让附近的人看到我" });
     fireEvent.keyDown(group, { key: "ArrowRight" });
     fireEvent.keyDown(group, { key: "ArrowRight" });
     await waitFor(() =>
@@ -732,13 +768,15 @@ describe("按地址找（组播被挡时的兜底）", () => {
   });
 
   it("老版本 Server 没有「允许别人申请加入」：面板里不出这个开关", async () => {
+    const user = userEvent.setup();
     stubFetch((url) => {
       if (isPeerList(url)) return { body: { state: STATE, peers: [], browsing: true } };
       return undefined;
     });
     render(inviteSection());
-    expect(await screen.findByRole("switch", { name: "收邀请" })).toBeTruthy();
-    expect(screen.queryByRole("switch", { name: "允许别人申请加入" })).toBeNull();
+    const mine = await openMine(user);
+    expect(within(mine).getByRole("switch", { name: "收邀请" })).toBeTruthy();
+    expect(within(mine).queryByRole("switch", { name: "允许别人申请加入" })).toBeNull();
   });
 
   it("复制以后对勾亮一会儿变回去；面板里改开关失败的提示，再改或点刷新时清掉", async () => {
@@ -755,7 +793,8 @@ describe("按地址找（组播被挡时的兜底）", () => {
         return undefined;
       });
       const { unmount } = render(inviteSection());
-      const copy = await screen.findByRole("button", { name: "复制我的地址 192.168.1.20:8787" });
+      await openFind(user);
+      const copy = screen.getByRole("button", { name: "复制我的地址 192.168.1.20:8787" });
       await user.click(copy);
       await waitFor(() => expect(copy.querySelector("path")?.getAttribute("d")).toBeTruthy());
       const copied = copy.innerHTML;
@@ -767,9 +806,10 @@ describe("按地址找（组播被挡时的兜底）", () => {
 
       state = { ...STATE, visibility: "off", addresses: ["192.168.1.20:8787"] };
       render(inviteSection());
-      const hour = await screen.findByRole("radio", { name: "1 小时" });
-      await user.click(hour);
-      expect((await screen.findByRole("alert")).textContent).toContain("写不进去");
+      const mine = await openMine(user);
+      await user.click(within(mine).getByRole("radio", { name: "1 小时" }));
+      // 提示写在小面板里：在哪儿点的就在哪儿说
+      expect(within(mine).getByRole("alert").textContent).toContain("写不进去");
       // 点刷新：提示清掉
       act(() =>
         emitNearbyEvent({
@@ -780,6 +820,7 @@ describe("按地址找（组播被挡时的兜底）", () => {
       await user.click(screen.getAllByRole("button", { name: "再扫一遍" })[0]!);
       await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
       // 再失败一次，再改时先清掉，成功了就不再出
+      await openMine(user);
       await user.click(screen.getByRole("radio", { name: "1 小时" }));
       expect(await screen.findByRole("alert")).toBeTruthy();
       fail = false;
@@ -806,24 +847,26 @@ describe("按地址找（组播被挡时的兜底）", () => {
     window.addEventListener("keydown", closed);
     try {
       render(inviteSection());
-      await user.click(await screen.findByRole("button", { name: "按地址添加" }));
+      await openFind(user);
       await user.type(screen.getByLabelText("对方的地址"), "10.0.9.8");
       await user.click(screen.getByRole("button", { name: "添加" }));
       expect(await screen.findByRole("alert")).toBeTruthy();
       expect(document.activeElement).toBe(screen.getByRole("button", { name: "添加" }));
       await user.keyboard("{Escape}");
+      // 清了字「添加」就灰了：焦点回到框里，不掉到页面上
       expect((screen.getByLabelText("对方的地址") as HTMLInputElement).value).toBe("");
-      screen.getByRole("button", { name: "取消" }).focus();
+      expect(document.activeElement).toBe(screen.getByLabelText("对方的地址"));
+      expect(screen.queryByRole("alert")).toBeNull();
       await user.keyboard("{Escape}");
       expect(screen.queryByLabelText("对方的地址")).toBeNull();
-      expect(document.activeElement).toBe(screen.getByRole("button", { name: "按地址添加" }));
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "找不到对方？" }));
       expect(closed).not.toHaveBeenCalledWith(expect.objectContaining({ key: "Escape" }));
     } finally {
       window.removeEventListener("keydown", closed);
     }
   });
 
-  it("地址框收起来（取消、Esc、加上了）焦点回到下面那个按钮，不掉到页面上", async () => {
+  it("「找不到对方？」收起来（Esc、Tab 出去、加上了）焦点回到那个按钮，不掉到页面上；点外面直接收起", async () => {
     const user = userEvent.setup();
     stubFetch((url, init) => {
       if (isPeerList(url) && init?.method === "POST")
@@ -832,18 +875,26 @@ describe("按地址找（组播被挡时的兜底）", () => {
       return undefined;
     });
     render(inviteSection());
-    const open = () => screen.getByRole("button", { name: "按地址添加" });
-    await user.click(await screen.findByRole("button", { name: "按地址添加" }));
-    await user.click(screen.getByRole("button", { name: "取消" }));
-    expect(document.activeElement).toBe(open());
-    await user.click(open());
+    const open = () => screen.getByRole("button", { name: "找不到对方？" });
+    await openFind(user);
+    expect(open().getAttribute("aria-expanded")).toBe("true");
     await user.keyboard("{Escape}");
-    expect(screen.queryByLabelText("对方的地址")).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "找不到对方？" })).toBeNull();
     expect(document.activeElement).toBe(open());
-    await user.click(open());
+    expect(open().getAttribute("aria-expanded")).toBe("false");
+    // 从第一项往回 Shift+Tab：收起，焦点回到按钮
+    await openFind(user);
+    await user.keyboard("{Shift>}{Tab}{/Shift}");
+    expect(screen.queryByRole("dialog", { name: "找不到对方？" })).toBeNull();
+    expect(document.activeElement).toBe(open());
+    // 点外面：收起
+    await openFind(user);
+    await user.click(screen.getByText("正在找附近的 SuperHive…"));
+    expect(screen.queryByRole("dialog", { name: "找不到对方？" })).toBeNull();
+    await openFind(user);
     await user.type(screen.getByLabelText("对方的地址"), "10.0.9.7{Enter}");
     expect(await screen.findByText("已添加 小王的 MacBook")).toBeTruthy();
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "再加一台" }));
+    expect(document.activeElement).toBe(open());
   });
 
   it("名单已经有了、后来一次要名单失败：名单照常列，下面说一声、给重试", async () => {
@@ -1008,7 +1059,7 @@ describe("按地址找（组播被挡时的兜底）", () => {
     window.addEventListener("keydown", closed);
     try {
       render(inviteSection());
-      await user.click(await screen.findByRole("button", { name: "按地址添加" }));
+      await openFind(user);
       const box = screen.getByLabelText("对方的地址");
       await user.type(box, "10.0.9.7");
       await user.keyboard("{Escape}");
@@ -1029,7 +1080,7 @@ describe("按地址找（组播被挡时的兜底）", () => {
     );
     const { unmount } = render(inviteSection());
     expect(await screen.findByText("小王的 MacBook")).toBeTruthy();
-    const toggle = screen.getByRole("button", { name: /发给附近的 SuperHive/ });
+    const toggle = screen.getByRole("button", { name: /^邀请附近的人/ });
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     await user.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
@@ -1037,7 +1088,7 @@ describe("按地址找（组播被挡时的兜底）", () => {
     expect(toggle.textContent).toContain("1");
     unmount();
     render(inviteSection());
-    const again = await screen.findByRole("button", { name: /发给附近的 SuperHive/ });
+    const again = await screen.findByRole("button", { name: /^邀请附近的人/ });
     expect(again.getAttribute("aria-expanded")).toBe("false");
     await user.click(again);
     expect(await screen.findByText("小王的 MacBook")).toBeTruthy();
@@ -1076,7 +1127,79 @@ describe("InviteDialog 里发给附近的人的邀请", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("邀请列表里标「发给 xx」，不给复制链接", async () => {
+  it("邀请附近的人用面板顶部「对方进来后可以」的开关和有效期；有效期没填对时「邀请」灰着", async () => {
+    const user = userEvent.setup();
+    const calls = stubFetch((url, init) => {
+      if (url.includes("/invites")) return { body: { invites: [] } };
+      if (url.endsWith(`/api/nearby/peers/${PEER.id}/invite`) && init?.method === "POST")
+        return { status: 201, body: { invite: directed() } };
+      if (isPeerList(url)) return { body: { state: STATE, peers: [PEER], browsing: true } };
+      return undefined;
+    });
+    render(
+      <InviteDialog
+        base="http://hive"
+        adminToken="t"
+        roomId="general"
+        inviter="rd"
+        linkFor={(token) => `http://hive/#general?invite=${token}`}
+        onClose={() => {}}
+      />,
+    );
+    const invite = await screen.findByRole("button", { name: "邀请 小王的 MacBook" });
+    expect(screen.getByRole("heading", { name: "对方进来后可以" })).toBeTruthy();
+    expect(screen.getByText("邀请附近的人、邀请链接都按这里的设置")).toBeTruthy();
+    await user.click(screen.getByRole("switch", { name: "直接让 Agent 干活" }));
+    await user.click(screen.getByRole("switch", { name: "看工作区文件" }));
+    await user.click(screen.getByRole("switch", { name: "再邀请别人" }));
+    await user.click(screen.getByRole("radio", { name: "永久" }));
+    await user.hover(invite);
+    expect((await screen.findByRole("tooltip")).textContent).toBe(
+      "按上面的设置邀请 小王的 MacBook，一直有效；对方点「加入」才进来",
+    );
+    await user.click(invite);
+    await waitFor(() => expect(calls.some((call) => call.method === "POST")).toBe(true));
+    expect(calls.find((call) => call.method === "POST")?.body).toEqual({
+      roomId: "general",
+      expiresInMinutes: null,
+      allowAgents: true,
+      showTrace: true,
+      showFiles: false,
+      allowInvite: true,
+      inviter: "rd",
+    });
+    // 自定义有效期清空了：没法按上面的设置发
+    await user.click(screen.getByRole("radio", { name: "自定义" }));
+    await user.clear(screen.getByLabelText("自定义时长"));
+    expect(
+      (screen.getByRole("button", { name: /邀请 小王的 MacBook/ }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+  });
+
+  it("Server 没有附近的人（老版本）：那一块不出现，顶部只说邀请链接按这里的设置", async () => {
+    stubFetch((url) =>
+      url.includes("/invites")
+        ? { body: { invites: [] } }
+        : url.includes("/api/nearby")
+          ? { status: 404, body: { error: "Not Found" } }
+          : undefined,
+    );
+    render(
+      <InviteDialog
+        base="http://hive"
+        adminToken="t"
+        roomId="general"
+        linkFor={(token) => `http://hive/#general?invite=${token}`}
+        onClose={() => {}}
+      />,
+    );
+    expect(await screen.findByText("邀请链接按这里的设置")).toBeTruthy();
+    expect(screen.queryByText("邀请附近的人")).toBeNull();
+    expect(screen.getByRole("button", { name: "生成并复制链接" })).toBeTruthy();
+  });
+
+  it("「已发的邀请」里标「发给 xx」，不给复制链接", async () => {
+    const user = userEvent.setup();
     stubFetch((url) =>
       url.includes("/invites")
         ? { body: { invites: [directed()] } }
@@ -1093,7 +1216,9 @@ describe("InviteDialog 里发给附近的人的邀请", () => {
         onClose={() => {}}
       />,
     );
-    expect(await screen.findByText(/发给 小王的 MacBook，等对方加入/)).toBeTruthy();
+    await user.click(await screen.findByRole("tab", { name: "已发的邀请 1" }));
+    const row = screen.getByText(/发给 小王的 MacBook/).closest("li")!;
+    expect(row.textContent).toContain("等对方加入");
     expect(screen.queryByRole("button", { name: "复制链接" })).toBeNull();
     expect(screen.getByRole("button", { name: "撤销" })).toBeTruthy();
   });
@@ -1775,6 +1900,7 @@ describe("扫更多网段", () => {
       };
     });
     renderInvite();
+    await openFind(user);
     expect(
       await screen.findByText("同事在别的网段、名单里没有？可以把整个 10.253.x.x 扫一遍。"),
     ).toBeTruthy();
@@ -1852,6 +1978,7 @@ describe("扫更多网段", () => {
       }),
     );
     renderInvite();
+    fireEvent.click(await screen.findByRole("button", { name: "找不到对方？" }));
     const button = (await screen.findByRole("button", {
       name: "扫更多网段",
     })) as HTMLButtonElement;
@@ -1884,6 +2011,7 @@ describe("扫更多网段", () => {
       },
     }));
     const { unmount } = renderInvite();
+    fireEvent.click(await screen.findByRole("button", { name: "找不到对方？" }));
     expect(
       await screen.findByText(
         `同事 xiaowang ${wideTimeText(heardAt, Date.now())} 扫过整个 10.253.x.x，他最近见过的网段会转告过来。`,
@@ -1897,6 +2025,8 @@ describe("扫更多网段", () => {
     stubFetch(() => ({ body: { state: STATE, peers: [], browsing: true } }));
     const old = renderInvite();
     expect(await screen.findByText("正在找附近的 SuperHive…")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "找不到对方？" }));
+    expect(screen.getByRole("dialog", { name: "找不到对方？" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "扫更多网段" })).toBeNull();
     old.unmount();
     // 只连着 VPN：没有能扫的
@@ -1909,6 +2039,8 @@ describe("扫更多网段", () => {
     }));
     renderInvite();
     expect(await screen.findByText("正在找附近的 SuperHive…")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "找不到对方？" }));
+    expect(screen.getByRole("dialog", { name: "找不到对方？" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "扫更多网段" })).toBeNull();
   });
 });
