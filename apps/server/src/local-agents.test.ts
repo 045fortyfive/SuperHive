@@ -2659,6 +2659,7 @@ describe("LocalAgentSupervisor", () => {
         expect(file.startsWith(settingsDir)).toBe(true);
         return strays;
       },
+      isStrayAlive: () => false,
       killStray: (pid, signal) => killed.push([pid, signal]),
     });
     const agent = supervisor.create({
@@ -2675,11 +2676,20 @@ describe("LocalAgentSupervisor", () => {
     // 删除：自己的进程结束后，再结束旧进程、请同名连接下线，宽限期后还在就 SIGKILL（假 pid 早已不在，不再补刀）
     killed.length = 0;
     strays = [424243];
+    const child = spawner.children[0]!;
+    const windows = process.platform === "win32";
     const removing = supervisor.remove(agent.id);
+    if (windows) {
+      expect(shutdowns).toEqual(["rd-claude4"]);
+      child.exit(0);
+    }
     await vi.waitFor(() => expect(killed).toEqual([[424243, "SIGTERM"]]));
-    expect(shutdowns).toEqual(["rd-claude4"]);
+    expect(child.exited).toBe(true);
+    expect(child.signals).toEqual(windows ? [] : ["SIGTERM"]);
+    expect(shutdowns).toEqual(windows ? ["rd-claude4", "rd-claude4"] : ["rd-claude4"]);
     timers.fireNext();
     await removing;
+    expect(killed).toEqual([[424243, "SIGTERM"]]);
     expect(supervisor.list()).toEqual([]);
     database.close();
   });
