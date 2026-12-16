@@ -227,21 +227,31 @@ describe("default lead agent with local agents", () => {
     };
     const remove = (id: string) =>
       hub.app.inject({ method: "DELETE", url: `/api/local/agents/${id}`, headers });
-    return { ...hub, create, remove };
+    /**
+     * 删除时 Server 请同名连接退出（agent.shutdown），像真的 Bridge 一样收到就断开：
+     * 删除要等这条本机连接断了才返回，测试里不断开就会一直等到宽限期结束
+     */
+    const removeAndExit = async (id: string, peer: Peer) => {
+      const removing = remove(id);
+      await peer.next((event) => event.type === "agent.shutdown");
+      peer.socket.close();
+      return removing;
+    };
+    return { ...hub, create, remove, removeAndExit };
   }
 
   it("hands an auto lead over to the next online agent (local first) when it is deleted", async () => {
-    const { join, room, messages, create, remove } = await supervised();
+    const { join, room, messages, create, removeAndExit } = await supervised();
     const lead = await create("lead-local");
     await create("next-local");
     const alice = await join("Alice", "human");
-    await join("lead-local", "agent");
+    const leadPeer = await join("lead-local", "agent");
     await leadChanged(alice, "lead-local");
     await join("remote", "agent");
     await join("next-local", "agent");
     await settle();
 
-    expect((await remove(lead.id)).statusCode).toBe(204);
+    expect((await removeAndExit(lead.id, leadPeer)).statusCode).toBe(204);
     const changed = await leadChanged(alice, "next-local");
     expect(changed.room.leadMode).toBe("auto");
     const notice = (await messages()).filter((message) => message.kind === "notice").at(-1)!;
@@ -252,15 +262,15 @@ describe("default lead agent with local agents", () => {
   });
 
   it("keeps a hand-picked lead after it is deleted so the owner chooses again", async () => {
-    const { join, patch, room, messages, create, remove } = await supervised();
+    const { join, patch, room, messages, create, removeAndExit } = await supervised();
     const lead = await create("picked");
-    await join("picked", "agent");
+    const leadPeer = await join("picked", "agent");
     await join("other", "agent");
     await settle();
     expect((await patch({ leadAgent: "picked" })).statusCode).toBe(200);
     const notices = (await messages()).filter((message) => message.kind === "notice").length;
 
-    expect((await remove(lead.id)).statusCode).toBe(204);
+    expect((await removeAndExit(lead.id, leadPeer)).statusCode).toBe(204);
     await settle();
     expect(await room()).toMatchObject({ leadAgent: "picked", leadMode: "manual" });
     expect((await messages()).filter((message) => message.kind === "notice")).toHaveLength(notices);

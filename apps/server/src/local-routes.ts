@@ -167,7 +167,7 @@ export type LocalRoomActions = {
     requireRemoved(id: string, name?: string): void;
     hide(id: string): void;
     /** 本机 Agent 删掉之后：它所在房间里自动设的主 Agent 顺延 */
-    agentRemoved?(name: string): void;
+    agentRemoved?(name: string): void | Promise<void>;
     /** 本机 Agent 的头像或模型改了：重新下发它在各房间的成员信息 */
     agentAppearanceChanged?(name: string): void;
   };
@@ -1905,13 +1905,14 @@ export function registerLocalAgentRoutes(
     try {
       const name = supervisor!.list().find((agent) => agent.id === request.params.id)?.name;
       await supervisor!.remove(request.params.id);
-      if (name) rooms.members?.agentRemoved?.(name);
+      const disconnected = name ? rooms.members?.agentRemoved?.(name) : undefined;
       audit(
         request,
         caller,
         { key: "im.audit.agentDeleted", params: { name: name ?? request.params.id } },
         true,
       );
+      await disconnected;
       return reply.code(204).send();
     } catch (error) {
       return fail(reply, error);
