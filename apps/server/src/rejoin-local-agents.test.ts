@@ -117,7 +117,7 @@ describe("removed local agent recovery", () => {
     return { app, headers, member, spawn, create, databasePath, directory, message, entry };
   }
 
-  it("allows immediate reuse when the old local socket closes during deletion", async () => {
+  async function setupStoppedAgentWithOpenSocket() {
     const { app, headers, member, create, spawn } = await setup();
     const first = await create();
     expect(first.statusCode).toBe(201);
@@ -136,23 +136,60 @@ describe("removed local agent recovery", () => {
     });
     await peer.next((event) => event.type === "room.snapshot");
 
-    // 进程退出通知先到，连接要等删除时发出的下线请求才断开。
+    // 进程退出通知先到，连接还没断开。
     spawn.mock.results[0]!.value.kill("SIGTERM");
     const stopped = await app.inject({ method: "POST", url: `${url}/stop`, headers });
     expect(stopped.statusCode).toBe(200);
     await peer.next((event) => event.type === "agent.shutdown");
-    const replacement = app.inject({ method: "DELETE", url, headers }).then((deleted) => {
-      expect(deleted.statusCode).toBe(204);
-      return app.inject({
+    const remove = () => app.inject({ method: "DELETE", url, headers });
+    const add = () =>
+      app.inject({
         method: "POST",
         url: "/api/local/agents",
         headers,
         payload: { provider: "claude", name: member.username, access: "read-only" },
       });
+    return { app, headers, member, peer, spawn, remove, add };
+  }
+
+  it("allows immediate reuse when the old local socket closes during deletion", async () => {
+    const { peer, remove, add } = await setupStoppedAgentWithOpenSocket();
+    const replacement = remove().then((deleted) => {
+      expect(deleted.statusCode).toBe(204);
+      return add();
     });
     await peer.next((event) => event.type === "agent.shutdown");
     peer.socket.close();
     expect((await replacement).statusCode).toBe(201);
+  });
+
+  it("completes deletion on timeout but protects a name still in use", async () => {
+    const { app, headers, member, peer, spawn, remove, add } =
+      await setupStoppedAgentWithOpenSocket();
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+    try {
+      let completed = false;
+      const removing = remove().then((response) => {
+        completed = true;
+        return response;
+      });
+      await peer.next((event) => event.type === "agent.shutdown");
+      expect(timeout).toHaveBeenCalledWith(5_000);
+      const list = (await app.inject({ url: "/api/local/agents", headers })).json();
+      expect(list.agents).toEqual([]);
+      expect(list.removedAgents).toEqual([expect.objectContaining({ name: member.username })]);
+      expect(completed).toBe(false);
+
+      deadline.abort();
+      expect((await removing).statusCode).toBe(204);
+      const duplicate = await add();
+      expect(duplicate.statusCode).toBe(409);
+      expect(duplicate.json().code).toBe("LOCAL_AGENT_NAME_TAKEN");
+      expect(spawn).toHaveBeenCalledTimes(1);
+    } finally {
+      timeout.mockRestore();
+    }
   });
 
   it("keeps deleted configuration hints without retaining permissions or credentials", async () => {
