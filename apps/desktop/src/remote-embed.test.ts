@@ -7,6 +7,7 @@ import {
   embedNavigateUrl,
   embedUrl,
   parseEmbedFrame,
+  parseRemoteJump,
   remoteJumpScript,
   sameRemotePage,
   withoutEmbedParam,
@@ -218,5 +219,28 @@ describe("remoteJumpScript", () => {
     const script = remoteJumpScript({ roomId: "general", messageId: id, messageSeq: Number.NaN })!;
     expect(script).toContain(`{"roomId":"general","messageId":"${id.toLowerCase()}"}`);
     expect(script).not.toContain("messageSeq");
+  });
+});
+
+describe("parseRemoteJump", () => {
+  const id = "6b9567d7-89f0-4568-a5b2-112bb44b117e";
+
+  it("本机页面交过来的要跳的那一条：只取房间、消息 ID 和序号，别的字段不要", () => {
+    expect(
+      parseRemoteJump({ roomId: "design", messageId: id, messageSeq: 7, origin: "http://x" }),
+    ).toEqual({ roomId: "design", messageId: id, messageSeq: 7 });
+    expect(parseRemoteJump({ roomId: "design", messageId: id, messageSeq: "7" })).toEqual({
+      roomId: "design",
+      messageId: id,
+    });
+  });
+
+  it("没给、不是字符串的不要（老版本页面只给房间：只打开、不跳）", () => {
+    expect(parseRemoteJump(undefined)).toBeUndefined();
+    expect(parseRemoteJump(null)).toBeUndefined();
+    expect(parseRemoteJump("design")).toBeUndefined();
+    expect(parseRemoteJump({ roomId: "design" })).toBeUndefined();
+    expect(parseRemoteJump({ roomId: "design", messageId: undefined })).toBeUndefined();
+    expect(parseRemoteJump({ roomId: 1, messageId: id })).toBeUndefined();
   });
 });

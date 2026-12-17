@@ -238,6 +238,13 @@ export function useRoomWorkspace({
   // 别人的房间：「代码」面板是本机的，不出现
   const canViewWorkspace =
     !remote && Boolean(authToken) && (isOwner || Boolean(guestShowFiles && currentRoomWorkspace));
+  /**
+   * 看的人知不知道房间工作区，成员栏能不能拿它和 Agent 上报的比（mac-book #1782）：
+   * 用本机界面看别人的房间时 currentRoom 是照侧栏拼的、没有工作区；房间列表还没到时也没有；
+   * 访客没有「查看工作区文件」时 Server 不给。这几种都不挂「工作区待生效」「未用工作区」
+   */
+  const roomWorkspaceKnown =
+    !remote && Boolean(currentRoom) && (isOwner || Boolean(guestShowFiles));
   useEffect(() => {
     if (telemetryReady && workspaceOpen && canViewWorkspace) reportTelemetryFeature("code_panel");
   }, [telemetryReady, workspaceOpen, canViewWorkspace]);
@@ -749,6 +756,7 @@ export function useRoomWorkspace({
     share,
     guestExpiresAt,
     guestShowFiles,
+    roomWorkspaceKnown,
     workspaceOpen,
     setWorkspaceOpen,
     workspaceButtonRef,
@@ -1298,6 +1306,7 @@ export function RoomWorkspace({
           />
         }
         roomWorkspace={currentRoom?.workspace}
+        roomWorkspaceKnown={workspace.roomWorkspaceKnown}
         accessNow={accessNow}
         agentDialogOpen={agentDialogOpen}
         agentSettingsButton={agentSettingsButton}

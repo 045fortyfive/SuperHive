@@ -86,11 +86,58 @@ describe("成员的工作目录标记", () => {
     );
     expect(screen.getByText("未用工作区").className).toBe("member-badge warning");
     rerender(<MemberWorkspaceBadge participant={following} roomWorkspace="D:/Code/Proj" />);
-    expect(memberWorkspaceCwdHint(following, "D:/Code/Proj")).toBe(
-      "在本房间的工作目录：D:\\Code\\Proj",
-    );
+    expect(memberWorkspaceCwdHint(following)).toBe("在本房间的工作目录：D:\\Code\\Proj");
     rerender(<MemberWorkspaceBadge participant={agent} roomWorkspace="D:/Code/Proj" />);
     expect(container.textContent).toBe("");
-    expect(memberWorkspaceCwdHint(agent, "D:/Code/Proj")).toBeUndefined();
+    expect(memberWorkspaceCwdHint(agent)).toBeUndefined();
+  });
+
+  it("看的人不知道房间工作区（本机界面看别人的房间、访客看不了工作区）：不挂待生效、未用，目录照写", () => {
+    const pending = {
+      ...agent,
+      workspace: { cwd: "/Users/a/proj", roomWorkspace: "/Users/a/proj" },
+    };
+    const fallback = {
+      ...agent,
+      workspace: { cwd: "/home/a", roomWorkspace: "/gone", note: "不存在" },
+    };
+    // 不知道时 undefined 不是「房间没设」：不能拿来比
+    expect(memberWorkspaceState(pending, undefined, false)).toEqual({
+      kind: "unknown",
+      cwd: "/Users/a/proj",
+    });
+    expect(memberWorkspaceState(fallback, undefined, false)?.kind).toBe("unknown");
+    const { container, rerender } = render(
+      <MemberWorkspaceBadge
+        participant={pending}
+        roomWorkspace={undefined}
+        roomWorkspaceKnown={false}
+      />,
+    );
+    expect(container.textContent).toBe("");
+    rerender(
+      <MemberWorkspaceBadge
+        participant={fallback}
+        roomWorkspace={undefined}
+        roomWorkspaceKnown={false}
+      />,
+    );
+    expect(container.textContent).toBe("");
+    expect(memberWorkspaceCwdHint(pending)).toBe("在本房间的工作目录：/Users/a/proj");
+  });
+
+  it("知道房间工作区时，房主把工作区清空了、Agent 还没换过去照常是待生效", () => {
+    const stale = { ...agent, workspace: { cwd: "/Users/a/proj", roomWorkspace: "/Users/a/proj" } };
+    expect(memberWorkspaceState(stale, undefined)).toEqual({
+      kind: "pending",
+      cwd: "/Users/a/proj",
+      next: undefined,
+    });
+    render(
+      <MemberWorkspaceBadge participant={stale} roomWorkspace={undefined} roomWorkspaceKnown />,
+    );
+    expect(screen.getByText("工作区待生效").getAttribute("aria-label")).toBe(
+      "房间已不再设工作区，reader 空闲后生效；现在仍在 /Users/a/proj",
+    );
   });
 });

@@ -152,13 +152,30 @@ if (allowedOrigin && window.location.origin === allowedOrigin && window.top === 
        * 打开别人的邀请链接或服务器地址：本机页面报过右边那块的位置（见 frame）就放在主窗口右边，
        * 否则（老版本网页）在单独的窗口里；地址不对时返回 false
        */
-      open: (url: string): Promise<boolean> => ipcRenderer.invoke(IPC.remoteOpen, String(url)),
+      open: (
+        url: string,
+        /** 打开以后让对方页面跳到的那一条（点了别人房间里 @ 你的提示）；老版本桌面端没有这个参数 */
+        jump?: { roomId: string; messageId: string; messageSeq?: number },
+      ): Promise<boolean> =>
+        jump
+          ? ipcRenderer.invoke(IPC.remoteOpen, String(url), {
+              roomId: String(jump.roomId),
+              messageId: String(jump.messageId),
+              ...(typeof jump.messageSeq === "number" ? { messageSeq: jump.messageSeq } : {}),
+            })
+          : ipcRenderer.invoke(IPC.remoteOpen, String(url)),
       /**
        * 主窗口右边显示别人的这个房间（左侧栏不变），null 切回本机房间。
        * 回答 "embedded"（放在主窗口里了）、"window"（那个服务器开着单独的窗口，切过去了）、"local"，不认识的服务器 false
        */
       show: (
-        target: { origin: string; roomId?: string } | null,
+        target: {
+          origin: string;
+          roomId?: string;
+          /** 打开以后让那一页跳到的那一条（点了别人房间里 @ 你的提示） */
+          messageId?: string;
+          messageSeq?: number;
+        } | null,
       ): Promise<"embedded" | "window" | "local" | false> =>
         ipcRenderer.invoke(
           IPC.remoteShow,
@@ -167,6 +184,8 @@ if (allowedOrigin && window.location.origin === allowedOrigin && window.top === 
             : {
                 origin: String(target.origin),
                 ...(target.roomId === undefined ? {} : { roomId: String(target.roomId) }),
+                ...(target.messageId === undefined ? {} : { messageId: String(target.messageId) }),
+                ...(typeof target.messageSeq === "number" ? { messageSeq: target.messageSeq } : {}),
               },
         ),
       /** 右边留给别人房间的那块的位置（本机页面的 CSS 像素）和让位要用的几项；没有了传 null */

@@ -42,6 +42,7 @@ import { Pressable } from "./pressable";
 /** 右侧栏：成员、进展、定时三个标签页，或停靠在这里的文件预览 */
 export function SidePanel({
   roomWorkspace,
+  roomWorkspaceKnown,
   accessNow,
   agentDialogOpen,
   agentSettingsButton,
@@ -121,6 +122,11 @@ export function SidePanel({
   isOwner: boolean;
   /** 当前房间设置的工作区：和成员上报的对比，看工作区变更是否已生效 */
   roomWorkspace: string | undefined;
+  /**
+   * 看的人知不知道房间工作区（见 member-workspace.tsx）：不知道时 roomWorkspace 的 undefined 不是「房间没设」，
+   * 不挂「工作区待生效」「未用工作区」
+   */
+  roomWorkspaceKnown: boolean;
   loadWhiteboardHistory: () => Promise<void>;
   local: LocalAgentsState;
   localAgentNames: Set<string>;
@@ -404,7 +410,7 @@ export function SidePanel({
                             <MemberNameRow>
                               <MemberName
                                 name={participant.username}
-                                hint={memberWorkspaceCwdHint(participant, roomWorkspace)}
+                                hint={memberWorkspaceCwdHint(participant)}
                               />
                               {isLeadAgent(participant) && <LeadMark />}
                               {/* 正在处理的点挨着计时；空闲不画，这一行最右边也不再留空位 */}
@@ -416,6 +422,7 @@ export function SidePanel({
                                 <MemberWorkspaceBadge
                                   participant={participant}
                                   roomWorkspace={roomWorkspace}
+                                  roomWorkspaceKnown={roomWorkspaceKnown}
                                 />
                                 <MemberHiveToolsBadge participant={participant} />
                                 <MemberSandboxBadge participant={participant} />
