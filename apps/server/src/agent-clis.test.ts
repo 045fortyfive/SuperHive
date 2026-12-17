@@ -645,7 +645,7 @@ function manager(options: {
 }
 
 describe("AgentCliManager detection", () => {
-  it("uses the macOS app CLI when the PATH entry is missing and leaves its updates to the app", async () => {
+  it("uses the macOS app CLI when the PATH entry is missing and deduplicates app links", async () => {
     const codex =
       "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex";
     const dsh = "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh";
@@ -660,23 +660,17 @@ describe("AgentCliManager detection", () => {
       runProbe: async () => ({ code: 0, stdout: "0.178.0-alpha.5", stderr: "" }),
       fetchJson: async () => ({ latest: "99.0.0" }),
     });
-    expect((await clis.commandPath())!.split(":")).toContain(path.dirname(codex));
+    expect((await clis.commandPath())!.split(":")).toEqual(
+      expect.arrayContaining([path.dirname(codex), path.dirname(dsh)]),
+    );
     const targets = await clis.launchTargets();
-    expect(targets.codex).toMatchObject({ path: codex, runnable: true, source: "app" });
-    expect(targets.dsh).toMatchObject({ path: link, realPath: dsh, source: "app" });
+    expect(targets.codex).toMatchObject({ path: codex, runnable: true });
+    expect(targets.dsh).toMatchObject({ path: link, realPath: dsh });
     const list = await clis.list();
     for (const tool of ["codex", "dsh"] as const) {
       const info = list.find((i) => i.tool === tool)!;
       expect(info.installations).toHaveLength(1);
-      expect(info).toMatchObject({
-        status: "ok",
-        latest: null,
-        updateAvailable: false,
-        plan: { kind: "manual" },
-      });
-      await expect(clis.start(tool, "upgrade", "stale")).rejects.toMatchObject({
-        code: "AGENT_CLI_NOT_UPGRADABLE",
-      });
+      expect(info.status).toBe("ok");
     }
   });
 

@@ -2344,10 +2344,6 @@ export const serverTexts = {
     zh: "Bee 是 Hive 内置的，随 Hive 一起安装和升级",
     en: "Bee is built into Hive and is installed and updated with it",
   },
-  "agentCli.manual.app": {
-    zh: "此 CLI 由 macOS 应用提供，请更新对应的应用。",
-    en: "This CLI ships with a macOS app. Update the app to update the CLI.",
-  },
   "agentCli.manual.notOnPath": {
     zh: "登录 shell 的 PATH 里找不到 {tool}，不知道命令行用的是哪一处",
     en: "{tool} isn't on the login shell's PATH, so it's unclear which installation the command line uses",

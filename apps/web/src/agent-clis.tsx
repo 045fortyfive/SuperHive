@@ -51,7 +51,6 @@ const SOURCE_LABELS: Record<AgentCliSource, string> = {
   pnpm: "pnpm",
   npm: "npm",
   native: "官方安装器",
-  app: "应用内置",
   unknown: "来源不明",
 };
 
@@ -78,9 +77,7 @@ export const TOOL_NAMES: Record<AgentCliTool, string> = {
 };
 
 const sourceLabel = (source: AgentCliSource) =>
-  source === "native" || source === "app" || source === "unknown"
-    ? t(SOURCE_LABELS[source])
-    : SOURCE_LABELS[source];
+  source === "native" || source === "unknown" ? t(SOURCE_LABELS[source]) : SOURCE_LABELS[source];
 
 const errorMessage = (reason: unknown) =>
   reason instanceof Error ? reason.message : String(reason);
