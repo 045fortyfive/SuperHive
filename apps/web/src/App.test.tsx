@@ -2016,6 +2016,40 @@ describe("App mention autocomplete", () => {
     expect(within(roomsPanel).getByText("main")).toBeTruthy();
   });
 
+  it("房主看自己的房间：把工作区清空了、Agent 还没换过去照常挂「工作区待生效」，跟上了就不挂（mac-book #1782）", async () => {
+    localStorage.setItem("superhive.username", "Alice");
+    render(<App />);
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const socket = FakeWebSocket.instances[0]!;
+    act(() => socket.open());
+    const self = participant("00000000-0000-4000-8000-000000000001", "Alice", "human");
+    const helper = {
+      ...participant("00000000-0000-4000-8000-000000000002", "helper", "agent"),
+      workspace: { cwd: "/repo/web", roomWorkspace: "/repo/web" },
+    };
+    act(() =>
+      socket.serverEvent({
+        type: "room.snapshot",
+        self,
+        participants: [self, helper],
+        messages: [],
+        latestSeq: 0,
+      }),
+    );
+    // 房间列表里 general 没有工作区：房主清空了，helper 还在 /repo/web
+    const badge = await screen.findByText("工作区待生效");
+    expect(badge.getAttribute("aria-label")).toBe(
+      "房间已不再设工作区，helper 空闲后生效；现在仍在 /repo/web",
+    );
+    act(() =>
+      socket.serverEvent({
+        type: "rooms.changed",
+        room: { ...roomSummary("general"), workspace: "/repo/web" },
+      }),
+    );
+    await waitFor(() => expect(screen.queryByText("工作区待生效")).toBeNull());
+  });
+
   it("marks the room's lead agent and says plain messages go to it", async () => {
     localStorage.setItem("superhive.username", "Alice");
     render(<App />);
@@ -8320,25 +8354,8 @@ describe("App mention autocomplete", () => {
       expect(window.location.hash).toBe(`#@${REMOTE_KEY}/design`);
     });
 
-    it("飞书卡片的「打开」（/?message=ID#@编号/房间）：打开那个房间、跳到那一条，地址里去掉 message", async () => {
-      remoteApi.servers = [remoteServer()];
-      window.history.replaceState(null, "", `/?message=${remoteMessage.id}#@${REMOTE_KEY}/design`);
-      await renderOwner();
-      await remoteSocket();
-      const room = document.querySelector<HTMLElement>(".remote-native-room")!;
-      const article = () =>
-        room
-          .querySelector(".message-list")!
-          .shadowRoot!.querySelector(`[data-message-id="${remoteMessage.id}"]`);
-      await waitFor(() => expect(article()?.classList.contains("highlighted")).toBe(true));
-      expect(window.location.search).toBe("");
-      expect(window.location.hash).toBe(`#@${REMOTE_KEY}/design`);
-    });
-
-    it("点右下角别人房间 @ 你的提示：用本机界面打开那个房间、跳到那一条", async () => {
-      remoteApi.servers = [remoteServer()];
-      await renderOwner();
-      await screen.findByRole("button", { name: /^# 设计评审/ });
+    /** 本机 Hive 推来的别人房间里 @ 你的那一条 */
+    const pushRemoteMention = () =>
       act(() =>
         FakeWebSocket.instances[0]!.serverEvent({
           type: "remote.mention",
@@ -8355,25 +8372,219 @@ describe("App mention autocomplete", () => {
           roomName: "设计评审",
         }),
       );
-      const toast = await waitFor(() => {
+    const remoteMentionToast = () =>
+      waitFor(() => {
         const element = document.querySelector<HTMLElement>(
           ".attention-toast.mention .attention-toast-open",
         );
         expect(element).toBeTruthy();
         return element!;
       });
-      fireEvent.click(toast);
-      await remoteSocket();
-      expect(window.location.hash).toBe(`#@${REMOTE_KEY}/design`);
-      const room = document.querySelector<HTMLElement>(".remote-native-room")!;
-      await waitFor(() =>
-        expect(
-          room
-            .querySelector(".message-list")!
-            .shadowRoot!.querySelector(`[data-message-id="${remoteMessage.id}"]`)
-            ?.classList.contains("highlighted"),
-        ).toBe(true),
+    /** 向本机 Hive 要交接码的请求（本机 Hive 记着的房间点开时先要） */
+    const handoffRequests = () =>
+      localApi.requests.filter((request) => request.url.endsWith("/api/local/guest-rooms/open"));
+
+    /**
+     * 新版桌面端：能把别人的房间放到主窗口右边。listed 是桌面端自己记着的服务器；不给时房间只有本机 Hive 记着，
+     * 点开先要交接码，再交给 open
+     */
+    function installDesktop(listed: unknown[] = []) {
+      const noop = () => () => undefined;
+      const desktop = {
+        list: vi.fn(async () => listed),
+        open: vi.fn<(url: string, jump?: unknown) => Promise<boolean>>(async () => true),
+        remove: vi.fn(async () => true),
+        onChange: () => () => undefined,
+        onJoinRequest: noop,
+        show: vi.fn(async (target: unknown) => (target ? "embedded" : "local")),
+        frame: vi.fn(),
+        openWindow: vi.fn(async () => true),
+        onSidebarToggle: noop,
+      };
+      window.superhiveDesktop = {
+        version: 1,
+        platform: "darwin",
+        terminal: {
+          create: async () => ({ id: "t", shell: "zsh", cwd: "/" }),
+          write: noop,
+          resize: noop,
+          kill: noop,
+          onData: noop,
+          onExit: noop,
+          onNewRequest: noop,
+        },
+        remote: desktop,
+      } as unknown as NonNullable<typeof window.superhiveDesktop>;
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          observe() {}
+          disconnect() {}
+        },
       );
+      return desktop;
+    }
+
+    it("飞书卡片的「打开」（/?message=ID#@编号/房间）：不进只读的本机界面，就在这一页换成对方页面，地址里去掉 message", async () => {
+      remoteApi.servers = [remoteServer()];
+      window.history.replaceState(null, "", `/?message=${remoteMessage.id}#@${REMOTE_KEY}/design`);
+      await renderOwner();
+      // 本机 Hive 记着的房间：先要交接码，拿到地址就在这一页打开（刚开的这一页没有点击，开不了新标签页）
+      await waitFor(() => expect(handoffRequests()).toHaveLength(1));
+      expect(handoffRequests()[0]!.body).toEqual({
+        origin: "http://10.0.0.9:8787",
+        roomId: "design",
+      });
+      await waitFor(() => expect(window.location.search).toBe(""));
+      expect(window.location.hash).not.toContain(REMOTE_KEY);
+      expect(document.querySelector(".remote-native-room")).toBeNull();
+      expect(FakeWebSocket.instances.some((item) => item.url.includes("/remote/"))).toBe(false);
+    });
+
+    it("桌面端点飞书卡片的「打开」：对方页面放到右边，交接码地址和要跳的那一条一起交给桌面端", async () => {
+      remoteApi.servers = [remoteServer()];
+      const desktop = installDesktop();
+      try {
+        window.history.replaceState(
+          null,
+          "",
+          `/?message=${remoteMessage.id}#@${REMOTE_KEY}/design`,
+        );
+        await renderOwner();
+        await waitFor(() =>
+          expect(desktop.open).toHaveBeenCalledWith("http://10.0.0.9:8787/?handoff=h#design", {
+            roomId: "design",
+            messageId: remoteMessage.id,
+          }),
+        );
+        expect(document.querySelector(".remote-native-room")).toBeNull();
+        expect(window.location.search).toBe("");
+      } finally {
+        delete window.superhiveDesktop;
+      }
+    });
+
+    it("点右下角别人房间 @ 你的提示（浏览器）：照侧栏点那一行在新标签页开对方页面，不进只读的本机界面", async () => {
+      const popup = {
+        closed: false,
+        opener: {},
+        document: { title: "", body: { textContent: "" } },
+        location: { replace: vi.fn() },
+        close: vi.fn(),
+      };
+      const open = vi.spyOn(window, "open").mockImplementation(() => popup as unknown as Window);
+      remoteApi.servers = [remoteServer()];
+      await renderOwner();
+      await screen.findByRole("button", { name: /^# 设计评审/ });
+      pushRemoteMention();
+      fireEvent.click(await remoteMentionToast());
+      // 点的这一刻先开空白页，拿到交接码地址再跳过去
+      expect(open).toHaveBeenCalledWith("", "_blank");
+      await waitFor(() =>
+        expect(popup.location.replace).toHaveBeenCalledWith(
+          "http://10.0.0.9:8787/?handoff=h#design",
+        ),
+      );
+      expect(document.querySelector(".remote-native-room")).toBeNull();
+      expect(window.location.hash).not.toContain(REMOTE_KEY);
+      expect(document.querySelector(".attention-toast.mention")).toBeNull();
+    });
+
+    it("点系统通知（浏览器）：和点右下角提示一样开对方页面", async () => {
+      FakeNotification.permission = "granted";
+      vi.spyOn(document, "hasFocus").mockReturnValue(false);
+      const open = vi.spyOn(window, "open").mockImplementation(() => null);
+      remoteApi.servers = [remoteServer()];
+      await renderOwner();
+      await screen.findByRole("button", { name: /^# 设计评审/ });
+      const before = FakeNotification.instances.length;
+      pushRemoteMention();
+      const notification = FakeNotification.instances[before] as FakeNotification & {
+        onclick?: () => void;
+      };
+      expect(notification?.title).toBe("小明 在 小明 · # 设计评审 提到了你");
+      act(() => notification.onclick?.());
+      await waitFor(() => expect(handoffRequests()).toHaveLength(1));
+      // 空白页被拦了：拿到地址再直接开一次新标签页
+      await waitFor(() =>
+        expect(open).toHaveBeenCalledWith(
+          "http://10.0.0.9:8787/?handoff=h#design",
+          "_blank",
+          "noopener,noreferrer",
+        ),
+      );
+      expect(document.querySelector(".remote-native-room")).toBeNull();
+    });
+
+    it("桌面端点右下角提示：桌面端记着的房间放到右边并跳到那一条；只有本机 Hive 记着的先要交接码，再交给桌面端打开并跳", async () => {
+      const ORIGIN = "http://10.0.0.9:8787";
+      remoteApi.servers = [
+        remoteServer({
+          rooms: [
+            { id: "design", name: "设计评审", unread: false },
+            { id: "ops", name: "运维", unread: false },
+          ],
+        }),
+      ];
+      // 桌面端记着 design（去过），ops 只有本机 Hive 记着
+      const desktop = installDesktop([
+        {
+          origin: ORIGIN,
+          host: "10.0.0.9:8787",
+          url: `${ORIGIN}/#design`,
+          lastOpenedAt: "",
+          open: false,
+          window: false,
+          name: "小明",
+          rooms: [
+            { id: "design", name: "设计评审", unread: false, mention: false, current: false },
+          ],
+        },
+      ]);
+      try {
+        await renderOwner();
+        await screen.findByRole("button", { name: /^# 设计评审/ });
+        pushRemoteMention();
+        fireEvent.click(await remoteMentionToast());
+        await waitFor(() =>
+          expect(desktop.show).toHaveBeenCalledWith({
+            origin: ORIGIN,
+            roomId: "design",
+            messageId: remoteMessage.id,
+            messageSeq: remoteMessage.seq,
+          }),
+        );
+        expect(handoffRequests()).toHaveLength(0);
+
+        const opsMessage = "00000000-0000-4000-8000-0000000000d1";
+        act(() =>
+          FakeWebSocket.instances[0]!.serverEvent({
+            type: "remote.mention",
+            mention: {
+              key: REMOTE_KEY,
+              roomId: "ops",
+              messageId: opsMessage,
+              seq: 9,
+              senderName: "小明",
+              preview: "运维里的话",
+              createdAt: remoteMessage.createdAt,
+            },
+            hiveName: "小明",
+            roomName: "运维",
+          }),
+        );
+        fireEvent.click(await remoteMentionToast());
+        await waitFor(() =>
+          expect(desktop.open).toHaveBeenCalledWith(`${ORIGIN}/?handoff=h#ops`, {
+            roomId: "ops",
+            messageId: opsMessage,
+            messageSeq: 9,
+          }),
+        );
+        expect(document.querySelector(".remote-native-room")).toBeNull();
+      } finally {
+        delete window.superhiveDesktop;
+      }
     });
 
     it("桌面端：本机界面开着 X 时左键点另一个别人的房间 Y，Y 放到右边、本机界面收起，侧栏亮 Y，地址不再是 #@X", async () => {
@@ -8492,6 +8703,45 @@ describe("App mention autocomplete", () => {
       }
     });
 
+    it("右键预览的本机界面：成员栏不拿照侧栏拼的房间去比，Agent 不挂「工作区待生效」（mac-book #1782）", async () => {
+      const user = userEvent.setup();
+      remoteApi.servers = [remoteServer()];
+      await renderOwner();
+      const row = (await screen.findByRole("button", { name: /^# 设计评审/ })).closest<HTMLElement>(
+        ".room-item",
+      )!;
+      fireEvent.contextMenu(row, { clientX: 40, clientY: 80 });
+      await user.click(await screen.findByRole("menuitem", { name: "用本机界面打开（预览）" }));
+      await waitFor(() =>
+        expect(FakeWebSocket.instances.some((item) => item.url.includes("/remote/"))).toBe(true),
+      );
+      const socket = FakeWebSocket.instances.find((item) => item.url.includes("/remote/"))!;
+      act(() => socket.open());
+      const self = {
+        ...participant("00000000-0000-4000-8000-0000000000c4", "Alice", "human"),
+        roomId: "design",
+      };
+      // 老版本对方照发的工作目录：和对方房间的工作区一样，其实没有待生效
+      const agent = {
+        ...participant("00000000-0000-4000-8000-0000000000c5", "xm-claude", "agent"),
+        roomId: "design",
+        workspace: { cwd: "/Users/xm/proj", roomWorkspace: "/Users/xm/proj" },
+      };
+      act(() =>
+        socket.serverEvent({
+          type: "room.snapshot",
+          self,
+          participants: [self, agent],
+          messages: [remoteMessage],
+          latestSeq: 1,
+        }),
+      );
+      const room = document.querySelector<HTMLElement>(".remote-native-room")!;
+      expect((await within(room).findAllByText("xm-claude")).length).toBeGreaterThan(0);
+      expect(within(room).queryByText("工作区待生效")).toBeNull();
+      expect(within(room).queryByText("未用工作区")).toBeNull();
+    });
+
     it("对方太旧、太新，或本机 Hive 没报编号时，右键没有这一项", async () => {
       remoteApi.servers = [
         remoteServer({ tier: "legacy" }),
@@ -8595,6 +8845,35 @@ describe("App mention autocomplete", () => {
       setShowFiles(false);
       await waitFor(() =>
         expect(screen.queryByRole("button", { name: /工作区文件与改动/ })).toBeNull(),
+      );
+    });
+
+    /** 在线的 Agent：工作目录是房间工作区原来的 /Users/alice/hive */
+    const pushAgent = () =>
+      act(() =>
+        FakeWebSocket.instances[0]!.serverEvent({
+          type: "presence.changed",
+          participant: {
+            ...participant("00000000-0000-4000-8000-0000000000b9", "helper", "agent"),
+            workspace: { cwd: "/Users/alice/hive", roomWorkspace: "/Users/alice/hive" },
+          },
+        }),
+      );
+
+    it("看不了工作区的访客：房间摘要里没有工作区，Agent 照样带着工作目录时也不挂「工作区待生效」（mac-book #1782）", async () => {
+      await renderGuest({ showFiles: false }, { workspace: undefined });
+      pushAgent();
+      expect((await screen.findAllByText("helper")).length).toBeGreaterThan(0);
+      expect(screen.queryByText("工作区待生效")).toBeNull();
+      expect(screen.queryByText("未用工作区")).toBeNull();
+    });
+
+    it("能看工作区的访客：房间工作区改了、Agent 还没换过去照常挂「工作区待生效」", async () => {
+      await renderGuest({ showFiles: true }, { workspace: "/Users/alice/next" });
+      pushAgent();
+      const badge = await screen.findByText("工作区待生效");
+      expect(badge.getAttribute("aria-label")).toBe(
+        "房间工作区已改为 /Users/alice/next，helper 空闲后生效；现在仍在 /Users/alice/hive",
       );
     });
 

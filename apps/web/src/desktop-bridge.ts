@@ -330,16 +330,23 @@ export type DesktopRemoteFrame = {
  * 别人的服务器：拿不到本机能力（老版本桌面端没有）。新版桌面端放在主窗口右边（show / frame），
  * 也能在单独的窗口里打开（openWindow）；老版本桌面端没有这几项，每个服务器开一个单独的窗口
  */
+/**
+ * 打开别人的房间以后让对方页面跳到的那一条（点了别人房间里 @ 你的提示）：桌面端打开以后交给页面
+ * （apps/desktop/src/remote-embed.ts 的 remoteJumpScript，页面那头是 desktop-jump.ts）。老版本桌面端不认，只打开房间
+ */
+export type DesktopRemoteJump = { roomId: string; messageId: string; messageSeq?: number };
+
 export type DesktopRemoteApi = {
   list(): Promise<DesktopRemoteServer[]>;
-  open(url: string): Promise<boolean>;
+  open(url: string, jump?: DesktopRemoteJump): Promise<boolean>;
   remove(origin: string): Promise<boolean>;
   /** 打开、关掉这台服务器的系统通知（客户端替它的页面弹的；老版本桌面端没有） */
   setNotify?(origin: string, on: boolean): Promise<boolean>;
   onChange(listener: (servers: DesktopRemoteServer[]) => void): () => void;
   onJoinRequest(listener: (request: DesktopJoinRequest) => void): () => void;
+  /** 带 messageId 时打开以后让那一页跳到那一条（老版本桌面端不认，只打开房间） */
   show?(
-    target: { origin: string; roomId?: string } | null,
+    target: { origin: string; roomId?: string; messageId?: string; messageSeq?: number } | null,
   ): Promise<"embedded" | "window" | "local" | false>;
   frame?(frame: DesktopRemoteFrame | null): void;
   /**

@@ -6,6 +6,8 @@
  * - 对方的回包按本机 @superhive/protocol 校验：多给的字段丢掉；列表里缺必填字段、格式坏掉的那一条丢掉，
  *   别的照常给；整个回包不像样的算 BAD_RESPONSE；
  * - 名字（房间名、Hive 名、成员名、发送人）当纯文本：去掉控制字符，限长；
+ * - 对方电脑上的路径（房间工作区、Agent 的工作目录）不给网页：本机界面没有「代码」面板用不上，老版本对方
+ *   还会照发给看不了工作区的访客（mac-book #1782）；
  * - /api/meta 里的地址换成本机的转接地址，房主才有的字段一律不给。
  *
  * 第一步只有读（加上 PUT /api/read-state 记已读）；附件（/api/attachments/:id）由 attachments.ts 处理。
@@ -77,11 +79,14 @@ type Participant = z.infer<typeof participantSchema>;
 type ChatMessage = z.infer<typeof chatMessageSchema>;
 
 export function cleanParticipant(participant: Participant): Participant {
-  return {
+  const cleaned: Participant = {
     ...participant,
     username: cleanName(participant.username),
     ...(participant.persona !== undefined ? { persona: cleanLine(participant.persona, 500) } : {}),
   };
+  // 对方电脑上的工作目录：本机界面用不上，不给（见文件头）
+  delete cleaned.workspace;
+  return cleaned;
 }
 
 export function cleanMessage(message: ChatMessage): ChatMessage {
@@ -94,8 +99,11 @@ export function cleanMessage(message: ChatMessage): ChatMessage {
   };
 }
 
-export function cleanRoom<T extends { name: string }>(room: T): T {
-  return { ...room, name: cleanRoomName(room.name) || "?" };
+export function cleanRoom<T extends { name: string; workspace?: string | undefined }>(room: T): T {
+  const cleaned = { ...room, name: cleanRoomName(room.name) || "?" };
+  // 对方电脑上的房间工作区：本机界面用不上，不给（见文件头）
+  delete cleaned.workspace;
+  return cleaned;
 }
 
 /* ---------- 列表里坏的那条丢掉 ---------- */

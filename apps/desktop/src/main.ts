@@ -88,6 +88,7 @@ import {
   embedNavigateUrl,
   embedUrl,
   parseEmbedFrame,
+  parseRemoteJump,
   remoteJumpScript,
   sameRemotePage,
   type EmbedFrame,
@@ -1438,7 +1439,15 @@ function runApp(): void {
     const contents =
       window && !window.isDestroyed() ? window.webContents : embeds.get(origin)?.view.webContents;
     if (!contents || contents.isDestroyed()) return;
-    void contents.executeJavaScript(script).catch(() => undefined);
+    const run = () => {
+      if (!contents.isDestroyed()) void contents.executeJavaScript(script).catch(() => undefined);
+    };
+    // 刚打开、正整页载入的（第一次打开、带交接码的地址）：等它载完再记，不然记在要被换掉的那一页上就丢了
+    if (contents.isLoadingMainFrame()) {
+      contents.once("did-finish-load", run);
+      return;
+    }
+    run();
   }
 
   /** 页面报备「弹了这个房间的通知」：只认它汇报过的房间 */
@@ -2182,11 +2191,15 @@ function runApp(): void {
     if (!trusted(event)) throw new Error("Forbidden");
     return remoteViews();
   });
-  ipcMain.handle(IPC.remoteOpen, (event, input: unknown) => {
+  ipcMain.handle(IPC.remoteOpen, (event, input: unknown, jumpInput?: unknown) => {
     if (!trusted(event)) throw new Error("Forbidden");
     const target = typeof input === "string" ? normalizeRemoteUrl(input) : undefined;
     if (!target) return false;
     openRemote(target);
+    // 点了别人房间里 @ 你的提示（本机页面弹的，本机 Hive 记着的房间先要了交接码）：打开以后让那一页跳到那一条
+    const jump = parseRemoteJump(jumpInput);
+    if (jump && !(allowedOrigin && target.origin === allowedOrigin))
+      jumpRemotePage(target.origin, jump);
     return true;
   });
   // 侧栏点了别人的房间（{origin, roomId}）或本机的房间（null）：主窗口右边换成它。
@@ -2199,7 +2212,12 @@ function runApp(): void {
       return "local";
     }
     if (!input || typeof input !== "object") return false;
-    const { origin, roomId } = input as { origin?: unknown; roomId?: unknown };
+    const { origin, roomId, messageId, messageSeq } = input as {
+      origin?: unknown;
+      roomId?: unknown;
+      messageId?: unknown;
+      messageSeq?: unknown;
+    };
     const server = remoteServers.find((item) => item.origin === origin);
     if (!server) return false;
     if (
@@ -2213,6 +2231,9 @@ function runApp(): void {
     };
     const existing = remoteWindows.get(server.origin);
     openRemote(target);
+    // 点了别人房间里 @ 你的提示（本机页面弹的）：打开以后让那一页跳到那一条（老版本页面不认，停在房间里）
+    const jump = parseRemoteJump({ roomId, messageId, messageSeq });
+    if (jump) jumpRemotePage(server.origin, jump);
     return existing && !existing.isDestroyed() ? "window" : "embedded";
   });
   // 本机页面右边留给别人房间的那块挪了、被弹窗盖住了：照着摆（null：这块没了）

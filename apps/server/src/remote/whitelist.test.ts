@@ -28,6 +28,24 @@ const message = (extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
+const summary = {
+  id: ROOM,
+  name: "general",
+  createdAt: "2026-12-15T08:00:00.000Z",
+  onlineCount: 1,
+  latestSeq: 1,
+};
+const agentMember = {
+  id: "2b2e7f49-0b0e-4b8e-9a43-9a7b1c1d2e3f",
+  roomId: ROOM,
+  username: "owner-claude",
+  type: "agent",
+  status: "online",
+  joinedAt: "2026-12-15T08:00:00.000Z",
+  lastSeenAt: "2026-12-15T08:00:00.000Z",
+};
+const ownerPaths = { cwd: "/Users/owner/proj", roomWorkspace: "/Users/owner/proj" };
+
 describe("白名单", () => {
   it("第一步读的那几个接口：路径照拼，查询参数校验过再重新拼", () => {
     expect(pathOf(matchRemoteRoute("GET", "/api/meta", {}, undefined))).toBe("/api/meta");
@@ -204,6 +222,33 @@ describe("回包校验", () => {
     expect(value.messages[1]!.content).toBe("<script>alert(1)</script>");
   });
 
+  it("对方电脑上的路径不给网页：房间列表里的工作区、成员列表里 Agent 的工作目录（mac-book #1782）", () => {
+    const rooms = clean("/api/rooms", {
+      rooms: [
+        {
+          ...summary,
+          workspace: "/Users/owner/proj",
+          branch: "main",
+        },
+      ],
+    });
+    const room = (rooms?.value as { rooms: Array<Record<string, unknown>> }).rooms[0]!;
+    expect(room).not.toHaveProperty("workspace");
+    expect(room.branch).toBe("main");
+    const members = clean(`/api/rooms/${ROOM}/participants`, {
+      participants: [
+        {
+          ...agentMember,
+          workspace: { cwd: "/Users/owner/proj", roomWorkspace: "/Users/owner/proj" },
+        },
+      ],
+    });
+    const member = (members?.value as { participants: Array<Record<string, unknown>> })
+      .participants[0]!;
+    expect(member).not.toHaveProperty("workspace");
+    expect(member.username).toBe("owner-claude");
+  });
+
   it("整个回包不像样的算不像样：不是对象、列表不是数组、缺必填字段", () => {
     expect(clean(`/api/rooms/${ROOM}/messages`, "hello")).toBeUndefined();
     expect(clean(`/api/rooms/${ROOM}/messages`, { messages: "x", latestSeq: 1 })).toBeUndefined();
@@ -260,6 +305,29 @@ describe("对方推来的事件", () => {
         ?.event,
     ).toMatchObject({ type: "message.created", message: { senderName: "x y" } });
     expect(cleanRemoteEvent({ type: "message.created", message: { id: 1 } })).toBeUndefined();
+  });
+
+  it("快照、上线广播、房间变化里对方电脑上的路径不转（mac-book #1782）", () => {
+    const snapshot = cleanRemoteEvent({
+      type: "room.snapshot",
+      self: { ...agentMember, type: "human", username: "Alice" },
+      participants: [{ ...agentMember, workspace: ownerPaths }],
+      messages: [],
+      latestSeq: 0,
+    })?.event as { participants: Array<Record<string, unknown>> };
+    expect(snapshot.participants[0]).not.toHaveProperty("workspace");
+    const presence = cleanRemoteEvent({
+      type: "presence.changed",
+      participant: { ...agentMember, workspace: ownerPaths },
+    })?.event as { participant: Record<string, unknown> };
+    expect(presence.participant).not.toHaveProperty("workspace");
+    expect(presence.participant.username).toBe("owner-claude");
+    const rooms = cleanRemoteEvent({
+      type: "rooms.changed",
+      room: { ...summary, workspace: "/Users/owner/proj" },
+    })?.event as { room: Record<string, unknown> };
+    expect(rooms.room).not.toHaveProperty("workspace");
+    expect(rooms.room.name).toBe("general");
   });
 
   it("mention 的名字和摘要当纯文本", () => {

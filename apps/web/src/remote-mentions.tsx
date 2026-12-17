@@ -3,7 +3,8 @@
  * - 本机 Hive 的后台连接实时收到一条，推 remote.mention 给房主页面（remote-rooms-events.ts 转过来）；
  * - 右下角一条提示，写明是哪台 Hive 的哪个房间、谁 @ 的你；提示音、系统通知和本机房间的 @ 走同一套设置
  *   （设置 →「通知」的「消息通知」「新消息提示音」）；你正看着那个房间时都不弹；
- * - 点提示、点系统通知打开那个房间（App 的 openRemoteMention：能用本机界面的到 `#@编号/房间` 并跳到那一条）；
+ * - 点提示、点系统通知打开那个房间（App 的 openRemoteMention：照侧栏点那一行的方式开对方页面、跳到那一条；
+ *   本机界面能发消息以后，能用本机界面的再到 `#@编号/房间`）；
  * - 侧栏那台服务器的右键菜单、设置 →「通知」里「别人的服务器」一组：「@ 我时推到飞书私聊」开关。
  * 侧栏的 @ 角标在 useRemoteServers 里（remote-mentions-model.ts 的 withRemoteMentions）。
  */
@@ -82,7 +83,7 @@ export function useRemoteMentionAlerts({
     shown: RemoteShown | undefined;
   };
   preferencesRef: RefObject<Preferences>;
-  /** 打开那个房间（App 接到块 E 的深链接；没有时退回侧栏那一行的打开方式） */
+  /** 打开那个房间（App 的 openRemoteMention） */
   onOpen: (mention: RemoteMention) => void;
 }) {
   const [toasts, setToasts] = useState<RemoteMentionToast[]>([]);

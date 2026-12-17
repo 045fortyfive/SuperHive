@@ -164,6 +164,17 @@ function useCollapsedRemoteServers() {
 /** 主窗口右边正显示的别人的房间 */
 export type RemoteShown = { origin: string; roomId?: string };
 
+/** 打开别人的房间以后要跳到的那一条（点了 @ 你的提示、系统通知、飞书卡片） */
+export type RemoteRoomJump = { messageId: string; messageSeq?: number };
+
+/**
+ * 打开别人的房间时多给的：
+ * - jump：桌面端打开对方页面以后让它跳到那一条（0.9.8 起的对方页面认，老版本页面、老版本桌面端停在房间里）；
+ *   浏览器里开的新标签页跳不了，只打开房间；
+ * - sameTab：浏览器里就在这一页打开。飞书卡片刚开的这一页没有点击，开新标签页会被拦
+ */
+export type RemoteOpenOptions = { jump?: RemoteRoomJump; sameTab?: boolean };
+
 export type RemoteServersState = {
   /** 桌面端「别人的服务器」的能力；浏览器里打开、或老版本桌面端没有 */
   remote: DesktopRemoteApi | undefined;
@@ -172,8 +183,11 @@ export type RemoteServersState = {
    * 点了以后、桌面端回话之前先按点的显示，免得闪一下
    */
   shown: RemoteShown | undefined;
-  /** 侧栏点了别人的房间：放在主窗口右边（老版本桌面端、或那个服务器开着单独的窗口时切到那个窗口） */
-  openRoom: (entry: RemoteGuestRoom) => void;
+  /**
+   * 侧栏点了别人的房间、点了它里面 @ 你的提示：放在主窗口右边（老版本桌面端、或那个服务器开着单独的窗口时
+   * 切到那个窗口），浏览器里开新标签页
+   */
+  openRoom: (entry: RemoteGuestRoom, options?: RemoteOpenOptions) => void;
   /** 主窗口右边切回本机房间 */
   showLocal: () => void;
   /** 右键「在新窗口打开」：在单独的窗口里打开（老版本桌面端本来就是单独的窗口） */
@@ -380,12 +394,12 @@ export function useRemoteServers(local: LocalAgentsStateLite | undefined): Remot
   }, [servers]);
   const shown = optimistic === undefined ? fromDesktop : (optimistic ?? undefined);
   const request = useCallback(
-    (target: RemoteShown | null) => {
+    (target: RemoteShown | null, jump?: RemoteRoomJump) => {
       if (!remote?.show) return;
       pending.current += 1;
       setOptimistic(target);
       void remote
-        .show(target)
+        .show(target && jump ? { ...target, ...jump } : target)
         .catch(() => undefined)
         .finally(() => {
           pending.current -= 1;
@@ -395,11 +409,22 @@ export function useRemoteServers(local: LocalAgentsStateLite | undefined): Remot
     [remote],
   );
   const openRoom = useCallback(
-    (entry: RemoteGuestRoom) => {
+    (entry: RemoteGuestRoom, options: RemoteOpenOptions = {}) => {
+      const { jump, sameTab } = options;
       const url = remoteRoomUrl(entry.origin, entry.room.id);
+      /** 桌面端打开这个地址；要跳到某一条时一起交过去，桌面端打开以后让那一页跳（老版本桌面端不认，只打开） */
+      const openOnDesktop = (target: string) =>
+        jump ? remote!.open(target, { roomId: entry.room.id, ...jump }) : remote!.open(target);
       // 本机 Hive 记着的：先向本机 Hive 要一个带交接码的地址，对方页面凭它换回身份，不用再填名字
       if (entry.via === "hive" && guestApi) {
         if (!remote) {
+          if (sameTab) {
+            void guestApi.open(entry.origin, entry.room.id).then(
+              (result) => window.location.assign(result.url),
+              () => window.location.assign(url),
+            );
+            return;
+          }
           // 浏览器：新标签页要在点的这一刻开（等地址回来再开会被拦），拿到地址再跳过去
           const tab = openPendingTab();
           void guestApi.open(entry.origin, entry.room.id).then(
@@ -413,8 +438,8 @@ export function useRemoteServers(local: LocalAgentsStateLite | undefined): Remot
         void guestApi
           .open(entry.origin, entry.room.id)
           .then(
-            (result) => remote.open(result.url),
-            () => remote.open(url),
+            (result) => openOnDesktop(result.url),
+            () => openOnDesktop(url),
           )
           .catch(() => undefined)
           .finally(() => {
@@ -424,15 +449,16 @@ export function useRemoteServers(local: LocalAgentsStateLite | undefined): Remot
       }
       if (!remote) return;
       if (!remote.show) {
-        void remote.open(url);
+        void openOnDesktop(url);
         return;
       }
+      const target = { origin: entry.origin, roomId: entry.room.id };
       // 开着单独的窗口：桌面端切到那个窗口，主窗口右边不动
       if (servers.find((server) => server.origin === entry.origin)?.window) {
-        void remote.show({ origin: entry.origin, roomId: entry.room.id });
+        void remote.show(jump ? { ...target, ...jump } : target);
         return;
       }
-      request({ origin: entry.origin, roomId: entry.room.id });
+      request(target, jump);
     },
     [remote, request, servers, guestApi],
   );

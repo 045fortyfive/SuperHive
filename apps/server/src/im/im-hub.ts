@@ -6741,7 +6741,8 @@ export class ImHub {
    * - 只推飞书：个人微信在你最后一次说话后只能推十条左右，别人房间的 @ 不占等你回答、等你放行的名额；
    * - 在任何档位都推：本机房间里 @ 房主的也是在每个档位都马上推（decideImDelivery 的 mentionsOwner）；
    * - 按「对方编号 + 消息 ID」去重：断线重连、本机重启都不推第二次；
-   * - 卡片按钮打开本机网页的 `#@编号/房间` 并跳到这一条，带房主登录票（和别的卡片一样）；
+   * - 卡片按钮打开本机网页的 `#@编号/房间?message=…`，带房主登录票（和别的卡片一样）；网页照点 @ 提醒的方式
+   *   开对方页面（见网页 App.tsx 的 MENTIONS_OPEN_NATIVELY）；
    * - 正文是别人的聊天内容：发出去以后清掉，1 小时还没发出去的不再补发（ImStore 的 TRANSIENT_EVENT_PREFIX）
    */
   notifyOwnerRemoteMention(mention: RemoteMention, context: RemoteMentionContext): number {

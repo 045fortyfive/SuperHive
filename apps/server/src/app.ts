@@ -161,6 +161,11 @@ import {
 } from "./worktrees.js";
 import { worktreeOccupancy } from "./worktree-occupancy.js";
 import { registerWorkspaceFileRoutes } from "./workspace-files-routes.js";
+import {
+  eventWithoutWorkspace,
+  participantWithoutWorkspace,
+  roomWithoutWorkspace,
+} from "./workspace-visibility.js";
 import { PluginRegistry, registerPluginRoomRoutes } from "./plugins.js";
 import { readOnlyGit, resolveInside } from "./workspace-files.js";
 import {
@@ -1287,7 +1292,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   });
 
   function broadcast(roomId: string, event: ServerEvent): void {
-    const deliver = sender(event);
+    const deliver = workspaceAwareSender(roomId, event);
     // 白板变化另推给开在别的房间、又能看这个房间的网页：左侧「所有房间的进展」和它的阻塞角标跟着变，
     // 不用轮询。只给人：Agent（Bridge）只管自己房间的白板。任务目录登记不进总览，不往外推
     const overview =
@@ -1297,15 +1302,39 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     for (const connection of connections) {
       const participant = connection.participant;
       if (!participant) continue;
-      if (participant.roomId === roomId) deliver(connection.socket);
+      if (participant.roomId === roomId) deliver(connection);
       else if (
         overview &&
         participant.type === "human" &&
         connection.principal &&
         canAccessRoom(connection.principal, roomId)
       )
-        deliver(connection.socket);
+        deliver(connection);
     }
+  }
+
+  /**
+   * 这个人看不看得到 roomId 里房主电脑上的路径（房间工作区、Agent 的工作目录，mac-book #1782）：
+   * 访客本人在这个房间没有「查看工作区文件」时看不到。房主、本机 Agent 照常看；访客带入的 Agent 不在这里管，
+   * 它的 Bridge 要拿房间工作区判断自己用不用得上（在别的电脑上本来就用不上）。
+   * 连接上记着的身份在房主改权限时刷新（见 PATCH /api/guests/:sessionId）
+   */
+  function hidesWorkspace(principal: Principal | undefined, roomId: string): boolean {
+    if (principal?.kind !== "guest" || principal.access.kind !== "human") return false;
+    return !principal.rooms.get(roomId)?.showFiles;
+  }
+
+  /** 发给一条连接：事件里带着房主电脑上的路径时，看不了的人收去掉路径的那份（两份都只序列化一次） */
+  function workspaceAwareSender(
+    roomId: string | undefined,
+    event: ServerEvent,
+  ): (connection: Connection) => void {
+    const deliver = sender(event);
+    const hidden = roomId === undefined ? undefined : eventWithoutWorkspace(event);
+    if (!hidden || roomId === undefined) return (connection) => deliver(connection.socket);
+    const deliverHidden = sender(hidden);
+    return (connection) =>
+      (hidesWorkspace(connection.principal, roomId) ? deliverHidden : deliver)(connection.socket);
   }
 
   /** 跨房间事件涉及的房间；访客只能收到自己房间的 */
@@ -1331,7 +1360,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       event.type === "invocation.updated"
         ? { ...event, invocation: visibleInvocation(event.invocation) }
         : event;
-    const deliver = sender(visibleEvent);
+    const deliver = workspaceAwareSender(roomId, visibleEvent);
     for (const connection of connections) {
       if (!connection.participant) continue;
       // 访客只收自己能进的房间的（能进好几个房间的，侧栏上这几个房间都跟着变）
@@ -1344,7 +1373,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       // 各房间的在线人数、最新消息是给网页侧栏的，Bridge 不处理；每个 Agent 上线都会广播一次，
       // 换代后两百多条连接同时加入时再发给所有 Agent 连接就是两百多乘两百多次写
       if (event.type === "room.activity" && connection.participant.type === "agent") continue;
-      deliver(connection.socket);
+      deliver(connection);
     }
   }
 
@@ -2965,6 +2994,39 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   }
 
   /**
+   * 房主改了访客在这个房间的权限：他开着的页面（含别的 Hive 替他连着的后台连接）刷新连接上记着的身份，
+   * 能不能看房主电脑上的路径跟着变（mac-book #1782）。房间摘要和在线 Agent 按新权限重发一份：
+   * 打开「查看工作区文件」后「代码」面板要房间工作区才出来，关掉后已经给过的路径要拿掉
+   */
+  function resendWorkspaceView(session: AccessSession): void {
+    const roomId = session.roomId;
+    const room = database.getRoom(roomId);
+    for (const connection of connections) {
+      const principal = connection.principal;
+      if (principal?.kind !== "guest" || principal.access.kind !== "human") continue;
+      if (!principal.access.grants.some((grant) => grant.session.id === session.id)) continue;
+      if (!refreshGuestConnection(connection)) continue;
+      const hide = hidesWorkspace(connection.principal, roomId);
+      if (room && !room.archivedAt) {
+        const summary = withBranch(room);
+        send(connection.socket, {
+          type: "rooms.changed",
+          room: hide ? roomWithoutWorkspace(summary) : summary,
+        });
+      }
+      if (connection.participant?.roomId !== roomId) continue;
+      // 只重发带工作目录的（在线的 Agent）：离线的重发一遍会让开着「成员上下线提醒」的页面再弹一次
+      for (const participant of participantsOf(roomId)) {
+        if (!participant.workspace) continue;
+        send(connection.socket, {
+          type: "presence.changed",
+          participant: hide ? participantWithoutWorkspace(participant) : participant,
+        });
+      }
+    }
+  }
+
+  /**
    * 访客多了一个房间（兑换了别的房间的邀请、房主让他也进）：他开着的页面刷新身份，侧栏加上这个房间
    */
   function guestRoomAdded(session: AccessSession): void {
@@ -2975,7 +3037,13 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       if (principal.access.identity?.id !== session.identityId) continue;
       if (!refreshGuestConnection(connection)) continue;
       if (room && connection.participant?.type === "human") {
-        send(connection.socket, { type: "rooms.changed", room: withBranch(room) });
+        const summary = withBranch(room);
+        send(connection.socket, {
+          type: "rooms.changed",
+          room: hidesWorkspace(connection.principal, room.id)
+            ? roomWithoutWorkspace(summary)
+            : summary,
+        });
       }
     }
   }
@@ -9284,6 +9352,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       // 成员列表里他那一行跟着变：房主的「改权限…」打开时是新值；他自己的页面收起执行过程、
       // 开关「代码」面板、去掉「邀请成员」（见网页 liveGuestAccess）
       refreshAccessPresence(access.familyOf(session.id));
+      resendWorkspaceView(session);
       return { session: sessionView(access.resolve(session, clock())) };
     } catch (error) {
       if (error instanceof HiveError) {
@@ -10922,8 +10991,15 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       const params = roomParamsSchema.safeParse(request.params);
       if (!params.success)
         return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
-      if (!guard(request, reply, params.data.roomId)) return reply;
-      return { participants: participantsOf(params.data.roomId) };
+      const principal = guard(request, reply, params.data.roomId);
+      if (!principal) return reply;
+      const participants = participantsOf(params.data.roomId);
+      // 访客看不了工作区时，Agent 的工作目录不给（mac-book #1782）
+      return {
+        participants: hidesWorkspace(principal, params.data.roomId)
+          ? participants.map(participantWithoutWorkspace)
+          : participants,
+      };
     },
   );
 
@@ -11095,7 +11171,11 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       rooms: database
         .listRooms(query.data.includeArchived)
         .filter((room) => canAccessRoom(principal, room.id))
-        .map(withBranch),
+        .map((room) => {
+          const summary = withBranch(room);
+          // 访客看不了工作区时，房间工作区（房主电脑上的路径）不给（mac-book #1782）
+          return hidesWorkspace(principal, room.id) ? roomWithoutWorkspace(summary) : summary;
+        }),
     };
   });
 
@@ -11416,10 +11496,14 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       // 每个进二十多个房间，按网页的完整快照算（全房间 200 条调用、白板、待办、定时）会把主线程占满几秒，
       // 监听队列溢出、新连接被重置，Agent 跟着重试又加重负担。白板、待办、定时 Agent 用工具按需读
       const agent = participant.type === "agent";
+      // 访客看不了工作区时，成员里 Agent 的工作目录不给（mac-book #1782）
+      const visible = hidesWorkspace(connection.principal, roomId)
+        ? participantWithoutWorkspace
+        : (item: Participant) => item;
       send(socket, {
         type: "room.snapshot",
-        self: withAccess(participant),
-        participants: participantsOf(roomId),
+        self: visible(withAccess(participant)),
+        participants: participantsOf(roomId).map(visible),
         messages: database.getRecentMessages(roomId),
         latestSeq: database.latestSeq(roomId),
         firstSeq: database.firstSeq(roomId),
