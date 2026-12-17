@@ -1,7 +1,7 @@
 import { AcpResponder, type AcpResponderDependencies, type AcpToolCall } from "./acp-responder.js";
 import { geminiHomeEnv, hasGeminiApiKey } from "./gemini-client.js";
 import type { HiveMcpConnection } from "./hive-mcp-config.js";
-import type { AgentAccessMode } from "./responder.js";
+import { AgentUpstreamError, type AgentAccessMode } from "./responder.js";
 import { noSelfUpdateEnv } from "./cli-self-update.js";
 
 /**
@@ -69,6 +69,15 @@ export function createAgyResponder(
       hive: options.hive,
       access,
       isHiveTool: isAgyHiveTool,
+      // agy 1.5.30 把执行失败写进 agent_message_chunk，随后仍返回 end_turn。
+      replyError(text, sessionId) {
+        if (!text.startsWith("⚠ agent executor error:")) return;
+        const overflow =
+          /maxMessageTokens must be positive|no messages fit within the context token budget/.test(
+            text,
+          );
+        return new AgentUpstreamError(text, sessionId, overflow ? "context_overflow" : undefined);
+      },
       // 没登录 Google 账号时，环境里有 GEMINI_API_KEY 就用它登录（会连 GOOGLE_GEMINI_BASE_URL 指的接口）
       auth: {
         hint: AGY_AUTH_HINT,
