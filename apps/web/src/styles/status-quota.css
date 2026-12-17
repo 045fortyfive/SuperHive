@@ -169,8 +169,21 @@
 .quota-window.warning i {
   background: var(--warning);
 }
-.quota-window.danger i {
-  background: var(--danger);
+/* 触顶是整条警示纹，不能当作还剩 100% 的实色填充。 */
+.quota-track.exhausted {
+  color: var(--danger);
+  background: repeating-linear-gradient(
+    -55deg,
+    currentColor 0 4px,
+    color-mix(in srgb, currentColor 35%, transparent) 4px 6px
+  );
+}
+.quota-window.old .quota-track.exhausted {
+  color: var(--text-tertiary);
+}
+.quota-track.unknown {
+  height: 2px;
+  background: repeating-linear-gradient(to right, var(--border) 0 5px, transparent 5px 8px);
 }
 .quota-window.old i {
   background: var(--text-tertiary);

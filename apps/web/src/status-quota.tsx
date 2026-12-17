@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent } from "react";
+import { Fragment, useRef, useState, type KeyboardEvent } from "react";
 import type { Participant, QuotaWindow } from "@superhive/protocol";
 import { agentProviderLabel, participantStatusLabel } from "./agent-setup";
 import { Icon } from "./app-icons";
@@ -138,15 +138,17 @@ export function quotaSummary({ services }: Rows) {
 function WindowLine({ window, now }: { window: QuotaWindow; now: number }) {
   const expired = reset(window, now);
   const old = stale(window, now);
-  const left = window.status === "rejected" ? undefined : window.remaining;
+  const exhausted = !expired && (window.status === "rejected" || window.remaining === 0);
+  const left = expired || exhausted ? undefined : window.remaining;
   return (
     <div className={`quota-window ${old || expired ? "old" : tone(window)}`}>
       <span>{period(window)}</span>
-      {!expired && left !== undefined && (
-        <span className="quota-track" aria-hidden="true">
-          <i style={{ width: `${left}%` }} />
-        </span>
-      )}
+      <span
+        className={`quota-track${exhausted ? " exhausted" : left === undefined ? " unknown" : ""}`}
+        aria-hidden="true"
+      >
+        {left !== undefined && <i style={{ width: `${left}%` }} />}
+      </span>
       <strong>
         {expired ? t("待更新") : old ? t("上次 {0}", { 0: value(window) }) : value(window)}
       </strong>
@@ -159,6 +161,30 @@ function WindowLine({ window, now }: { window: QuotaWindow; now: number }) {
       )}
     </div>
   );
+}
+
+/** 只给明确的订阅周期留位置。缺失的周读数不参加摘要，也不拿其他 Agent 的读数补。 */
+function WindowList({ agent, now }: { agent: Participant; now: number }) {
+  const windows = agent.quota;
+  if (!windows?.length) return null;
+  const order = ["primary", "secondary", "opus", "sonnet"];
+  const sorted = [...windows].sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
+  const missingWeek =
+    (agent.provider === "claude" || agent.provider === "codex") &&
+    sorted.some((w) => w.kind === "primary" && w.minutes === 300) &&
+    !sorted.some((w) => w.kind === "secondary");
+  return sorted.map((window) => (
+    <Fragment key={window.kind}>
+      <WindowLine window={window} now={now} />
+      {missingWeek && window.kind === "primary" && (
+        <div className="quota-window old">
+          <span>{t("每周")}</span>
+          <span className="quota-track unknown" aria-hidden="true" />
+          <strong>{t("尚未上报")}</strong>
+        </div>
+      )}
+    </Fragment>
+  ));
 }
 
 function Service({ row, now, perAgent }: { row: Row; now: number; perAgent: boolean }) {
@@ -189,9 +215,7 @@ function Service({ row, now, perAgent }: { row: Row; now: number; perAgent: bool
           </span>
         )}
       </div>
-      {agent.quota?.map((window) => (
-        <WindowLine key={window.kind} window={window} now={now} />
-      ))}
+      <WindowList agent={agent} now={now} />
     </section>
   );
 }

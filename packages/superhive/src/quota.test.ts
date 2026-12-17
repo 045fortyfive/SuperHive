@@ -71,6 +71,68 @@ describe("service quota readings", () => {
     expect(claudeQuota({ utilization: 99 })).toEqual([]);
   });
 
+  it("reads both Claude windows even when only the 5h status is on the event itself", () => {
+    const report = vi.fn();
+    const stream = new ClaudeStream(() => undefined);
+    stream.onQuota = quotaReporter(report);
+    stream.push(
+      JSON.stringify({
+        type: "rate_limit_event",
+        rate_limit_info: {
+          status: "allowed",
+          rateLimitType: "five_hour",
+          resetsAt: 1704069000,
+          unifiedWindows: {
+            five_hour: { utilization: 0.24 },
+            seven_day: { utilization: 0.13, resetsAt: 1704672000 },
+            overage: { utilization: 0.8 },
+          },
+        },
+      }) + "\n",
+    );
+    expect(report).toHaveBeenCalledTimes(1);
+    expect(report.mock.calls[0]?.[0]).toEqual([
+      {
+        kind: "primary",
+        minutes: 300,
+        remaining: 76,
+        status: "allowed",
+        resetsAt: "2024-01-01T00:30:00.000Z",
+        at: expect.any(String),
+      },
+      {
+        kind: "secondary",
+        minutes: 10080,
+        remaining: 87,
+        resetsAt: "2024-01-08T00:00:00.000Z",
+        at: expect.any(String),
+      },
+    ]);
+  });
+
+  it("scopes a rejection to its own window and ignores malformed or unrelated buckets", () => {
+    expect(
+      claudeQuota({
+        status: "rejected",
+        rateLimitType: "seven_day",
+        unifiedWindows: {
+          five_hour: { utilization: 0, status: "allowed" },
+          seven_day: { utilization: 1 },
+          seven_day_opus: { utilization: 0.25 },
+          seven_day_sonnet: { utilization: 25 },
+          overage: { status: "rejected" },
+        },
+      }),
+    ).toEqual([
+      { kind: "primary", minutes: 300, status: "allowed", remaining: 100 },
+      { kind: "secondary", minutes: 10080, status: "rejected", remaining: 0 },
+      { kind: "opus", minutes: 10080, remaining: 75 },
+    ]);
+    expect(
+      claudeQuota({ status: "allowed", unifiedWindows: { seven_day: { utilization: 0.4 } } }),
+    ).toEqual([{ kind: "secondary", minutes: 10080, remaining: 60 }]);
+  });
+
   it("only recognizes explicit subscription headers on Bee", () => {
     expect(
       headerQuota({ "x-ratelimit-remaining-tokens": "1024", "x-ratelimit-limit-tokens": "4096" }),

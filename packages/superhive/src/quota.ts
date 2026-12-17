@@ -3,9 +3,8 @@ import type { QuotaWindow } from "./hive-protocol.js";
 type Reading = Omit<QuotaWindow, "at">;
 type Report = (quota: QuotaWindow[]) => void;
 
-/** 同一轮的增量通知按窗口合并。重复读数每分钟最多更新一次，切模型/账号不拼上一轮的数据。 */
-export function quotaReporter(report?: Report) {
-  const windows = new Map<Reading["kind"], QuotaWindow>();
+/** 同一来源的增量通知按窗口合并。默认只在本轮生效，重复读数每分钟最多更新一次。 */
+export function quotaReporter(report?: Report, windows = new Map<Reading["kind"], QuotaWindow>()) {
   return (readings: Reading[], mode: "update" | "fill" = "update") => {
     if (!report || !readings.length) return;
     const now = Date.now();
@@ -69,22 +68,18 @@ export function codexQuota(snapshot: unknown): Reading[] {
   return result;
 }
 
-/** Claude Code 的 allowed 事件经常只有状态和重置时间。utilization 是比例，缺失不代表 0。 */
-export function claudeQuota(info: unknown): Reading[] {
-  const value = record(info);
-  if (!value) return [];
-  const type = value.rateLimitType;
-  const kind =
-    type === "seven_day_opus"
-      ? "opus"
-      : type === "seven_day_sonnet"
-        ? "sonnet"
-        : type === "seven_day"
-          ? "secondary"
-          : type === "five_hour" || type == null
-            ? "primary"
-            : undefined;
-  if (!kind) return [];
+const claudeWindows = {
+  five_hour: "primary",
+  seven_day: "secondary",
+  seven_day_opus: "opus",
+  seven_day_sonnet: "sonnet",
+} as const;
+
+function claudeReading(
+  kind: Reading["kind"],
+  value: Record<string, unknown>,
+  minutes?: number,
+): Reading[] {
   const status =
     value.status === "allowed_warning"
       ? "warning"
@@ -99,11 +94,39 @@ export function claudeQuota(info: unknown): Reading[] {
     {
       kind,
       ...reset(value.resetsAt),
-      ...(type ? { minutes: type === "five_hour" ? 300 : 10080 } : {}),
+      ...(minutes ? { minutes } : {}),
       ...(remaining !== undefined ? { remaining } : {}),
       ...(status ? { status } : {}),
     },
   ];
+}
+
+/** 新版 Claude 在 unifiedWindows 同时给出多个周期，外层的状态和重置时间只属于 rateLimitType。 */
+export function claudeQuota(info: unknown): Reading[] {
+  const value = record(info);
+  if (!value) return [];
+  const windows = record(value.unifiedWindows);
+  const readings: Reading[] = [];
+  for (const [type, kind] of Object.entries(claudeWindows)) {
+    const window = record(windows?.[type]);
+    const current = value.rateLimitType === type ? value : undefined;
+    if (!window && !current) continue;
+    readings.push(
+      ...claudeReading(
+        kind,
+        {
+          status: current?.status === "rejected" ? "rejected" : (window?.status ?? current?.status),
+          utilization: window?.utilization ?? current?.utilization,
+          resetsAt: window?.resetsAt ?? current?.resetsAt,
+        },
+        type === "five_hour" ? 300 : 10080,
+      ),
+    );
+  }
+  // 老版本可能只上报一个未命名的周期。已有明确读数时不额外生成一行。
+  return !readings.length && value.rateLimitType == null
+    ? claudeReading("primary", value)
+    : readings;
 }
 
 /** Copilot 的 assistant.usage.quotaSnapshots，忽略单次调用的 token 和计费倍数。 */

@@ -1583,6 +1583,54 @@ describe("底栏额度", () => {
     expect(dialog.getByText("待更新")).toBeTruthy();
   });
 
+  it("Claude 按 5 小时、每周排列，已限额和确切的 0% 都保留触顶条", () => {
+    renderBar({
+      participants: [
+        agent("C", "online", {
+          provider: "claude",
+          quota: [
+            { kind: "secondary", minutes: 10080, status: "rejected", at: new Date().toISOString() },
+            fresh(0),
+          ],
+        }),
+      ],
+    });
+    fireEvent.click(trigger());
+    const panel = screen.getByRole("dialog");
+    const lines = panel.querySelectorAll(".quota-window");
+    expect(lines[0]?.textContent).toContain("5 小时");
+    expect(lines[0]?.textContent).toContain("0%");
+    expect(lines[1]?.textContent).toContain("每周");
+    expect(lines[1]?.textContent).toContain("已限额");
+    expect(panel.querySelectorAll(".quota-window.danger .quota-track.exhausted")).toHaveLength(2);
+    expect(panel.textContent).not.toContain("100%");
+  });
+
+  it("Claude 单独上报 5 小时就标明周额度未上报，重置后撤掉红条", () => {
+    const participant = agent("C", "online", { provider: "claude", quota: [fresh(36)] });
+    const bar = renderBar({ participants: [participant] });
+    fireEvent.click(trigger());
+    const panel = screen.getByRole("dialog");
+    const weekly = () => within(panel).getByText("每周").parentElement!;
+    expect(weekly().textContent).toContain("尚未上报");
+    expect(weekly().textContent).not.toContain("%");
+    expect(trigger().textContent).toContain("36%");
+    const week = { ...fresh(0, 10080), kind: "secondary" as const };
+    bar.rerender({ participants: [{ ...participant, quota: [fresh(36), week] }] });
+    expect(weekly().querySelector(".quota-track.exhausted")).toBeTruthy();
+    bar.rerender({
+      participants: [
+        {
+          ...participant,
+          quota: [fresh(36), { ...week, resetsAt: new Date(Date.now() - 1000).toISOString() }],
+        },
+      ],
+    });
+    expect(weekly().textContent).toContain("待更新");
+    expect(weekly().querySelector(".exhausted")).toBeNull();
+    expect(trigger().textContent).toContain("36%");
+  });
+
   it("超过 8 项可搜索、清空、关闭，服务上报新额度时原地更新", () => {
     const participants = Array.from({ length: 10 }, (_, index) =>
       agent("test-" + index, "online", { provider: "provider" + index }),

@@ -1,6 +1,6 @@
 /* global window, location, URLSearchParams, MessageEvent */
 // pnpm preview:sandbox -- node scripts/screenshot.mjs --url {url} --init-script scripts/fixtures/status-quota.js --action click:.status-quota
-// 只在截图沙箱的快照里加示例数据。?quota=none 没有接入，?quota=few 两个服务。
+// 只在截图沙箱的快照里加示例数据。?quota=none 没有接入，few 两个服务，partial 缺周读数，limit 触顶。
 (() => {
   const mode = new URLSearchParams(location.search).get("quota");
   const iso = (minutes) => new Date(Date.now() + minutes * 60_000).toISOString();
@@ -19,8 +19,18 @@
     resetsAt: iso(3530),
   });
   const agents = [
-    ["codex", "Codex", "busy", [primary(68), weekly(42)]],
-    ["claude", "rd-claude", "online", [primary(8, 2, 46)]],
+    ["codex", "Codex", "busy", [primary(68), weekly(mode === "limit" ? 0 : 42)]],
+    [
+      "claude",
+      "rd-claude",
+      "online",
+      [
+        primary(8, 2, 46),
+        ...(mode === "partial"
+          ? []
+          : [mode === "limit" ? { ...weekly(undefined), status: "rejected" } : weekly(63)]),
+      ],
+    ],
     [
       "copilot",
       "rd-copilot",
@@ -38,7 +48,10 @@
       "claude",
       "rd-claude-very-long-service-name",
       "busy",
-      [{ kind: "secondary", minutes: 10080, status: "rejected", at: iso(-5), resetsAt: iso(62) }],
+      [
+        primary(34, 5),
+        { kind: "secondary", minutes: 10080, status: "rejected", at: iso(-5), resetsAt: iso(62) },
+      ],
     ],
     ["codex", "codex2", "online", [primary(71, 32)]],
     ["codex", "codex3", "online", [primary(9, 90, -2)]],
@@ -57,7 +70,7 @@
           if (data.type !== "room.snapshot" || mode === "none") return listener.call(this, event);
           const roomId = data.self.roomId;
           for (const [i, [provider, username, status, quota]] of agents.entries()) {
-            if (mode === "few" && i > 1) break;
+            if (["few", "limit", "partial"].includes(mode) && i > 1) break;
             data.participants.push({
               id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
               type: "agent",
