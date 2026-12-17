@@ -55,6 +55,8 @@ export type AcpToolCall = {
 export type AcpPermissionRequestMeta = { _meta?: unknown };
 
 export type AcpResponderOptions = {
+  /** 个别 CLI 会把执行错误当作正常回复发来，在拼好最后一段文本后识别。 */
+  replyError?: (text: string, sessionId: string) => Error | undefined;
   /** 日志与错误里显示的名称，如 "OpenCode" */
   label: string;
   command: string;
@@ -883,6 +885,11 @@ export class AcpResponder implements AgentResponder {
     if (!text) {
       const reason = stopReason === "end_turn" ? "" : `（${stopReason}）`;
       this.finishTurn(turn, new Error(`${label} 没有返回可发送的文本${reason}。`));
+      return;
+    }
+    const error = this.options.replyError?.(text, turn.sessionId!);
+    if (error) {
+      this.finishTurn(turn, error);
       return;
     }
     // max_tokens / max_turn_requests 时仍把已生成的回答发出去，比整轮失败更有用

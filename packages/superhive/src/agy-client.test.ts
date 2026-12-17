@@ -28,6 +28,7 @@ class FakeAgy implements StdioTransport {
     readonly args: string[],
     readonly options: { cwd: string; env?: Record<string, string> },
     private readonly resume: boolean,
+    private readonly replyText = "ok",
   ) {}
 
   write(line: string) {
@@ -59,7 +60,7 @@ class FakeAgy implements StdioTransport {
             sessionId: message.params.sessionId,
             update: {
               sessionUpdate: "agent_message_chunk",
-              content: { type: "text", text: "ok" },
+              content: { type: "text", text: this.replyText },
             },
           },
         });
@@ -87,7 +88,7 @@ class FakeAgy implements StdioTransport {
  */
 function setupAgy(
   resume: boolean,
-  options: { access?: "read-only" | "full"; model?: string } = {},
+  options: { access?: "read-only" | "full"; model?: string; replyText?: string } = {},
 ) {
   const agents: FakeAgy[] = [];
   const createTransport = vi.fn(
@@ -96,7 +97,7 @@ function setupAgy(
       args: string[],
       spawnOptions: { cwd: string; env?: Record<string, string> },
     ): StdioTransport => {
-      const agent = new FakeAgy(command, args, spawnOptions, resume);
+      const agent = new FakeAgy(command, args, spawnOptions, resume, options.replyText);
       agents.push(agent);
       return agent;
     },
@@ -115,6 +116,38 @@ function setupAgy(
 }
 
 describe("agy ACP profile", () => {
+  it("rejects an executor warning even when agy reports end_turn", async () => {
+    const warning =
+      "⚠ agent executor error: generating and executing: serializing trajectory: maxMessageTokens must be positive, got 0";
+    const { responder } = setupAgy(true, { replyText: `\n${warning}\n` });
+    await expect(responder.reply({ instructions: "rules", prompt: "hi" })).rejects.toMatchObject({
+      name: "AgentUpstreamError",
+      reason: warning,
+      kind: "context_overflow",
+      threadId: "ses-agy",
+    });
+  });
+
+  it.each([
+    ["no messages fit within the context token budget", "context_overflow"],
+    ["unexpected executor failure", "provider_error"],
+  ])("uses the upstream failure policy for %s", async (detail, kind) => {
+    const replyText = `⚠ agent executor error: ${detail}`;
+    const { responder } = setupAgy(true, { replyText });
+    await expect(responder.reply({ instructions: "rules", prompt: "hi" })).rejects.toMatchObject({
+      name: "AgentUpstreamError",
+      kind,
+    });
+  });
+
+  it("keeps an explanation quoting an executor warning as a normal reply", async () => {
+    const replyText = "The log said: ⚠ agent executor error: example";
+    const { responder } = setupAgy(true, { replyText });
+    await expect(responder.reply({ instructions: "rules", prompt: "hi" })).resolves.toMatchObject({
+      text: replyText,
+    });
+  });
+
   it("only skips permission prompts in full access", () => {
     expect(agyAccessArgs("read-only")).toEqual([]);
     expect(agyAccessArgs("workspace")).toEqual([]);
