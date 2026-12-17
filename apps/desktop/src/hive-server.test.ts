@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DevMarker } from "./dev-marker.js";
 import {
   discover,
@@ -12,6 +12,7 @@ import {
   serverEnv,
   startServer,
   statePathFor,
+  stopServer,
   superhiveHome,
   type ServiceState,
 } from "./hive-server.js";
@@ -285,6 +286,28 @@ describe("discover while pnpm dev owns the preferred port", () => {
       expect(result).toEqual({ kind: "start", port: 8787 });
     }
     expect(waits).toEqual([]);
+  });
+});
+
+describe("stopServer", () => {
+  it.each([false, true])("only reports and ends a stuck child (stuck=%s)", async (stuck) => {
+    dir = mkdtempSync(path.join(os.tmpdir(), "hive-stop-"));
+    const statePath = statePathFor(dir);
+    const replacement = state({ instanceId: "replacement" });
+    writeFileSync(statePath, JSON.stringify(replacement));
+    const kill = vi.fn(() => true);
+    const onTimeout = vi.fn();
+    await stopServer({
+      state: state(),
+      child: { pid: 123, kill, on: vi.fn(), stdout: null, stderr: null },
+      exited: stuck ? new Promise<number>(() => {}) : Promise.resolve(0),
+      statePath,
+      timeoutMs: 5,
+      onTimeout,
+    });
+    expect(kill).toHaveBeenCalledTimes(stuck ? 1 : 0);
+    expect(onTimeout).toHaveBeenCalledTimes(stuck ? 1 : 0);
+    expect(JSON.parse(readFileSync(statePath, "utf8"))).toEqual(replacement);
   });
 });
 
