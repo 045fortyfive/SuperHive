@@ -394,6 +394,9 @@ importers:
       qrcode:
         specifier: 1.5.4
         version: 1.5.4
+      quickjs-wasi:
+        specifier: 3.6.2
+        version: 3.6.2
       smol-toml:
         specifier: ^1.9.1
         version: 1.9.1

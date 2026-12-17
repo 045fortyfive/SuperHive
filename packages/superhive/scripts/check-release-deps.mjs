@@ -29,7 +29,25 @@ function packageName(specifier) {
 }
 
 const importPattern = /(?:from\s*|import\s*\(?\s*|require\s*\(\s*)["']([^"']+)["']/g;
+// pi 的 esbuild 产物里导入没有空格、用双引号，避免把提示词里的 from "..." 当成导入。
+const vendorImportPattern = /(?:\bfrom|\bimport\(|\brequire\()"([a-zA-Z@][^"]*)"/g;
+// require.resolve 引用的资源也要随包装上（如 codemode 的 WASM）。不能泛匹配 .resolve：
+// 除了 path 和 Promise，Server 的开发分支里还有 import.meta.resolve("tsx")。
+const resolvePattern =
+  /\b(?:require\d*|createRequire\d*\(\s*import\.meta\.url\s*\))\.resolve\s*\(\s*["']([^"']+)["']/g;
 const builtins = new Set(builtinModules.flatMap((name) => [name, `node:${name}`]));
+
+function* externalPackages(code, vendor = false) {
+  for (const pattern of [vendor ? vendorImportPattern : importPattern, resolvePattern]) {
+    for (const [, spec] of code.matchAll(pattern)) {
+      if (!/^[a-zA-Z@]/.test(spec) || builtins.has(spec) || spec.startsWith("node:")) continue;
+      // 只有未打包的 pi 才走 getAliases() 里的 require3.resolve，bundle 用内嵌的虚拟模块。
+      // 仍要检查真正的 typebox 导入。
+      if (vendor && pattern === resolvePattern && PI_UNBUNDLED_ALIASES.has(spec)) continue;
+      yield packageName(spec);
+    }
+  }
+}
 
 const pkg = JSON.parse(await readFile(path.join(pkgRoot, "package.json"), "utf8"));
 // better-sqlite3 是可选依赖：只有 Server 用，npx superhive join 在装不上它（下载预编译超时、本机编译失败）时也能跑
@@ -38,11 +56,11 @@ const dependencies = new Set([
   ...Object.keys(pkg.optionalDependencies ?? {}),
 ]);
 
-// dist/vendor/pi 是内置的 Bee 用的 pi 预打包 bundle（scripts/vendor-pi.mjs）：依赖都打在里面，只有下面几个
-// 装不上也能跑的可选原生包留在外面（pi 用 try/catch 动态加载，缺了就不做图片缩放、不支持 Kerberos 等）。
-// 换 pi 版本后多出别的外部包要先核对它是不是可选的，再补进这里
+// 内置 Bee 的 pi bundle 需要的外部包必须在 dependencies。只有确认缺了也能跑的才放行。
 const vendorDir = path.join(distDir, "vendor");
+const PI_UNBUNDLED_ALIASES = new Set(["typebox", "typebox/compile", "typebox/value"]);
 const VENDOR_OPTIONAL = new Set([
+  // pi 用 try/catch 动态加载的可选原生包
   "@silvia-odwyer/photon-node",
   "@aws-sdk/signature-v4-crt",
   "kerberos",
@@ -61,11 +79,7 @@ const missing = new Map();
 const found = new Map();
 for (const file of files) {
   const code = await readFile(file, "utf8");
-  for (const match of code.matchAll(importPattern)) {
-    const spec = match[1];
-    if (!/^[a-zA-Z@]/.test(spec)) continue; // 相对/绝对路径不涉及安装
-    if (builtins.has(spec) || spec.startsWith("node:")) continue;
-    const name = packageName(spec);
+  for (const name of externalPackages(code)) {
     if (dependencies.has(name)) {
       found.set(name, (found.get(name) ?? 0) + 1);
       continue;
@@ -78,20 +92,19 @@ for (const file of files) {
 const vendorExternal = new Map();
 for (const file of vendorFiles) {
   const code = await readFile(file, "utf8");
-  // bundle 是 esbuild 压缩过的：真正的导入都写成 from"x"、import("x")、require("x")（没有空格、双引号），
-  // 这样能避开字符串里碰巧出现的 from "..."（提示词、报错文案）
-  for (const match of code.matchAll(/(?:\bfrom|\bimport\(|\brequire\()"([a-zA-Z@][^"]*)"/g)) {
-    const spec = match[1];
-    if (builtins.has(spec) || spec.startsWith("node:")) continue;
-    const name = packageName(spec);
+  for (const name of externalPackages(code, true)) {
     if (VENDOR_OPTIONAL.has(name)) continue;
+    if (Object.hasOwn(pkg.dependencies ?? {}, name)) {
+      found.set(name, (found.get(name) ?? 0) + 1);
+      continue;
+    }
     if (!vendorExternal.has(name)) vendorExternal.set(name, new Set());
     vendorExternal.get(name).add(path.relative(pkgRoot, file));
   }
 }
 if (vendorExternal.size > 0) {
   console.error(
-    "[check-release-deps] 内置 Bee 用的 pi bundle 引用了没打进去的外部包（核对是否可选后补进 VENDOR_OPTIONAL）：",
+    "[check-release-deps] 内置 Bee 用的 pi bundle 引用了未声明的外部包（补进 dependencies，确认可选的才能加到 VENDOR_OPTIONAL）：",
   );
   for (const [name, refs] of vendorExternal)
     console.error(`  ${name}：${[...refs].slice(0, 3).join("、")}`);
@@ -116,7 +129,7 @@ if (missing.size > 0) {
 }
 
 console.log(
-  `[check-release-deps] OK：${files.length} 个产物文件，${found.size} 个外部包均已声明在 dependencies`,
+  `[check-release-deps] OK：${allFiles.length} 个产物文件，${found.size} 个外部包均已声明`,
 );
 for (const [name, count] of [...found].sort()) console.log(`  ${name}（引用 ${count} 处）`);
 
