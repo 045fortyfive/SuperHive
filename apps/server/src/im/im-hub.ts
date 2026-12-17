@@ -6742,7 +6742,7 @@ export class ImHub {
    * - 在任何档位都推：本机房间里 @ 房主的也是在每个档位都马上推（decideImDelivery 的 mentionsOwner）；
    * - 按「对方编号 + 消息 ID」去重：断线重连、本机重启都不推第二次；
    * - 卡片按钮打开本机网页的 `#@编号/房间?message=…`，带房主登录票（和别的卡片一样）；网页照点 @ 提醒的方式
-   *   开对方页面（见网页 App.tsx 的 MENTIONS_OPEN_NATIVELY）；
+   *   开对方页面（见网页 native-remote-view.ts 的 NATIVE_REMOTE_VIEW）；
    * - 正文是别人的聊天内容：发出去以后清掉，1 小时还没发出去的不再补发（ImStore 的 TRANSIENT_EVENT_PREFIX）
    */
   notifyOwnerRemoteMention(mention: RemoteMention, context: RemoteMentionContext): number {

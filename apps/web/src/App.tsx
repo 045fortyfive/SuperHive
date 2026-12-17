@@ -186,10 +186,12 @@ import {
 import { useRemoteServers, type RemoteOpenOptions } from "./remote-servers-list";
 import {
   RemoteMentionToasts,
+  listedRemoteEntry,
   remoteMentionEntry,
   remoteMentionMenuItems,
   useRemoteMentionAlerts,
 } from "./remote-mentions";
+import { NATIVE_REMOTE_VIEW } from "./native-remote-view";
 import {
   confirmLeaveRemoteJoin,
   remoteAgentRoomMenu,
@@ -226,19 +228,6 @@ import {
 
 /** 房主页面核对「可清理任务目录」提醒数量的间隔，见下面的 useEffect */
 const WORKTREE_NOTICE_POLL_MS = 60_000;
-
-/**
- * 点别人房间里 @ 你的提醒（右下角提示、系统通知、飞书卡片）用不用本机界面打开。
- * 暂时是 false：本机界面第一步只能看、不能回，点了 @ 提醒进去还得再点一次「在对方页面打开」（mac-book #1781），
- * 先一律照侧栏点那一行的方式开对方页面、跳到那一条；本机界面只从右键「用本机界面打开（预览）」进。
- * 第 2 步（能发消息）做完改回 true：能用本机界面的（canOpenNatively）又用本机界面打开、跳到那一条
- */
-const MENTIONS_OPEN_NATIVELY = false;
-
-/** 地址里的别人的房间（`#@编号/房间`）是不是点 @ 提醒来的：带着要跳的那一条（飞书卡片的「打开」）就是 */
-function isMentionRoute(route: RemoteRoute): boolean {
-  return Boolean(route.messageId) && !MENTIONS_OPEN_NATIVELY;
-}
 
 export function App({
   guest,
@@ -370,22 +359,27 @@ export function App({
   const remoteShown = remote.shown;
   // 用本机界面打开的别人的房间（#@编号/房间，第一步只能看）：叠在本机对话区上面，本机的藏起来不卸掉。
   // 打开过一次以后 RemoteRoomHost 一直挂着（打开过的房间留在页面里，切回来马上显示），不显示时断开实时连接
-  // 刷新时 meta 还没回来、不知道是不是房主：先照地址记下要看的房间，知道是房主了才真的显示
-  // 地址里带着要跳的那一条（飞书卡片的「打开」）是点 @ 提醒来的，不进本机界面：等知道是房主、别人的服务器列表到了，
-  // 照点提醒的方式开对方页面（见下面 mentionLink 那段）。只写房间的是右键预览后刷新，照旧回到本机界面
-  const [nativeWanted, setNativeRemote] = useState<RemoteRoute | undefined>(() => {
-    const route = guest ? undefined : remoteRouteFromHash();
-    return route && !isMentionRoute(route) ? route : undefined;
-  });
-  /** 点 @ 提醒来的地址（飞书卡片、地址栏里换成的）：还没打开的那一条；sameTab：浏览器里就在这一页打开 */
-  const [mentionLink, setMentionLink] = useState<
+  // 刷新时 meta 还没回来、不知道是不是房主：先照地址记下要看的房间，知道是房主了才真的显示。
+  // 本机界面的总开关 NATIVE_REMOTE_VIEW 关着（第 2 步能发消息之前）时一律不进来，地址里的房间见下面 remoteLink
+  const [nativeWanted, setNativeRemote] = useState<RemoteRoute | undefined>(() =>
+    NATIVE_REMOTE_VIEW && !guest ? remoteRouteFromHash() : undefined,
+  );
+  /**
+   * 地址里的别人的房间（`#@编号/房间`：刷新、地址栏换过去、飞书卡片的「打开」带着要跳的那一条）还没打开的：
+   * 本机界面关着时等知道是房主、别人的服务器列表到了，照点侧栏那一行的方式开对方页面（见下面 remoteLink 那段）。
+   * sameTab：浏览器里就在这一页打开（刚载入、地址栏换过去都没有点击，开新标签页会被拦）
+   */
+  const [remoteLink, setRemoteLink] = useState<
     { route: RemoteRoute; sameTab: boolean } | undefined
   >(() => {
-    const route = guest ? undefined : remoteRouteFromHash();
-    return route && isMentionRoute(route) ? { route, sameTab: true } : undefined;
+    const route = NATIVE_REMOTE_VIEW || guest ? undefined : remoteRouteFromHash();
+    return route ? { route, sameTab: true } : undefined;
   });
   const [nativeHostWanted, setNativeHostRoute] = useState<RemoteRoute | undefined>(nativeWanted);
-  const nativeAllowed = isOwner && !guest;
+  /** 地址里的别人的房间认不认：本机页面上的房主（别人的服务器列表、/remote 转接都只给房主） */
+  const remoteRoutesAllowed = isOwner && !guest;
+  /** 能用本机界面看别人的房间：总开关开着（第 2 步），且是本机页面上的房主 */
+  const nativeAllowed = NATIVE_REMOTE_VIEW && remoteRoutesAllowed;
   const metaLoaded = Boolean(meta);
   const nativeRemote = nativeAllowed ? nativeWanted : undefined;
   const nativeHostRoute = nativeAllowed ? nativeHostWanted : undefined;
@@ -601,7 +595,13 @@ export function App({
   const remoteMentions = useRemoteMentionAlerts({
     remote,
     preferencesRef: notificationPreferencesRef,
-    onOpen: (mention) => openRemoteMention(mention),
+    onOpen: (mention) =>
+      openRemoteRoute({
+        key: mention.key,
+        roomId: mention.roomId,
+        messageId: mention.messageId,
+        ...(mention.seq === undefined ? {} : { messageSeq: mention.seq }),
+      }),
   });
   const membersCloseRef = useRef<HTMLButtonElement>(null);
   const roomsCloseRef = useRef<HTMLButtonElement>(null);
@@ -1582,7 +1582,7 @@ export function App({
     },
     [desktopRemote, openRemotePage],
   );
-  /** 能用本机界面看别人的房间：本机页面上的房主（/remote 只认房主凭据） */
+  /** 能用本机界面看别人的房间：总开关开着，本机页面上的房主（/remote 只认房主凭据） */
   const canOpenNativeRemote = nativeAllowed;
   /** 用本机界面打开别人的房间：桌面端右边嵌着的对方页面先收起来 */
   const openNativeRemote = useCallback(
@@ -1669,11 +1669,13 @@ export function App({
 
   useEffect(() => {
     const handleHashChange = () => {
-      // #@编号/房间：带着要跳的那一条的是点 @ 提醒来的，照点提醒的方式开对方页面；只写房间的用本机界面打开
+      // #@编号/房间（地址栏换过去、点了这样的链接）：本机界面关着时照点侧栏那一行的方式开对方页面，
+      // 带着要跳的那一条的跳过去；本机界面打开以后（第 2 步）用本机界面打开。
+      // 浏览器里就在这一页换过去：地址栏换的没有点击，开新标签页会被拦，结果什么都没发生
       const route = remoteRouteFromHash();
-      if (route && canOpenNativeRemote) {
-        if (isMentionRoute(route)) setMentionLink({ route, sameTab: false });
-        else openNativeRemote(route);
+      if (route && remoteRoutesAllowed) {
+        if (canOpenNativeRemote) openNativeRemote(route);
+        else setRemoteLink({ route, sameTab: true });
         return;
       }
       const roomId = roomIdFromHash();
@@ -1687,20 +1689,28 @@ export function App({
     };
     window.addEventListener("hashchange", handleHashChange);
     return () => window.removeEventListener("hashchange", handleHashChange);
-  }, [canOpenNativeRemote, currentRoomId, nativeRemote, openNativeRemote, switchRoom]);
+  }, [
+    canOpenNativeRemote,
+    currentRoomId,
+    nativeRemote,
+    openNativeRemote,
+    remoteRoutesAllowed,
+    switchRoom,
+  ]);
 
-  // 点 @ 提醒来的地址（飞书卡片的「打开」）：知道是房主、本机 Hive 和桌面端记着的别人的服务器都到了以后，
-  // 照点提醒的方式开对方页面、跳到那一条（mac-book #1781）。侧栏里没有这台、这个房间时退回本机界面，至少看得到那一条
+  // 地址里的别人的房间（刷新、地址栏换过去、飞书卡片的「打开」）：知道是房主、本机 Hive 和桌面端记着的别人的服务器
+  // 都到了以后，照点侧栏那一行的方式开对方页面，带着要跳的那一条的跳过去（mac-book #1781/#1808、rd-mini #1821）。
+  // 侧栏里没有这台、这个房间时回本机房间提示一句，不进只读的本机界面
   const localSessionKnown = local.enabled !== undefined;
   const remoteListsReady = remote.ready;
   useEffect(() => {
-    if (!mentionLink || !metaLoaded) return;
-    if (!nativeAllowed) {
-      setMentionLink(undefined);
+    if (!remoteLink || !metaLoaded) return;
+    if (!remoteRoutesAllowed) {
+      setRemoteLink(undefined);
       return;
     }
     if (!localSessionKnown || !remoteListsReady) return;
-    setMentionLink(undefined);
+    setRemoteLink(undefined);
     // 地址里的 ?message= 和 #@编号/房间 用过就去掉：刷新后不再开一次
     const url = new URL(window.location.href);
     url.searchParams.delete("message");
@@ -1712,28 +1722,9 @@ export function App({
         "",
         `${url.pathname}${url.search}${url.hash}`,
       );
-    const { route, sameTab } = mentionLink;
-    const opened =
-      route.messageId !== undefined &&
-      openRemoteMention(
-        {
-          key: route.key,
-          roomId: route.roomId,
-          messageId: route.messageId,
-          ...(route.messageSeq === undefined ? {} : { seq: route.messageSeq }),
-        },
-        { sameTab },
-      );
-    if (!opened) openNativeRemote(route);
-    // openRemoteMention 每次渲染都是新的；它用到的别人的服务器列表跟着 remoteListsReady 到齐
-  }, [
-    mentionLink,
-    metaLoaded,
-    nativeAllowed,
-    localSessionKnown,
-    remoteListsReady,
-    openNativeRemote,
-  ]);
+    openRemoteRoute(remoteLink.route, { sameTab: remoteLink.sameTab });
+    // openRemoteRoute 每次渲染都是新的；它用到的别人的服务器列表跟着 remoteListsReady 到齐
+  }, [remoteLink, metaLoaded, remoteRoutesAllowed, localSessionKnown, remoteListsReady]);
 
   useEffect(() => {
     if (messages.length > 0 && !awayFromLocal) markRoomRead(currentRoomId);
@@ -2706,7 +2697,7 @@ export function App({
                 onSelect: () => openRemoteRoom(entry),
               },
             ]),
-        // 第一步只能看：点这一行照旧开对方页面，这里多一种本机界面的开法
+        // 本机界面的开法：总开关 NATIVE_REMOTE_VIEW 关着（第 2 步能发消息之前）时没有这一项
         ...(canOpenNativeRemote && canOpenNatively(entry)
           ? [
               {
@@ -2741,34 +2732,37 @@ export function App({
   }
 
   /**
-   * 点了别人房间里 @ 你的提示、系统通知、飞书卡片：照侧栏点那一行的打开方式开对方页面（主窗口右边、新标签页，
-   * 本机 Hive 记着的先要交接码），桌面端再让那一页跳到那一条，进去就能回（mac-book #1781）。
-   * MENTIONS_OPEN_NATIVELY 打开以后（第 2 步能发消息），能用本机界面的又到 `#@编号/房间` 并跳到那一条。
-   * 侧栏里找不到这台、这个房间时返回 false
+   * 打开 `#@编号/房间` 指的别人的房间：点了别人房间里 @ 你的提示、系统通知、飞书卡片（带着要跳的那一条），
+   * 刷新、地址栏换过去的（只写房间）。照侧栏点那一行的打开方式开对方页面（主窗口右边、新标签页，
+   * 本机 Hive 记着的先要交接码），带着那一条的桌面端再让那一页跳过去，进去就能回（mac-book #1781/#1808）。
+   * NATIVE_REMOTE_VIEW 打开以后（第 2 步能发消息），能用本机界面的又到 `#@编号/房间`，带着那一条的跳过去。
+   * 侧栏里找不到这台、这个房间时回本机房间，提示一句（rd-mini #1821：不进只读的本机界面）
    */
-  function openRemoteMention(
-    mention: { key: string; roomId: string; messageId: string; seq?: number },
-    options: { sameTab?: boolean } = {},
-  ): boolean {
-    const entry = remoteMentionEntry(remote, mention.key, mention.roomId);
-    if (!entry) return false;
-    if (MENTIONS_OPEN_NATIVELY && canOpenNativeRemote && canOpenNatively(entry)) {
-      openNativeRemote({
-        key: mention.key,
-        roomId: mention.roomId,
-        messageId: mention.messageId,
-        ...(mention.seq === undefined ? {} : { messageSeq: mention.seq }),
-      });
-      return true;
+  function openRemoteRoute(route: RemoteRoute, options: { sameTab?: boolean } = {}) {
+    const jump =
+      route.messageId === undefined
+        ? undefined
+        : {
+            messageId: route.messageId,
+            ...(route.messageSeq === undefined ? {} : { messageSeq: route.messageSeq }),
+          };
+    // 刚 @ 过你的房间侧栏里可能还没列上（刚被拉进去），按本机 Hive 记着的那台补一行；只写房间的要侧栏里列着
+    const entry = jump
+      ? remoteMentionEntry(remote, route.key, route.roomId)
+      : listedRemoteEntry(remote, route.key, route.roomId);
+    if (!entry) {
+      showLocalRoom();
+      setGotoNotice(t("这个房间已经不在侧栏里了，要回去得用邀请链接重新加入。"));
+      return;
+    }
+    if (canOpenNativeRemote && canOpenNatively(entry)) {
+      openNativeRemote(route);
+      return;
     }
     openRemoteRoom(entry, {
-      jump: {
-        messageId: mention.messageId,
-        ...(mention.seq === undefined ? {} : { messageSeq: mention.seq }),
-      },
+      ...(jump ? { jump } : {}),
       ...(options.sameTab ? { sameTab: true } : {}),
     });
-    return true;
   }
 
   /**

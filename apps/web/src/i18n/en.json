@@ -1096,6 +1096,7 @@
   "没有匹配“{0}”的房间、Agent 或任务。": "No rooms, agents or tasks match “{0}”.",
   "派出 {0} 还没确认收到": "Sent {0} ago, not confirmed",
   "现在没有要你处理的任务。": "Nothing needs your attention right now.",
+  "这个房间已经不在侧栏里了，要回去得用邀请链接重新加入。": "This room is no longer in your sidebar. To go back, join again with an invite link.",
   "筛选快捷键": "Filter shortcuts",
   "范围": "Scope",
   "要处理": "Needs you",
