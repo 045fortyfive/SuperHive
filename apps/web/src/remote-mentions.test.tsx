@@ -5,6 +5,7 @@ import type { GuestServer, RemoteMention, RemoteMentionEvent } from "@superhive/
 import {
   RemoteMentionToasts,
   RemoteMentionsSettingsGroup,
+  listedRemoteEntry,
   remoteMentionEntry,
   remoteMentionMenuItems,
   useRemoteMentionAlerts,
@@ -437,6 +438,16 @@ describe("remoteMentionEntry", () => {
       room: { id: "fresh", name: "fresh" },
     });
     expect(remoteMentionEntry({ hive, guest }, "0123456789ab", "design")).toBeUndefined();
+  });
+});
+
+describe("listedRemoteEntry", () => {
+  it("只写房间的 #@编号/房间：侧栏里列着才有，不替没列上的补一行；不认识的台没有", () => {
+    const guest = remoteGuestRooms(buildRemoteGroups([], [], hive));
+    expect(listedRemoteEntry({ hive, guest }, KEY, "weekly")).toBe(guest[1]);
+    expect(listedRemoteEntry({ hive, guest }, KEY, "fresh")).toBeUndefined();
+    expect(listedRemoteEntry({ hive, guest }, "0123456789ab", "design")).toBeUndefined();
+    expect(listedRemoteEntry({ hive: undefined, guest }, KEY, "weekly")).toBeUndefined();
   });
 });
 

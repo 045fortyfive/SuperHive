@@ -9,8 +9,9 @@ export function roomIdFromHash(): string | undefined {
 }
 
 /**
- * 用本机界面打开的别人的房间：`#@编号/房间ID`。编号是对方地址的 SHA-256 前 12 位（见 protocol 的 REMOTE_KEY_PATTERN）。
- * messageId：打开后跳到这一条（提醒、飞书卡片点进来的；现在这种地址改开对方页面，见 App.tsx 的 MENTIONS_OPEN_NATIVELY）；
+ * 地址里的别人的房间：`#@编号/房间ID`。编号是对方地址的 SHA-256 前 12 位（见 protocol 的 REMOTE_KEY_PATTERN）。
+ * 本机界面关着（native-remote-view.ts 的 NATIVE_REMOTE_VIEW，第 2 步之前）时网页照点侧栏那一行的方式开对方页面，打开以后用本机界面打开。
+ * messageId：打开后跳到这一条（提醒、飞书卡片点进来的）；
  * messageSeq 有的话，不在最近记录里的旧消息也找得到
  */
 export type RemoteRoute = { key: string; roomId: string; messageId?: string; messageSeq?: number };

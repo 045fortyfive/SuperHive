@@ -26,6 +26,17 @@ import type { GuestAccess } from "./access-gate";
 import { setLocalePreference } from "./i18n";
 import { hoverTooltip } from "./test-hover";
 
+/**
+ * 本机界面的总开关（native-remote-view.ts）：跟正式版一样默认关着；
+ * 「用本机界面看别人的房间」里测本机界面本身的几条先打开（第 2 步要再打开它，代码留着照样测）
+ */
+const nativeRemoteView = vi.hoisted(() => ({ enabled: false }));
+vi.mock("./native-remote-view", () => ({
+  get NATIVE_REMOTE_VIEW() {
+    return nativeRemoteView.enabled;
+  },
+}));
+
 type RoomSnapshotEvent = Extract<ServerEvent, { type: "room.snapshot" }>;
 // 与 zod 输入类型一致：快照里的 invocations / whiteboard / schedules 有默认值，可以省略
 type ServerEventInput =
@@ -8235,6 +8246,10 @@ describe("App mention autocomplete", () => {
   });
 
   describe("用本机界面看别人的房间（预览）", () => {
+    // 测本机界面本身的几条在开头写 nativeRemoteView.enabled = true（第 2 步打开总开关以后的样子），用完关上
+    afterEach(() => {
+      nativeRemoteView.enabled = false;
+    });
     const remoteServer = (patch: Record<string, unknown> = {}) => ({
       origin: "http://10.0.0.9:8787",
       key: REMOTE_KEY,
@@ -8307,7 +8322,8 @@ describe("App mention autocomplete", () => {
       return socket;
     }
 
-    it("右键别人的房间多一项「用本机界面打开（预览）」：只能看，地址是 #@编号/房间，回本机房间照旧", async () => {
+    it("总开关打开以后：右键别人的房间多一项「用本机界面打开（预览）」：只能看，地址是 #@编号/房间，回本机房间照旧", async () => {
+      nativeRemoteView.enabled = true;
       const user = userEvent.setup();
       remoteApi.servers = [remoteServer()];
       await renderOwner();
@@ -8344,7 +8360,8 @@ describe("App mention autocomplete", () => {
       expect(socket.readyState).toBe(3);
     });
 
-    it("刷新时地址是 #@编号/房间：等知道是房主以后直接打开那个房间，地址不被改回本机房间", async () => {
+    it("总开关打开以后：刷新时地址是 #@编号/房间：等知道是房主以后直接打开那个房间，地址不被改回本机房间", async () => {
+      nativeRemoteView.enabled = true;
       remoteApi.servers = [remoteServer()];
       window.history.replaceState(null, "", `#@${REMOTE_KEY}/design`);
       await renderOwner();
@@ -8587,7 +8604,175 @@ describe("App mention autocomplete", () => {
       }
     });
 
-    it("桌面端：本机界面开着 X 时左键点另一个别人的房间 Y，Y 放到右边、本机界面收起，侧栏亮 Y，地址不再是 #@X", async () => {
+    /** 侧栏里找不到地址里那台、那个房间时的提示 */
+    const ROOM_GONE = "这个房间已经不在侧栏里了，要回去得用邀请链接重新加入。";
+    /** 只读的本机界面没出来：没有那一层，也没连本机 Hive 转过去的实时连接 */
+    const expectNoNativeView = () => {
+      expect(document.querySelector(".remote-native-room")).toBeNull();
+      expect(document.querySelector(".workspace")!.classList).not.toContain("remote-native-shown");
+      expect(FakeWebSocket.instances.some((item) => item.url.includes("/remote/"))).toBe(false);
+    };
+
+    it("总开关关着（第 2 步之前）：右键别人的房间没有「用本机界面打开（预览）」", async () => {
+      remoteApi.servers = [remoteServer()];
+      await renderOwner();
+      const row = (await screen.findByRole("button", { name: /^# 设计评审/ })).closest<HTMLElement>(
+        ".room-item",
+      )!;
+      fireEvent.contextMenu(row, { clientX: 40, clientY: 80 });
+      expect(await screen.findByRole("menuitem", { name: /忘掉这个服务器/ })).toBeTruthy();
+      expect(screen.getByRole("menuitem", { name: "在新标签页打开" })).toBeTruthy();
+      expect(screen.queryByRole("menuitem", { name: "用本机界面打开（预览）" })).toBeNull();
+      expectNoNativeView();
+    });
+
+    it("总开关关着：刷新时地址是 #@编号/房间（不带 message），浏览器里就在这一页换成对方页面，不进只读的本机界面", async () => {
+      remoteApi.servers = [remoteServer()];
+      window.history.replaceState(null, "", `#@${REMOTE_KEY}/design`);
+      await renderOwner();
+      // 和飞书卡片一样：本机 Hive 记着的先要交接码，拿到地址就在这一页打开
+      await waitFor(() => expect(handoffRequests()).toHaveLength(1));
+      expect(handoffRequests()[0]!.body).toEqual({
+        origin: "http://10.0.0.9:8787",
+        roomId: "design",
+      });
+      expect(window.location.hash).not.toContain(REMOTE_KEY);
+      expect(screen.queryByText(ROOM_GONE)).toBeNull();
+      expectNoNativeView();
+    });
+
+    it("总开关关着，桌面端：刷新、重开时地址是 #@编号/房间，照点侧栏那一行放到右边，不带要跳的那一条", async () => {
+      const ORIGIN = "http://10.0.0.9:8787";
+      remoteApi.servers = [
+        remoteServer({
+          rooms: [
+            { id: "design", name: "设计评审", unread: false },
+            { id: "ops", name: "运维", unread: false },
+          ],
+        }),
+      ];
+      // 桌面端记着 design，ops 只有本机 Hive 记着
+      const desktop = installDesktop([
+        {
+          origin: ORIGIN,
+          host: "10.0.0.9:8787",
+          url: `${ORIGIN}/#design`,
+          lastOpenedAt: "",
+          open: false,
+          window: false,
+          name: "小明",
+          rooms: [
+            { id: "design", name: "设计评审", unread: false, mention: false, current: false },
+          ],
+        },
+      ]);
+      try {
+        window.history.replaceState(null, "", `#@${REMOTE_KEY}/design`);
+        await renderOwner();
+        await waitFor(() =>
+          expect(desktop.show).toHaveBeenCalledWith({ origin: ORIGIN, roomId: "design" }),
+        );
+        expect(handoffRequests()).toHaveLength(0);
+        expect(window.location.hash).not.toContain(REMOTE_KEY);
+        expectNoNativeView();
+
+        // 地址栏换到只有本机 Hive 记着的 ops：先要交接码，再交给桌面端打开
+        act(() => {
+          window.location.hash = `#@${REMOTE_KEY}/ops`;
+        });
+        await waitFor(() => expect(desktop.open).toHaveBeenCalledWith(`${ORIGIN}/?handoff=h#ops`));
+        await waitFor(() => expect(window.location.hash).not.toContain(REMOTE_KEY));
+        expectNoNativeView();
+      } finally {
+        delete window.superhiveDesktop;
+      }
+    });
+
+    it("总开关关着：地址栏换成 #@编号/房间，浏览器里就在这一页换成对方页面（没有点击，新标签页会被拦）", async () => {
+      const open = vi.spyOn(window, "open").mockImplementation(() => null);
+      remoteApi.servers = [remoteServer()];
+      await renderOwner();
+      await screen.findByRole("button", { name: /^# 设计评审/ });
+      act(() => {
+        window.location.hash = `#@${REMOTE_KEY}/design`;
+      });
+      await waitFor(() => expect(handoffRequests()).toHaveLength(1));
+      expect(handoffRequests()[0]!.body).toEqual({
+        origin: "http://10.0.0.9:8787",
+        roomId: "design",
+      });
+      expect(open).not.toHaveBeenCalled();
+      await waitFor(() => expect(window.location.hash).toBe("#general"));
+      expect(screen.queryByText(ROOM_GONE)).toBeNull();
+      expectNoNativeView();
+    });
+
+    it("总开关关着：侧栏里没有那台服务器时，刷新进来回本机房间并提示一句，不进只读的本机界面", async () => {
+      remoteApi.servers = [remoteServer()];
+      window.history.replaceState(null, "", "#@0123456789ab/design");
+      await renderOwner();
+      expect(await screen.findByText(ROOM_GONE)).toBeTruthy();
+      expect(window.location.hash).toBe("#general");
+      expect(handoffRequests()).toHaveLength(0);
+      expectNoNativeView();
+    });
+
+    it("总开关关着：服务器还在但侧栏里没有那个房间（被移出了），地址栏换过去也是回本机房间并提示", async () => {
+      const open = vi.spyOn(window, "open").mockImplementation(() => null);
+      remoteApi.servers = [remoteServer()];
+      await renderOwner();
+      await screen.findByRole("button", { name: /^# 设计评审/ });
+      act(() => {
+        window.location.hash = `#@${REMOTE_KEY}/gone`;
+      });
+      expect(await screen.findByText(ROOM_GONE)).toBeTruthy();
+      await waitFor(() => expect(window.location.hash).toBe("#general"));
+      expect(open).not.toHaveBeenCalled();
+      expect(handoffRequests()).toHaveLength(0);
+      expectNoNativeView();
+    });
+
+    it("总开关关着：飞书卡片指向侧栏里已经没有的服务器，不再退回只读的本机界面，回本机房间并提示", async () => {
+      remoteApi.servers = [remoteServer()];
+      window.history.replaceState(null, "", `/?message=${remoteMessage.id}#@0123456789ab/design`);
+      await renderOwner();
+      expect(await screen.findByText(ROOM_GONE)).toBeTruthy();
+      await waitFor(() => expect(window.location.search).toBe(""));
+      expect(window.location.hash).toBe("#general");
+      expect(handoffRequests()).toHaveLength(0);
+      expectNoNativeView();
+    });
+
+    it("总开关关着：点右下角提示，那台服务器已经不在侧栏里时提示一句，不开页面", async () => {
+      const open = vi.spyOn(window, "open").mockImplementation(() => null);
+      remoteApi.servers = [remoteServer()];
+      await renderOwner();
+      await screen.findByRole("button", { name: /^# 设计评审/ });
+      act(() =>
+        FakeWebSocket.instances[0]!.serverEvent({
+          type: "remote.mention",
+          mention: {
+            key: "0123456789ab",
+            roomId: "design",
+            messageId: remoteMessage.id,
+            seq: remoteMessage.seq,
+            senderName: "小明",
+            preview: "对方房间里的话",
+            createdAt: remoteMessage.createdAt,
+          },
+          hiveName: "小明",
+          roomName: "设计评审",
+        }),
+      );
+      fireEvent.click(await remoteMentionToast());
+      expect(await screen.findByText(ROOM_GONE)).toBeTruthy();
+      expect(open).not.toHaveBeenCalled();
+      expect(handoffRequests()).toHaveLength(0);
+      expectNoNativeView();
+    });
+
+    it("总开关打开以后，桌面端：本机界面开着 X 时左键点另一个别人的房间 Y，Y 放到右边、本机界面收起，侧栏亮 Y，地址不再是 #@X", async () => {
+      nativeRemoteView.enabled = true;
       const OTHER = "http://10.0.0.10:8787";
       remoteApi.servers = [
         remoteServer(),
@@ -8703,7 +8888,8 @@ describe("App mention autocomplete", () => {
       }
     });
 
-    it("右键预览的本机界面：成员栏不拿照侧栏拼的房间去比，Agent 不挂「工作区待生效」（mac-book #1782）", async () => {
+    it("总开关打开以后：右键预览的本机界面：成员栏不拿照侧栏拼的房间去比，Agent 不挂「工作区待生效」（mac-book #1782）", async () => {
+      nativeRemoteView.enabled = true;
       const user = userEvent.setup();
       remoteApi.servers = [remoteServer()];
       await renderOwner();
@@ -8742,7 +8928,8 @@ describe("App mention autocomplete", () => {
       expect(within(room).queryByText("未用工作区")).toBeNull();
     });
 
-    it("对方太旧、太新，或本机 Hive 没报编号时，右键没有这一项", async () => {
+    it("总开关打开以后：对方太旧、太新，或本机 Hive 没报编号时，右键没有这一项", async () => {
+      nativeRemoteView.enabled = true;
       remoteApi.servers = [
         remoteServer({ tier: "legacy" }),
         remoteServer({

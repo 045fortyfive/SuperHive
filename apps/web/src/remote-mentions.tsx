@@ -3,8 +3,8 @@
  * - 本机 Hive 的后台连接实时收到一条，推 remote.mention 给房主页面（remote-rooms-events.ts 转过来）；
  * - 右下角一条提示，写明是哪台 Hive 的哪个房间、谁 @ 的你；提示音、系统通知和本机房间的 @ 走同一套设置
  *   （设置 →「通知」的「消息通知」「新消息提示音」）；你正看着那个房间时都不弹；
- * - 点提示、点系统通知打开那个房间（App 的 openRemoteMention：照侧栏点那一行的方式开对方页面、跳到那一条；
- *   本机界面能发消息以后，能用本机界面的再到 `#@编号/房间`）；
+ * - 点提示、点系统通知打开那个房间（App 的 openRemoteRoute：照侧栏点那一行的方式开对方页面、跳到那一条；
+ *   本机界面能发消息以后（native-remote-view.ts 的 NATIVE_REMOTE_VIEW），能用本机界面的再到 `#@编号/房间`）；
  * - 侧栏那台服务器的右键菜单、设置 →「通知」里「别人的服务器」一组：「@ 我时推到飞书私聊」开关。
  * 侧栏的 @ 角标在 useRemoteServers 里（remote-mentions-model.ts 的 withRemoteMentions）。
  */
@@ -83,7 +83,7 @@ export function useRemoteMentionAlerts({
     shown: RemoteShown | undefined;
   };
   preferencesRef: RefObject<Preferences>;
-  /** 打开那个房间（App 的 openRemoteMention） */
+  /** 打开那个房间（App 的 openRemoteRoute） */
   onOpen: (mention: RemoteMention) => void;
 }) {
   const [toasts, setToasts] = useState<RemoteMentionToast[]>([]);
@@ -251,7 +251,7 @@ export function RemoteMentionToasts({
 }
 
 /**
- * 别人房间里 @ 你的那一条对应侧栏哪一行（App 的 openRemoteMention 看它能不能用本机界面打开，不能的照它开对方页面）。
+ * 别人房间里 @ 你的那一条对应侧栏哪一行（App 的 openRemoteRoute 照它开对方页面；本机界面打开以后能用的用本机界面）。
  * 侧栏里还没列上的房间（刚被拉进去）按本机 Hive 记着的那台补一行，点开照样先要交接码；本机 Hive 不认这台时没有
  */
 export function remoteMentionEntry(
@@ -288,6 +288,20 @@ export function remoteMentionEntry(
     hiveStatus: server.status,
     ...hiveRemote(server),
   };
+}
+
+/**
+ * 地址里只写了房间的 `#@编号/房间`（刷新、地址栏换过去）对应侧栏哪一行：本机 Hive 认这台、侧栏里也列着这个房间才有。
+ * 不像 remoteMentionEntry 那样替没列上的补一行：不是刚 @ 过你，侧栏里没有多半是被移出了、或者忘掉了那台服务器
+ */
+export function listedRemoteEntry(
+  remote: { hive: GuestServer[] | undefined; guest: readonly RemoteGuestRoom[] },
+  key: string,
+  roomId: string,
+): RemoteGuestRoom | undefined {
+  const server = remote.hive?.find((item) => item.key === key);
+  if (!server) return undefined;
+  return remote.guest.find((entry) => entry.origin === server.origin && entry.room.id === roomId);
 }
 
 /**
