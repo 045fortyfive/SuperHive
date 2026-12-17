@@ -203,6 +203,7 @@ test("截图参数：多主题加后缀、预置动作、首次引导跳过", as
     "superhive.username": "rd",
     "superhive.theme": "dark",
     "superhive.onboarding": "done",
+    "superhive.tour.main": "done",
     "superhive.notify-prompt-dismissed": "true",
     "superhive.reduce-motion": "true",
     "superhive.room": "build",

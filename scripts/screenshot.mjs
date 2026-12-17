@@ -57,12 +57,13 @@ const HELP = `用法：
                          自动清掉；报告、日志、脚本放进去会挡住清理，请放到系统临时目录
   --chrome <路径>        Chrome 可执行文件（也可用环境变量 CHROME_PATH）`;
 
-/** 首次进入时的引导、通知授权提示等都跳过；主题、语言按参数定 */
+/** 首次进入时的引导、界面导览、通知授权提示等都跳过；主题、语言按参数定 */
 export function initialStorage({ user, theme, locale, room, motion = false }) {
   return {
     "superhive.username": user,
     "superhive.theme": theme,
     "superhive.onboarding": "done",
+    "superhive.tour.main": "done",
     "superhive.notify-prompt-dismissed": "true",
     "superhive.reduce-motion": motion ? "false" : "true",
     "superhive.room": room,

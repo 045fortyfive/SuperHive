@@ -1,0 +1,93 @@
+/*
+ * 界面导览的说明框（tour-driver.ts）：圈亮、定位用 driver.js，样子换成我们自己的小弹层
+ * （和邀请面板里的小面板 .app-popover 一个底色、边框、圆角、阴影），按钮就是 Button。
+ * driver.js 自己的样式（driver.css）先加载，这里多带一层 .hive-tour 压住它；颜色只用语义变量，深浅色各自跟着走。
+ */
+.driver-popover.hive-tour {
+  box-sizing: border-box;
+  min-width: 0;
+  width: min(340px, calc(100vw - 24px));
+  max-width: min(340px, calc(100vw - 24px));
+  padding: 14px 16px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  color: var(--text);
+  box-shadow: var(--shadow-popover);
+  font-family: var(--font-sans);
+  line-height: 1.5;
+}
+
+.driver-popover.hive-tour:focus-visible {
+  outline: none;
+}
+
+/* 不要箭头：圈亮的框已经说明指的是哪里，和我们别的小弹层一样干净 */
+.driver-popover.hive-tour .driver-popover-arrow {
+  display: none;
+}
+
+.driver-popover.hive-tour .hive-tour-eyebrow {
+  margin: 0 0 4px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
+
+.driver-popover.hive-tour .driver-popover-title {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-lg);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.driver-popover.hive-tour .driver-popover-description {
+  margin: 6px 0 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+}
+
+/* driver.js 自带的底栏（按钮、进度）不用，换成下面的 */
+.driver-popover.hive-tour .driver-popover-footer,
+.driver-popover.hive-tour .driver-popover-close-btn {
+  display: none;
+}
+
+.driver-popover.hive-tour .hive-tour-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.driver-popover.hive-tour .hive-tour-nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+/* 「跳过导览」要一眼看得到：不做成淡灰小字，和按钮一样大、常显字色 */
+.driver-popover.hive-tour .hive-tour-skip {
+  margin-left: -8px;
+  color: var(--text-secondary);
+}
+
+.driver-popover.hive-tour .hive-tour-skip:hover {
+  color: var(--text);
+}
+
+.driver-popover.hive-tour .hive-tour-skip[hidden] {
+  display: none;
+}
+
+/* 圈亮的框描一圈主题色（tour-driver.ts 的 attachRing）：深色主题里只靠压暗看不出圈的是哪 */
+.driver-overlay .hive-tour-ring {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+  pointer-events: none;
+}

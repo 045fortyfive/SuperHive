@@ -9,11 +9,13 @@ import { fileURLToPath } from "node:url";
 export const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const shotDir = path.join(desktopDir, "screenshots");
 
-/** 全新的数据目录：过登录页、跳过新用户引导，进到房间 */
+/** 全新的数据目录：过登录页、跳过新用户引导和界面导览，进到房间 */
 export async function enterRoom(page: Page, username = "smoke"): Promise<void> {
   const name = page.getByRole("textbox", { name: /你的用户名|Your username/ });
   const header = page.locator("header.chat-header");
   await expect(name.or(header)).toBeVisible({ timeout: 30_000 });
+  // 界面导览（apps/web/src/tour.ts）每人自动出一次，圈亮时页面别处点不动：先在这台设备上记成看过
+  await page.evaluate(() => localStorage.setItem("superhive.tour.main", "done"));
   if (await name.isVisible()) {
     // 页面刚渲染完时输入可能被重置，确认值留住了再提交
     await expect(async () => {
@@ -25,6 +27,9 @@ export async function enterRoom(page: Page, username = "smoke"): Promise<void> {
   await expect(header).toBeVisible({ timeout: 30_000 });
   const skip = page.getByRole("button", { name: /跳过，以后再说|Skip for now/ });
   if (await skip.isVisible({ timeout: 3_000 }).catch(() => false)) await skip.click();
+  // 记成看过之前导览已经出来了：按 Esc 收起
+  const tour = page.locator(".driver-popover.hive-tour");
+  if (await tour.isVisible().catch(() => false)) await page.keyboard.press("Escape");
 }
 
 /** 从顶栏打开终端、执行一条命令、确认输出，再关掉标签（结束 shell） */

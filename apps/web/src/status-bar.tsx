@@ -497,6 +497,11 @@ export type StatusBarProps = {
   setInterfaceDensity: (value: InterfaceDensity) => void;
   localePreference: LocalePreference;
   hide: () => void;
+  /**
+   * 最右边的「导览」：从第一步重看界面导览（见 tour.ts）；不给就不出。
+   * 不叫「引导」：这个词在界面上已经是「执行中引导」Agent（英文 Steer）
+   */
+  replayTour?: (() => void) | undefined;
 };
 
 /** 桌面端：窗口里的 Hive 是自己起的还是连上已有的（换 Server 时桌面端会重新载入页面，读一次就够） */
@@ -1298,6 +1303,17 @@ export function StatusBar(props: StatusBarProps) {
             </>
           )}
         />
+        {/* 最右边：重看界面导览（rd-mini #1729）。窄了只留图标，悬停说明照旧 */}
+        {props.replayTour && (
+          <StatusItem
+            className="status-tour"
+            align="end"
+            icon={<Icon name="compass" size={13} />}
+            label={<span className="status-item-text">{t("导览")}</span>}
+            tooltip={t("重新看一遍界面导览")}
+            onClick={props.replayTour}
+          />
+        )}
       </div>
       {runtimeOwner && (
         <CliUpdateCard

@@ -4044,5 +4044,17 @@
   "再邀请 {0} 一次": "Invite {0} again",
   "邀请 {0}": "Invite {0}",
   "再邀请一次": "Invite again",
-  "一直有效": "never expires"
+  "一直有效": "never expires",
+  "一个房间就是一块工作区，可以接上一个代码目录，人和 Agent 在里面一起干活。点房间切过去，右键能置顶、归档、改设置；上面的「新建房间」开一个新的。": "Each room is a workspace that can be linked to a code folder, where people and agents work together. Click a room to switch to it; right-click to pin, archive or open its settings. \"New room\" above creates another one.",
+  "在输入框里 @ Agent 派活": "@ an agent in the message box to hand it work",
+  "输入 @ 选一个 Agent，把要做的事写清楚发出去，它就开始干活；不 @ 时交给房间的主 Agent。图片、文件可以直接拖进来。": "Type @, pick an agent, describe what you need and send it: the agent starts working. Without an @, the message goes to the room's lead agent. You can drag images and files straight in.",
+  "成员和进展": "Members and progress",
+  "「成员」里看谁在线、谁在忙、这一轮跑了多久，点名字就能 @ 它；「进展」是白板和待办，Agent 做到哪一步都记在这里。下面的「接入 Agent」把 Claude Code、Codex 等接进来。": "\"Members\" shows who's online, who's busy and how long the current run has taken; click a name to @ it. \"Progress\" holds the whiteboard and to-dos, where agents record how far they've got. \"Add agent\" at the bottom brings in Claude Code, Codex and others.",
+  "所有房间里在跑的、等你回答的、做完还没看的任务都汇总在这里，点一条跳过去看，也能停掉。": "Tasks from every room that are running, waiting for your answer, or finished but not yet seen are gathered here. Click one to jump to it, or stop it.",
+  "收到别人发来的邀请链接，粘贴到这里，就能进对方的房间一起干活，带上你自己的 Agent 也行。": "Got an invite link from someone? Paste it here to join their room and work together, and bring your own agents along if you like.",
+  "界面语言、主题、通知、Agent 运行时都在这里调。想再看一遍这段介绍，点底部状态栏最右边的「导览」。": "Language, theme, notifications and agent runtimes are all set here. To see this tour again, click \"Tour\" at the far right of the status bar.",
+  "界面导览 · {0}/{1}": "Tour · {0}/{1}",
+  "跳过导览": "Skip tour",
+  "导览": "Tour",
+  "重新看一遍界面导览": "Take the tour again"
 }
