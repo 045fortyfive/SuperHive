@@ -19,8 +19,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { TourId } from "@superhive/protocol";
 import { t } from "./i18n";
 
-/** 主界面那一段；以后复杂面板第一次打开时各带的几步各用一个编号 */
-export const MAIN_TOUR: TourId = "main";
+/**
+ * 主界面那一段；以后复杂面板第一次打开时各带的几步各用一个编号。
+ * 讲的内容大换过就换个编号，看过旧版的人再出一次：main 是第一版（房间列表、Agent 任务、设置那几步），
+ * main-v2 换成了顶栏的产物 · 代码 · 终端、连接 IM、连接器、MCP 与技能这些不好找的（rd-mini #1771）
+ */
+export const MAIN_TOUR: TourId = "main-v2";
 /** 这台设备上看过的导览：superhive.tour.<编号> = done */
 export const TOUR_STORAGE_PREFIX = "superhive.tour.";
 /** 手机布局：两侧栏都是抽屉，导览不自动出（和 styles/shell.css 的断点一致） */
@@ -82,12 +86,25 @@ export function tourPending(options: {
   return !(role === "owner" && serverSeen?.includes(tour));
 }
 
+/** 一组相邻的按钮合成一步讲时，每个按钮一句话（说明框里列成两栏：按钮名、这句话） */
+export type TourItem = {
+  id: string;
+  /** 这个按钮；不在屏幕上（当前环境没有、窗口窄收进了「更多」）时不圈它、也不讲它 */
+  target: () => Element | null;
+  /** 按钮上的名字 */
+  label: string;
+  text: string;
+};
+
 export type TourStep = {
   id: string;
   /** 圈亮的元素；不在屏幕上时这一步跳过 */
   target: () => Element | null;
-  title: string;
+  /** 带 items 的可以按当前看得见的那几个按钮来写（「顶栏：产物 · 代码」少了终端就不写终端） */
+  title: string | ((shown: TourItem[]) => string);
   description: string;
+  /** 每个按钮各一句，只列看得见的（见 shownItems） */
+  items?: TourItem[];
   side?: "top" | "right" | "bottom" | "left";
   align?: "start" | "center" | "end";
 };
@@ -109,24 +126,139 @@ export function visibleOnScreen(element: Element | null | undefined): element is
   return check ? check.call(element, { visibilityProperty: true, opacityProperty: true }) : true;
 }
 
+/** 这一步里现在看得见的那几个按钮 */
+export function shownItems(step: TourStep): TourItem[] {
+  return (step.items ?? []).filter((item) => visibleOnScreen(item.target()));
+}
+
+/** 这一步现在的标题 */
+export function stepTitle(step: TourStep): string {
+  return typeof step.title === "function" ? step.title(shownItems(step)) : step.title;
+}
+
+/** 圈一组按钮用的占位层（见 groupTarget） */
+const GROUP_CLASS = "hive-tour-group";
+
+function rectOf(left: number, top: number, width: number, height: number): DOMRect {
+  const rect = { left, top, width, height };
+  return {
+    ...rect,
+    x: left,
+    y: top,
+    right: left + width,
+    bottom: top + height,
+    toJSON: () => rect,
+  } as DOMRect;
+}
+
+/**
+ * 圈一组相邻的按钮（顶栏的产物、代码、终端，侧栏的连接 IM、连接器）：driver.js 一步只圈一个元素，
+ * 这几个按钮又没有只装着它们的外层，就在 body 上放一块透明、点不着的占位层，盖住看得见的那几个。
+ * 它的 getBoundingClientRect 每次现算，窗口变了、中途收起了一个，driver.js 重新量时都跟得上；
+ * 一个都看不见时返回 null，这一步跳过。导览结束时 clearTourGroups 收掉
+ */
+export function groupTarget(id: string, items: readonly TourItem[]): () => Element | null {
+  const union = (): DOMRect | undefined => {
+    const rects = items
+      .map((item) => item.target())
+      .filter(visibleOnScreen)
+      .map((element) => element.getBoundingClientRect());
+    if (!rects.length) return undefined;
+    const left = Math.min(...rects.map((rect) => rect.left));
+    const top = Math.min(...rects.map((rect) => rect.top));
+    const right = Math.max(...rects.map((rect) => rect.right));
+    const bottom = Math.max(...rects.map((rect) => rect.bottom));
+    return rectOf(left, top, right - left, bottom - top);
+  };
+  return () => {
+    const existing = document.querySelector<HTMLElement>(
+      `.${GROUP_CLASS}[data-tour-group="${id}"]`,
+    );
+    if (!union()) {
+      existing?.remove();
+      return null;
+    }
+    let proxy = existing;
+    if (!proxy) {
+      proxy = document.createElement("div");
+      proxy.className = GROUP_CLASS;
+      proxy.dataset.tourGroup = id;
+      proxy.setAttribute("aria-hidden", "true");
+      // 只占个位置给 driver.js 量：不挡点击、不进读屏
+      Object.assign(proxy.style, { position: "fixed", pointerEvents: "none", margin: "0" });
+      const element = proxy;
+      element.getBoundingClientRect = () => {
+        const rect = union() ?? rectOf(0, 0, 0, 0);
+        // 跟着挪过去：scrollIntoView、checkVisibility 看的是它真实的位置。值没变就不写，免得 driver.js 盯着 DOM 变化又重算一遍
+        const next = {
+          left: `${rect.left}px`,
+          top: `${rect.top}px`,
+          width: `${rect.width}px`,
+          height: `${rect.height}px`,
+        };
+        for (const [key, value] of Object.entries(next) as [keyof typeof next, string][])
+          if (element.style[key] !== value) element.style[key] = value;
+        return rect;
+      };
+      document.body.append(proxy);
+    }
+    proxy.getBoundingClientRect();
+    return proxy;
+  };
+}
+
+/** 导览结束（或这次没出）：收掉圈一组按钮用的占位层 */
+export function clearTourGroups(): void {
+  for (const proxy of document.querySelectorAll(`.${GROUP_CLASS}`)) proxy.remove();
+}
+
 /** 右侧栏：停靠着文件预览时没有成员和进展（只有那两个页签在时才算） */
 function membersPanel(): Element | null {
   return document.querySelector(".members-panel .side-tabs")?.closest(".members-panel") ?? null;
 }
 
-/** 主界面那一段（每次开始时现取，跟着当前界面语言） */
+/**
+ * 主界面那一段（每次开始时现取，跟着当前界面语言）。讲的是不好找、又最有用的几处（rd-mini #1771），
+ * 按屏幕上的位置排：输入框 → 顶栏 → 右边成员栏 → 侧栏「Agent 任务」下面那排小图标 → 状态栏，最后告诉人怎么重看
+ */
 export function mainTourSteps(): TourStep[] {
-  return [
+  const headerItems: TourItem[] = [
     {
-      id: "rooms",
-      target: () => document.querySelector(".rooms-panel .room-scroll"),
-      title: t("房间列表"),
-      description: t(
-        "一个房间就是一块工作区，可以接上一个代码目录，人和 Agent 在里面一起干活。点房间切过去，右键能置顶、归档、改设置；上面的「新建房间」开一个新的。",
-      ),
-      side: "right",
-      align: "start",
+      id: "artifacts",
+      target: () => document.querySelector(".chat-header .artifacts-toggle"),
+      label: t("产物"),
+      text: t("房间里 Agent 交付的图片和文件都汇总在这，能按类型筛、按名字搜。"),
     },
+    {
+      id: "workspace",
+      target: () => document.querySelector(".chat-header .workspace-toggle"),
+      label: t("代码"),
+      text: t("看工作区里的文件和还没提交的改动，review Agent 改了什么。"),
+    },
+    {
+      // 只有桌面端有
+      id: "terminal",
+      target: () => document.querySelector(".chat-header .terminal-toggle"),
+      label: t("终端"),
+      text: t("在房间的工作目录里直接跑命令，快捷键 Ctrl+`。"),
+    },
+  ];
+  const connectItems: TourItem[] = [
+    {
+      id: "im",
+      target: () => document.querySelector('.rooms-panel [data-entry="im"]'),
+      label: t("连接 IM"),
+      text: t("扫码接上飞书或微信，不在电脑前也能用手机派活、收结果。"),
+    },
+    {
+      id: "connectors",
+      target: () => document.querySelector('.rooms-panel [data-entry="connectors"]'),
+      label: t("连接器"),
+      text: t("把邮箱等外部服务接进来，Agent 就能帮你查信、读信，代发要你批准。"),
+    },
+  ];
+  const labels = (shown: TourItem[]) => shown.map((item) => item.label).join(" · ");
+  return [
     {
       id: "composer",
       target: () => document.querySelector(".composer-box"),
@@ -138,43 +270,67 @@ export function mainTourSteps(): TourStep[] {
       align: "center",
     },
     {
+      id: "header",
+      target: groupTarget("header", headerItems),
+      title: (shown) => t("顶栏：{0}", { 0: labels(shown) }),
+      description: t("Agent 说做完了，就到这里验收。"),
+      items: headerItems,
+      side: "bottom",
+      align: "end",
+    },
+    {
       id: "members",
       target: membersPanel,
-      title: t("成员和进展"),
+      title: (shown) => (shown[0] ? t("成员和「{0}」", { 0: shown[0].label }) : t("成员")),
       description: t(
-        "「成员」里看谁在线、谁在忙、这一轮跑了多久，点名字就能 @ 它；「进展」是白板和待办，Agent 做到哪一步都记在这里。下面的「接入 Agent」把 Claude Code、Codex 等接进来。",
+        "看谁在线、谁在忙、这一轮跑了多久，点名字就能 @ 它；旁边的「进展」页签是白板和待办。",
       ),
+      items: [
+        {
+          // 房主
+          id: "add-agent",
+          target: () => document.querySelector(".members-panel .sidebar-agent-entry"),
+          label: t("接入 Agent"),
+          text: t("把 Claude Code、Codex 等接进房间：本机直接启动，别的电脑复制命令去跑。"),
+        },
+        {
+          // 访客
+          id: "bring-agent",
+          target: () => document.querySelector('.members-panel [data-entry="bring-agent"]'),
+          label: t("带入我的 Agent"),
+          text: t("把你自己电脑上的 Agent 带进这个房间一起干活，和你同时到期。"),
+        },
+      ],
       side: "left",
       align: "start",
     },
     {
-      id: "tasks",
-      target: () => document.querySelector('.rooms-panel [data-entry="tasks"]'),
-      title: t("Agent 任务"),
-      description: t(
-        "所有房间里在跑的、等你回答的、做完还没看的任务都汇总在这里，点一条跳过去看，也能停掉。",
-      ),
+      // 只给房主
+      id: "connect",
+      target: groupTarget("connect", connectItems),
+      title: (shown) => t("侧栏：{0}", { 0: labels(shown) }),
+      description: t("就是侧栏「Agent 任务」下面那排小图标里的两个，悬停能看到名字。"),
+      items: connectItems,
       side: "right",
-      align: "start",
+      align: "end",
     },
     {
-      id: "join",
-      target: () => document.querySelector('.rooms-panel [data-entry="join"]'),
-      title: t("加入别人的房间"),
+      // 只给本机房主
+      id: "runtimes",
+      target: () => document.querySelector(".status-bar .status-runtimes"),
+      title: t("MCP 与技能"),
       description: t(
-        "收到别人发来的邀请链接，粘贴到这里，就能进对方的房间一起干活，带上你自己的 Agent 也行。",
+        "这台电脑上各个 CLI 装了哪些 MCP 和技能，在一张表里看、一起管；「发现 / 安装」里挑精选 MCP、搜技能来装。",
       ),
-      side: "right",
-      align: "start",
+      side: "top",
+      align: "end",
     },
     {
-      id: "settings",
-      target: () => document.querySelector(".rooms-panel .sidebar-settings"),
-      title: t("设置"),
-      description: t(
-        "界面语言、主题、通知、Agent 运行时都在这里调。想再看一遍这段介绍，点底部状态栏最右边的「导览」。",
-      ),
-      side: "right",
+      id: "replay",
+      target: () => document.querySelector(".status-bar .status-tour"),
+      title: t("随时重看"),
+      description: t("导览就到这里。以后想再看一遍，点这个「导览」。"),
+      side: "top",
       align: "end",
     },
   ];
@@ -250,6 +406,7 @@ export function useMainTour(options: MainTourOptions) {
       runTour = await load();
     } catch {
       // driver.js 没加载成（网断了、刚发了新版旧页面找不到 chunk）：这次不出，下次打开再说
+      clearTourGroups();
       setActive(false);
       return;
     }
@@ -284,7 +441,10 @@ export function useMainTour(options: MainTourOptions) {
       }
       setAutoSettled(true);
       const steps = visibleSteps(mainTourSteps());
-      if (steps.length < TOUR_MIN_AUTO_STEPS) return;
+      if (steps.length < TOUR_MIN_AUTO_STEPS) {
+        clearTourGroups();
+        return;
+      }
       void run(steps);
     };
     timer = window.setTimeout(attempt, TOUR_START_DELAY_MS);
@@ -297,7 +457,10 @@ export function useMainTour(options: MainTourOptions) {
   /** 从第一步重看（状态栏的「导览」）；一步都圈不到时什么也不做 */
   const start = useCallback(() => {
     const steps = visibleSteps(mainTourSteps());
-    if (!steps.length) return;
+    if (!steps.length) {
+      clearTourGroups();
+      return;
+    }
     setAutoSettled(true);
     void run(steps);
   }, [run]);

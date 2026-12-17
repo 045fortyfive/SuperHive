@@ -5,6 +5,7 @@
  * - 「下一步」「上一步」跳过圈不到的那几步：中途收起了侧栏、把窗口拉窄了也不会卡住；后面一步都圈不到时就算看完
  * - Esc 退出，← → 翻页（driver.js 自带，走的也是下面的 onNextClick / onPrevClick）；点空白处也退出
  * - 每一步焦点落在「下一步」（最后一步是「完成」）上，Tab 只在说明框里转；结束后焦点回到开始前的地方
+ * - 一组按钮合成的一步（tour.ts 的 items）：说明下面列成两栏，左边按钮名、右边一句话，只列看得见的
  */
 import { driver, type DriveStep, type PopoverDOM } from "driver.js";
 import "driver.js/dist/driver.css";
@@ -12,7 +13,14 @@ import "./styles/tour.css";
 import { buttonClass } from "./button";
 import { returnFocus } from "./focus-return";
 import { t } from "./i18n";
-import { visibleOnScreen, type TourEnd, type TourRunner } from "./tour";
+import {
+  clearTourGroups,
+  shownItems,
+  stepTitle,
+  visibleOnScreen,
+  type TourEnd,
+  type TourRunner,
+} from "./tour";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -71,7 +79,7 @@ export const runTour: TourRunner = (steps, { reduceMotion, onEnd }) => {
       // 圈不到（刚好这时收起了）时 driver.js 把说明框摆在屏幕中间，照样能往下走
       element: () => step.target() as Element,
       popover: {
-        title: step.title,
+        title: stepTitle(step),
         description: step.description,
         ...(step.side ? { side: step.side } : {}),
         ...(step.align ? { align: step.align } : {}),
@@ -98,6 +106,7 @@ export const runTour: TourRunner = (steps, { reduceMotion, onEnd }) => {
     onPrevClick: () => move(-1),
     onDestroyed: () => {
       detachRing();
+      clearTourGroups();
       if (finished) return;
       finished = true;
       if (!silent) onEnd(end);
@@ -136,6 +145,27 @@ export const runTour: TourRunner = (steps, { reduceMotion, onEnd }) => {
       popover.title.before(eyebrow);
     }
     eyebrow.textContent = t("界面导览 · {0}/{1}", { 0: index + 1, 1: steps.length });
+
+    // 一组按钮合成的一步：标题、每个按钮那一句都按现在看得见的来（driver.js 只在开始时拿过一次标题）
+    const step = steps[index];
+    if (step) {
+      const title = stepTitle(step);
+      if (popover.title.textContent !== title) popover.title.textContent = title;
+    }
+    wrapper.querySelector(".hive-tour-items")?.remove();
+    const items = step ? shownItems(step) : [];
+    if (items.length) {
+      const list = document.createElement("dl");
+      list.className = "hive-tour-items";
+      for (const item of items) {
+        const name = document.createElement("dt");
+        name.textContent = item.label;
+        const text = document.createElement("dd");
+        text.textContent = item.text;
+        list.append(name, text);
+      }
+      popover.description.after(list);
+    }
 
     wrapper.querySelector(".hive-tour-footer")?.remove();
     const footer = document.createElement("div");

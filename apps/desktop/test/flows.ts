@@ -15,7 +15,7 @@ export async function enterRoom(page: Page, username = "smoke"): Promise<void> {
   const header = page.locator("header.chat-header");
   await expect(name.or(header)).toBeVisible({ timeout: 30_000 });
   // 界面导览（apps/web/src/tour.ts）每人自动出一次，圈亮时页面别处点不动：先在这台设备上记成看过
-  await page.evaluate(() => localStorage.setItem("superhive.tour.main", "done"));
+  await page.evaluate(() => localStorage.setItem("superhive.tour.main-v2", "done"));
   if (await name.isVisible()) {
     // 页面刚渲染完时输入可能被重置，确认值留住了再提交
     await expect(async () => {

@@ -2,7 +2,7 @@
 
 import { act, cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { TourEnd, TourStep } from "./tour";
+import { groupTarget, type TourEnd, type TourItem, type TourStep } from "./tour";
 import { runTour } from "./tour-driver";
 
 /** jsdom 不排版：带 data-shown 的元素给一个在窗口里的大小，其余是 0（当作看不见） */
@@ -140,6 +140,56 @@ describe("runTour（driver.js）", () => {
     expect(document.querySelector(".driver-popover")).toBeNull();
     expect(onEscape).toHaveBeenCalledTimes(1);
     expect(onEscape).toHaveBeenCalledWith("skipped");
+  });
+
+  it("一组按钮合成的一步：说明下面一个按钮一句，只列看得见的，标题跟着变；结束时收掉圈它们的占位层", async () => {
+    target("a");
+    target("x");
+    const y = target("y");
+    const items: TourItem[] = ["x", "y"].map((id) => ({
+      id,
+      target: () => document.getElementById(id),
+      label: `按钮 ${id}`,
+      text: `用法 ${id}`,
+    }));
+    const group: TourStep = {
+      id: "group",
+      target: groupTarget("group", items),
+      title: (shown) => shown.map((item) => item.label).join(" · "),
+      description: "这一组",
+      items,
+    };
+    const onEnd = vi.fn<(end: TourEnd) => void>();
+    runTour([...steps(["a"]), group], { reduceMotion: true, onEnd });
+    await flush();
+    // 第一步没有 items，不列
+    expect(document.querySelector(".hive-tour-items")).toBeNull();
+
+    footerButton("下一步")?.click();
+    await flush();
+    expect(title()).toBe("按钮 x · 按钮 y");
+    const rows = () =>
+      [...document.querySelectorAll(".hive-tour-items dt")].map(
+        (name) => `${name.textContent}：${name.nextElementSibling?.textContent}`,
+      );
+    expect(rows()).toEqual(["按钮 x：用法 x", "按钮 y：用法 y"]);
+    expect(document.querySelector(".hive-tour-group")?.classList).toContain(
+      "driver-active-element",
+    );
+
+    // y 收起来了：回到上一步再过来，只剩 x
+    delete y.dataset.shown;
+    footerButton("上一步")?.click();
+    await flush();
+    footerButton("下一步")?.click();
+    await flush();
+    expect(title()).toBe("按钮 x");
+    expect(rows()).toEqual(["按钮 x：用法 x"]);
+
+    footerButton("完成")?.click();
+    await flush();
+    expect(onEnd).toHaveBeenCalledWith("done");
+    expect(document.querySelector(".hive-tour-group")).toBeNull();
   });
 
   it("停掉（离开页面、重看时先收起上一次）不算看过", async () => {

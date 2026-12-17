@@ -6,7 +6,7 @@ export const appStorage = (owner) => ({
   "superhive.username": owner,
   "superhive.theme": "dark",
   "superhive.onboarding": "done",
-  "superhive.tour.main": "done",
+  "superhive.tour.main-v2": "done",
   "superhive.notify-prompt-dismissed": "true",
   "superhive.reduce-motion": "false",
   "superhive.room": "web",

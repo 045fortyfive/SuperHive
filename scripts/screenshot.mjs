@@ -63,7 +63,7 @@ export function initialStorage({ user, theme, locale, room, motion = false }) {
     "superhive.username": user,
     "superhive.theme": theme,
     "superhive.onboarding": "done",
-    "superhive.tour.main": "done",
+    "superhive.tour.main-v2": "done",
     "superhive.notify-prompt-dismissed": "true",
     "superhive.reduce-motion": motion ? "false" : "true",
     "superhive.room": room,
