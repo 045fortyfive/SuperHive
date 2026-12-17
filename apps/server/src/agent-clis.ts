@@ -335,6 +335,12 @@ export function withPath(
   return next;
 }
 
+// 只追加已知的 CLI 入口目录，位置在用户安装的命令之后。不要扫描整个 Applications。
+const MAC_APP_CLIS = [
+  "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+  "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
+];
+
 /**
  * 由入口路径（launcher，命令行看到的那个）和真实路径（real）推断安装来源。
  * Homebrew 看真实路径（Intel Cask 入口在 /usr/local/bin）；node 版本管理器看入口（shim 在入口路径上）。
@@ -1635,6 +1641,9 @@ export class AgentCliManager {
       path.join(home, ".local", "share", "mise", "shims"),
       "/opt/homebrew/bin",
       "/usr/local/bin",
+      ...(this.platform === "darwin"
+        ? MAC_APP_CLIS.filter((file) => this.isExecutable(file)).map((file) => path.dirname(file))
+        : []),
     ];
   }
 

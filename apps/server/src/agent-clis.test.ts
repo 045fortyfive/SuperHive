@@ -645,6 +645,51 @@ function manager(options: {
 }
 
 describe("AgentCliManager detection", () => {
+  it("uses the macOS app CLI when the PATH entry is missing and deduplicates app links", async () => {
+    const codex =
+      "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex";
+    const dsh = "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh";
+    const link = "/opt/homebrew/bin/dsh";
+    const clis = new AgentCliManager({
+      platform: "darwin",
+      home: "/nonexistent",
+      env: { PATH: "/usr/bin" },
+      loginPath: async () => "/opt/homebrew/bin",
+      isExecutable: (file) => [codex, dsh, link].includes(file),
+      realpath: (file) => (file === link ? dsh : file),
+      runProbe: async () => ({ code: 0, stdout: "0.178.0-alpha.5", stderr: "" }),
+      fetchJson: async () => ({ latest: "99.0.0" }),
+    });
+    expect((await clis.commandPath())!.split(":")).toEqual(
+      expect.arrayContaining([path.dirname(codex), path.dirname(dsh)]),
+    );
+    const targets = await clis.launchTargets();
+    expect(targets.codex).toMatchObject({ path: codex, runnable: true });
+    expect(targets.dsh).toMatchObject({ path: link, realPath: dsh });
+    const list = await clis.list();
+    for (const tool of ["codex", "dsh"] as const) {
+      const info = list.find((i) => i.tool === tool)!;
+      expect(info.installations).toHaveLength(1);
+      expect(info.status).toBe("ok");
+    }
+  });
+
+  it("keeps standalone CLIs ahead of app fallbacks and preserves their update checks", async () => {
+    const standalone = "/usr/local/bin/codex";
+    const clis = new AgentCliManager({
+      platform: "darwin",
+      home: "/nonexistent",
+      env: { PATH: "/usr/bin" },
+      loginPath: async () => "/usr/local/bin",
+      isExecutable: (file) => file === standalone || file.endsWith("MacOS/codex"),
+      realpath: (file) => file,
+      runProbe: async () => ({ code: 0, stdout: "0.170.0", stderr: "" }),
+      fetchJson: async () => ({ latest: "0.178.0" }),
+    });
+    expect((await clis.launchTargets()).codex?.path).toBe(standalone);
+    expect((await clis.list()).find((i) => i.tool === "codex")?.updateAvailable).toBe(true);
+  });
+
   it("finds installs on the login PATH and in extra dirs, dedupes symlinks and flags conflicts", async () => {
     const { bin, script, root } = sandbox();
     // 自定义前缀的 npm 全局安装：bin/codex → lib/node_modules/@openai/codex/bin/codex.js
