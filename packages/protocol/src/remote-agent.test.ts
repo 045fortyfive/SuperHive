@@ -39,6 +39,22 @@ describe("remote agent settings wire compatibility", () => {
     ).toMatchObject({ list: { models: [] } });
   });
 
+  it("上报额度必须有百分比或状态，去掉账号等无关字段，拒绝异常、重复窗口", () => {
+    const parse = (...quota: unknown[]) =>
+      clientEventSchema.safeParse({ type: "agent.quota", quota });
+    const at = new Date().toISOString();
+    const window = { kind: "primary", at, remaining: 0 };
+    expect(parse({ ...window, accountId: "private" }).data).toEqual({
+      type: "agent.quota",
+      quota: [window],
+    });
+    expect(parse({ kind: "primary", at, status: "allowed" }).success).toBe(true);
+    expect(parse({ kind: "primary", at }).success).toBe(false);
+    expect(parse({ ...window, remaining: 101 }).success).toBe(false);
+    expect(parse({ ...window, kind: "unknown" }).success).toBe(false);
+    expect(parse(window, window).success).toBe(false);
+  });
+
   it("网页改设置：只带要改的，null 恢复成启动命令里的；什么都不带不行", () => {
     expect(updateRemoteAgentSettingsRequestSchema.parse({ model: " gpt-5 " })).toEqual({
       model: "gpt-5",

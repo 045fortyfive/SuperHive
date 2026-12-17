@@ -90,6 +90,7 @@ class FakeRoom {
   reportSession(sessionId: string, cwd: string) {
     this.sessions.push({ sessionId, cwd });
   }
+  reportQuota = vi.fn();
   hiveTools: Array<{ hive: string; detail?: string }> = [];
   reportHiveTools(hive: string, detail?: string) {
     this.hiveTools.push({ hive, ...(detail ? { detail } : {}) });
@@ -526,6 +527,34 @@ describe("AgentBridge", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it.each(["t", "hvs_guest", "hvi_invite"])(
+    "只有房主接入的 Agent 分享本机额度，访客不分享 (%s)",
+    async (token) => {
+      bridge = new AgentBridge(
+        { ...identity, persona: "p", provider: "codex", token, tuning: { batchWindowMs: 20 } },
+        store,
+        responder,
+        () => undefined,
+        (_options, handlers) => {
+          room.handlers = handlers;
+          return room as unknown as RoomClient;
+        },
+      );
+      await bridge.start();
+      await room.handlers.onSnapshot({ self, latestSeq: 0, messages: [], participants: [self] });
+      const mention = chat();
+      room.messages.push(mention);
+      room.handlers.onMention(mention, mention.seq, false);
+      await waitUntil(() => responder.calls.length === 1);
+      const quota = [{ kind: "primary" as const, remaining: 27, at: new Date().toISOString() }];
+      responder.calls[0]!.onQuota?.(quota);
+      if (token === "t") expect(room.reportQuota).toHaveBeenCalledWith(quota);
+      else expect(room.reportQuota).not.toHaveBeenCalled();
+      responder.finish("完成");
+      await waitUntil(() => room.statuses(mention.id).includes("completed"));
+    },
+  );
 
   it("运行时报 Hive 工具连不上时转告房间（去掉本机用户目录），连上后也转告", async () => {
     bridge = new AgentBridge(

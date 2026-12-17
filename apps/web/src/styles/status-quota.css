@@ -1,0 +1,251 @@
+.status-item.status-quota {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+.status-quota .status-item-label {
+  gap: 7px;
+  font-variant-numeric: tabular-nums;
+}
+
+.quota-busy {
+  flex: none;
+  font-size: var(--text-xs);
+  color: var(--accent);
+}
+
+.quota-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.quota-summary .provider-logo {
+  width: 13px;
+  height: 13px;
+}
+
+.quota-count {
+  color: var(--text-tertiary);
+}
+
+.quota-summary.warning,
+.quota-window.warning strong {
+  color: var(--warning);
+}
+.quota-summary.danger,
+.quota-window.danger strong {
+  color: var(--danger);
+}
+
+.status-popover.quota-popover {
+  width: 366px;
+  max-width: calc(100vw - 16px);
+  max-height: min(520px, calc(100dvh - 60px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+
+.quota-popover .status-popover-title {
+  display: none;
+}
+
+.quota-panel {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  font-variant-numeric: tabular-nums;
+}
+
+.quota-header,
+.quota-heading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.quota-header {
+  padding: 8px 9px 8px 14px;
+}
+.quota-header > strong {
+  margin-right: auto;
+  font-size: var(--text-base);
+}
+
+.quota-panel .quota-filter {
+  margin: 0 12px 9px;
+  width: calc(100% - 24px);
+  flex: none;
+}
+
+.quota-list {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 14px;
+  border-block: 1px solid var(--border);
+}
+.quota-list > p {
+  text-align: center;
+  color: var(--text-secondary);
+  margin: 20px 0;
+}
+.quota-service {
+  padding: 12px 0;
+}
+.quota-service + .quota-service {
+  border-top: 1px solid var(--border-light);
+}
+.quota-heading .provider-logo {
+  width: 17px;
+  height: 17px;
+  flex: none;
+}
+.quota-heading strong,
+.quota-window strong {
+  font-weight: var(--weight-medium);
+}
+.quota-heading strong,
+.quota-agent {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.quota-heading strong {
+  flex-shrink: 0;
+  max-width: 50%;
+}
+.quota-agent,
+.quota-heading time,
+.quota-unavailable,
+.quota-foot,
+.quota-window time {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+.quota-agent {
+  color: var(--text-tertiary);
+}
+.quota-heading time,
+.quota-unavailable {
+  margin-left: auto;
+  flex: none;
+}
+.quota-window {
+  display: grid;
+  grid-template-columns: minmax(52px, auto) minmax(0, 1fr) minmax(38px, auto) 106px;
+  gap: 6px;
+  align-items: center;
+  margin-top: 8px;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+:lang(en) .quota-window {
+  grid-template-columns: minmax(52px, auto) minmax(0, 1fr) minmax(38px, auto) 122px;
+}
+.quota-window strong {
+  grid-column: 3;
+  text-align: right;
+  color: var(--text);
+  font-size: var(--text-sm);
+}
+.quota-window time {
+  text-align: right;
+}
+.quota-track {
+  height: 5px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-muted);
+  overflow: hidden;
+}
+.quota-track i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--success);
+}
+.quota-window.warning i {
+  background: var(--warning);
+}
+/* 触顶是整条警示纹，不能当作还剩 100% 的实色填充。 */
+.quota-track.exhausted {
+  color: var(--danger);
+  background: repeating-linear-gradient(
+    -55deg,
+    currentColor 0 4px,
+    color-mix(in srgb, currentColor 35%, transparent) 4px 6px
+  );
+}
+.quota-window.old .quota-track.exhausted {
+  color: var(--text-tertiary);
+}
+.quota-track.unknown {
+  height: 2px;
+  background: repeating-linear-gradient(to right, var(--border) 0 5px, transparent 5px 8px);
+}
+.quota-window.old i {
+  background: var(--text-tertiary);
+}
+.quota-window.old strong {
+  color: var(--text-secondary);
+}
+.quota-foot {
+  margin: 0;
+  padding: 9px 14px;
+}
+@container status-bar (max-width: 1160px) {
+  .quota-summary + .quota-summary {
+    display: none;
+  }
+}
+
+/* 窄屏原本不显示整条状态栏。仅有接入时保留额度入口，在它上方展开。 */
+@media (max-width: 720px) {
+  .status-bar:has(.status-quota) {
+    display: flex;
+    height: auto;
+    padding: 0 8px env(safe-area-inset-bottom);
+  }
+  .status-bar:has(.status-quota) .status-bar-group.end,
+  .status-bar:has(.status-quota) .start > :not(.status-quota) {
+    display: none;
+  }
+  .status-item.status-quota {
+    width: 100%;
+    height: 34px;
+  }
+  .status-quota .status-item-label {
+    gap: 12px;
+  }
+  .status-quota .status-item-label .quota-summary {
+    display: inline-flex;
+  }
+  .status-quota::after {
+    content: "";
+    width: 6px;
+    height: 6px;
+    margin: 4px 6px 0 auto;
+    border: solid currentColor;
+    border-width: 1.5px 1.5px 0 0;
+    transform: rotate(-45deg);
+  }
+  .status-quota.active::after {
+    transform: rotate(135deg);
+    margin-top: -2px;
+  }
+  .status-popover.quota-popover {
+    width: calc(100vw - 16px);
+    max-height: min(70dvh, calc(100dvh - 82px - env(safe-area-inset-bottom)));
+  }
+}
+@media (max-width: 360px) {
+  .quota-window,
+  :lang(en) .quota-window {
+    grid-template-columns: auto 1fr auto;
+  }
+  .quota-window time {
+    grid-column: 1/-1;
+  }
+}

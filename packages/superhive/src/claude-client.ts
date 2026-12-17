@@ -1,6 +1,8 @@
 import type { CommandResult, CommandRunner } from "./command-runner.js";
 import { streamCommandRunner, type RunnerFailure } from "./stream-command-runner.js";
 import { stderrHeadline } from "./runtime-stderr.js";
+import { quotaReporter } from "./quota.js";
+import type { QuotaWindow } from "./hive-protocol.js";
 import { ClaudeStream, type ClaudeResult } from "./claude-stream.js";
 import { classifyClaude, classifyText, isUpstreamKind } from "./failure.js";
 import { claudeToolSummary, redactTrace } from "./trace.js";
@@ -58,6 +60,8 @@ const MCP_CONFIG_PLACEHOLDER = "\u0000hive-mcp-config\u0000";
  */
 type WarmClaude = {
   key: string;
+  /** 旧版按周期分别通知，只在模型、会话和凭据都未变的同一个进程里续用读数。 */
+  quota: Map<QuotaWindow["kind"], QuotaWindow>;
   /** 这个进程上一轮结束时的会话 ID：Bridge 下一轮要接的会话不是它就不能复用 */
   sessionId?: string | undefined;
   stdin?: { write: (text: string) => void; end: () => void };
@@ -373,6 +377,8 @@ export class ClaudeCodeResponder implements AgentResponder {
       }
       turn.stdin?.end();
     };
+    const quota = reuse ? previous.quota : new Map<QuotaWindow["kind"], QuotaWindow>();
+    if (input.onQuota) stream.onQuota = quotaReporter(input.onQuota, quota);
     if (input.onHiveTools) stream.onHiveTools = input.onHiveTools;
     stream.onCompacting = () => input.onProgress?.("正在自动压缩上下文");
     if (input.onCompacted) stream.onCompacted = input.onCompacted;
@@ -593,6 +599,7 @@ export class ClaudeCodeResponder implements AgentResponder {
       const spawnArgs = args.map((arg) => (arg === MCP_CONFIG_PLACEHOLDER ? mcp.file : arg));
       const created: WarmClaude = {
         key,
+        quota,
         route: take,
         exit: Promise.resolve({ stdout: "", stderr: "" }),
         exited: false,

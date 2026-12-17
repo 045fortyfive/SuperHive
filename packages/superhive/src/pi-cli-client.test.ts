@@ -744,6 +744,25 @@ describe("PiCliResponder", () => {
     expect(progress).toContain("hi");
   });
 
+  it("reads quota notifications without forwarding other headers", async () => {
+    const onQuota = vi.fn();
+    const { responder } = setup({}, (fake) => {
+      fake.onPrompt = (pi) => {
+        pi.emit({
+          type: "extension_ui_request",
+          id: "n1",
+          method: "notify",
+          message: `${PI_CLI_MARK}quota {"x-codex-primary-used-percent":"75","private":"value"}`,
+        });
+        pi.answer("ok");
+      };
+    });
+    await responder.reply(input({ onQuota }));
+    expect(onQuota).toHaveBeenCalledWith([
+      { kind: "primary", remaining: 25, at: expect.any(String) },
+    ]);
+  });
+
   it("reports whether the Hive tools are there, once per process", async () => {
     const statuses: string[] = [];
     const { responder } = setup({}, (fake) => {
@@ -1104,6 +1123,17 @@ describe("Hive extension for pi", () => {
     await handlers.get("turn_start")!({}, ctx);
     expect(notes).toEqual([`${PI_CLI_MARK}hive-tools {"connected":true,"replaced":false}`]);
 
+    await handlers.get("after_provider_response")!(
+      {
+        headers: {
+          "x-codex-primary-used-percent": "12.5",
+          "x-codex-secondary-used-percent": "private",
+          authorization: "private",
+        },
+      },
+      ctx,
+    );
+    expect(notes.at(-1)).toBe(`${PI_CLI_MARK}quota {"x-codex-primary-used-percent":"12.5"}`);
     const call = { toolName: "mcp__hive__hive_message_send", input: { content: "hi" } };
     expect(await handlers.get("tool_call")!(call, ctx)).toBeUndefined();
     expect(asked[0]![0]).toBe(`${PI_CLI_MARK}tool_call`);

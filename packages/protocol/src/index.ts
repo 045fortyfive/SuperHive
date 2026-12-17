@@ -206,6 +206,24 @@ export const agentLastModelSchema = z.object({
 export type AgentLastModel = z.infer<typeof agentLastModelSchema>;
 export type AgentContextStatus = z.infer<typeof agentContextStatusSchema>;
 
+/** 服务商返回的额度窗口。只收固定类别、数字和时间，不传原始账号、请求头或错误。 */
+export const quotaWindowSchema = z
+  .object({
+    kind: z.enum(["primary", "secondary", "opus", "sonnet", "premium", "chat", "completions"]),
+    minutes: z.number().int().positive().max(525600).optional(),
+    remaining: z.number().min(0).max(100).optional(),
+    status: z.enum(["allowed", "warning", "rejected", "unlimited"]).optional(),
+    resetsAt: z.string().datetime().optional(),
+    at: z.string().datetime(),
+  })
+  .refine((window) => window.remaining !== undefined || window.status !== undefined);
+export type QuotaWindow = z.infer<typeof quotaWindowSchema>;
+const agentQuotaSchema = z
+  .array(quotaWindowSchema)
+  .min(1)
+  .max(7)
+  .refine((windows) => new Set(windows.map((w) => w.kind)).size === windows.length);
+
 export const participantSchema = z.object({
   id: z.string().uuid(),
   roomId: z.string().min(1).max(64),
@@ -242,6 +260,8 @@ export const participantSchema = z.object({
   hiveTools: agentHiveToolsSchema.optional(),
   /** 在线的 Agent 最近一轮结束时的上下文和缓存（从用量算；Runtime 不报时没有） */
   context: agentContextStatusSchema.optional(),
+  /** 只在发往房主网页的快照和在线状态里附上，随连接清空 */
+  quota: agentQuotaSchema.optional(),
   /** 房主给它换了新会话，它手上的任务做完才换（按房间；换好、断线后没有） */
   newSessionPending: z.boolean().optional(),
   /** Agent 在这个房间最近一轮实际用的模型（从用量账本取，Hive 重启后也在） */
@@ -1367,6 +1387,7 @@ export const clientEventSchema = z.discriminatedUnion("type", [
   approvalCancelEventSchema,
   agentSessionEventSchema,
   agentToolsEventSchema,
+  z.object({ type: z.literal("agent.quota"), quota: agentQuotaSchema }),
   agentModelsEventSchema,
   agentNewSessionAckEventSchema,
   agentNewSessionAppliedEventSchema,

@@ -869,12 +869,13 @@ describe("RoomClient with an older server", () => {
     expect(appliedOrSession(afterJoin(3))).toEqual([{ type: "agent.new-session.applied" }]);
   });
 
-  it("Hive 工具状态变了才报；服务端不认 tools 时不发；连上前就知道的连不上等快照后补报", async () => {
+  it("Hive 工具状态变了才报；工具状态和额度等快照后补报，旧服务端不发", async () => {
     server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
     await waitFor<void>((resolve) => server!.on("listening", () => resolve()));
     const port = (server.address() as AddressInfo).port;
     const received: Array<Record<string, unknown>> = [];
-    let features = ["tools"];
+    const quota = [{ kind: "primary" as const, remaining: 33, at: new Date().toISOString() }];
+    let features = ["tools", "quota"];
     server.on("connection", (connection) => {
       connection.on("message", (raw) => {
         const event = JSON.parse(raw.toString()) as Record<string, unknown>;
@@ -901,6 +902,7 @@ describe("RoomClient with an older server", () => {
       { onSnapshot: () => resolveSnapshot(), onMention: () => undefined, onError: () => undefined },
     );
     client.reportHiveTools("unavailable", "failed");
+    client.reportQuota(quota);
     client.start();
     await snapshot;
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -908,6 +910,9 @@ describe("RoomClient with an older server", () => {
     client.reportHiveTools("connected");
     client.reportHiveTools("connected");
     await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(received.filter((event) => event.type === "agent.quota")).toEqual([
+      { type: "agent.quota", quota },
+    ]);
     expect(received.filter((event) => event.type === "agent.tools")).toEqual([
       { type: "agent.tools", hive: "unavailable", detail: "failed" },
       { type: "agent.tools", hive: "connected" },
@@ -925,9 +930,11 @@ describe("RoomClient with an older server", () => {
     );
     client.start();
     await old;
+    client.reportQuota(quota);
     client.reportHiveTools("unavailable");
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(received.filter((event) => event.type === "agent.tools")).toEqual([]);
+    expect(received.filter((event) => event.type === "agent.quota")).toEqual([]);
   });
   it("re-announces that it is busy after reconnecting mid-task", async () => {
     server = new WebSocketServer({ host: "127.0.0.1", port: 0 });

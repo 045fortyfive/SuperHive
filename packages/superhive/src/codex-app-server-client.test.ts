@@ -146,6 +146,62 @@ function setup(
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("CodexAppServerResponder", () => {
+  it("reads a quota snapshot without blocking the turn, then merges account notifications without a thread ID", async () => {
+    const onQuota = vi.fn();
+    const { responder, servers } = setup(
+      defaultHandlers({
+        "thread/start": ok({ thread: { id: "thread-new" }, modelProvider: "openai" }),
+        "account/rateLimits/read": ok({
+          rateLimits: {
+            limitId: "codex",
+            primary: { usedPercent: 30, windowDurationMins: 300 },
+            secondary: { usedPercent: 55, windowDurationMins: 10080 },
+          },
+        }),
+        "turn/start": (msg, server) => {
+          server.emit({ id: msg.id, result: { turn: { id: "turn-1" } } });
+        },
+      }),
+    );
+    const reply = responder.reply({ instructions: "r", prompt: "p", onQuota });
+    await flush();
+    const server = servers[0]!;
+    expect(onQuota.mock.calls[0]?.[0]).toMatchObject([
+      { kind: "primary", remaining: 70 },
+      { kind: "secondary", remaining: 45 },
+    ]);
+    server.emit({
+      method: "account/rateLimits/updated",
+      params: { rateLimits: { primary: { usedPercent: 35, windowDurationMins: 300 } } },
+    });
+    expect(onQuota.mock.calls[1]?.[0]).toMatchObject([
+      { kind: "primary", remaining: 65 },
+      { kind: "secondary", remaining: 45 },
+    ]);
+    server.emit({
+      method: "item/completed",
+      params: {
+        threadId: "thread-new",
+        turnId: "turn-1",
+        item: agentMessage("done", "final_answer"),
+      },
+    });
+    server.emit({
+      method: "turn/completed",
+      params: {
+        threadId: "thread-new",
+        turn: { id: "turn-1", status: "completed", items: [], error: null },
+      },
+    });
+    await reply;
+    server.emit({
+      method: "account/rateLimits/updated",
+      params: { rateLimits: { primary: { usedPercent: 99 } } },
+    });
+    expect(onQuota).toHaveBeenCalledTimes(2);
+    await responder.close();
+  });
+
   it("disables unchecked MCP servers and restarts app-server when the selection changes", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "hive-codex-"));
     const settingsFile = path.join(dir, "s.json");

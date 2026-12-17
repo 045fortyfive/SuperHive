@@ -11,6 +11,14 @@ Usage stats help you understand "which agent, which turn, and why consumption we
 
 To control spending, limit task scope and parallelism first, then watch real usage. Hive's turn budget is a brake on agents waking each other up, not a hard dollar cap.
 
+## Check remaining quota
+
+As the owner, select **Quota left** in the bottom bar to see each window, its remaining allowance, reset time, and last update. The list covers your online and busy agents in the current room. If the bar is hidden, check **Settings → Appearance → Show status bar**.
+
+- Each service shows the latest reporting agent. Select **By agent** to check agents using different accounts.
+- Codex, Claude Code, Copilot CLI, Bee, and pi can report quota depending on the runtime and account. Some only report availability or a limit. Hive never estimates remaining quota from token counts.
+- Readings update as agents work. After 15 minutes the last reading appears only in the details. Once the reset time passes, Hive shows **Awaiting update** until the next report.
+
 ## Step 1: Find per-turn and room stats
 
 1. Open "Agent tasks" and select a turn to see its details and usage.

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ClaudeCodeResponder } from "./claude-client.js";
 import type { CommandRunner } from "./command-runner.js";
 import { claudeKeepAliveMs } from "./run.js";
@@ -27,7 +27,7 @@ type FakeProcess = {
  * 假的 Claude 进程：每收到一条用户消息就答一轮（result 带会话 ID）；输入关闭就退出。
  * reply 里写 "fail" 时返回 is_error 的结果。
  */
-function fakeClaude(session = "s1", usage?: object) {
+function fakeClaude(session = "s1", usage?: object, quotas?: object[]) {
   const processes: FakeProcess[] = [];
   const runner: CommandRunner = (_command, args, options) =>
     new Promise((resolve, reject) => {
@@ -50,6 +50,8 @@ function fakeClaude(session = "s1", usage?: object) {
         setImmediate(() => {
           const out = (value: object) => options.onStdout?.(`${JSON.stringify(value)}\n`);
           out({ type: "system", subtype: "init", session_id: session });
+          const quota = quotas?.shift();
+          if (quota) out({ type: "rate_limit_event", rate_limit_info: quota });
           if (usage)
             out({
               type: "assistant",
@@ -81,6 +83,42 @@ function fakeClaude(session = "s1", usage?: object) {
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 describe("ClaudeCodeResponder 常驻进程", () => {
+  it("同进程分轮上报 5 小时和周额度时保留两者原始时间，换账号不串读数", async () => {
+    const { runner } = fakeClaude("s1", undefined, [
+      { rateLimitType: "seven_day", utilization: 0.4 },
+      { rateLimitType: "five_hour", utilization: 0.9 },
+      { rateLimitType: "five_hour", utilization: 0.1 },
+    ]);
+    let fingerprint = "a";
+    const responder = new ClaudeCodeResponder({
+      command: "claude",
+      cwd: "/w",
+      hive,
+      runner,
+      keepAliveMs: 60_000,
+      credentialFingerprint: () => fingerprint,
+    });
+    const first = vi.fn();
+    const next = vi.fn();
+    try {
+      await responder.reply({ instructions: "r", prompt: "一", onQuota: first });
+      const input = { instructions: "r", prompt: "二", threadId: "s1", onQuota: next };
+      await responder.reply(input);
+      expect(first).toHaveBeenCalledTimes(1);
+      expect(next.mock.calls[0]?.[0]).toEqual([
+        first.mock.calls[0]?.[0][0],
+        expect.objectContaining({ kind: "primary", remaining: 10 }),
+      ]);
+      fingerprint = "b";
+      await responder.reply(input);
+      expect(next.mock.calls[1]?.[0]).toEqual([
+        expect.objectContaining({ kind: "primary", remaining: 90 }),
+      ]);
+    } finally {
+      await responder.close();
+    }
+  });
+
   it("一轮结束后留着进程，下一轮同一会话直接写进去，不再新起进程", async () => {
     const { runner, processes } = fakeClaude();
     const responder = new ClaudeCodeResponder({

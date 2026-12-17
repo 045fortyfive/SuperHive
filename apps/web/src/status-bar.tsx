@@ -71,6 +71,7 @@ import {
 } from "./version-skew";
 import { confirmTakeover } from "./takeover-confirm";
 import "./styles/status-bar.css";
+import { QuotaPopover, quotaRows, quotaSummary } from "./status-quota";
 import { Pressable } from "./pressable";
 
 /* ---------- 纯函数：每一项显示什么（单独测） ---------- */
@@ -183,6 +184,7 @@ function StatusItem({
   onClick,
   popover,
   align = "start",
+  panelClassName,
   badge,
 }: {
   label: ReactNode;
@@ -197,6 +199,7 @@ function StatusItem({
   onClick?: () => void;
   popover?: (close: () => void) => ReactNode;
   align?: "start" | "end";
+  panelClassName?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [anchor, setAnchor] = useState<{ left?: number; right?: number; bottom: number }>();
@@ -224,16 +227,19 @@ function StatusItem({
       const rect = buttonRef.current?.getBoundingClientRect();
       if (!rect) return;
       const bottom = window.innerHeight - rect.top + 6;
+      const maxLeft = panelClassName
+        ? window.innerWidth - (panelRef.current?.offsetWidth ?? 0) - 8
+        : rect.left;
       setAnchor(
         align === "end"
           ? { right: Math.max(8, window.innerWidth - rect.right), bottom }
-          : { left: Math.max(8, rect.left), bottom },
+          : { left: Math.max(8, Math.min(maxLeft, rect.left)), bottom },
       );
     };
     update();
     window.addEventListener("resize", update);
     return () => window.removeEventListener("resize", update);
-  }, [open, align]);
+  }, [open, align, panelClassName]);
 
   useEffect(() => {
     if (!open) return;
@@ -257,15 +263,16 @@ function StatusItem({
     };
   }, [open, close]);
 
-  // 打开后焦点落在选中的那项（没有就第一项）
+  // 额度浮层首次定位前是隐藏的，等它可见再聚焦，否则浏览器会忽略 focus()。
+  const positioned = !panelClassName || anchor !== undefined;
   useEffect(() => {
-    if (!open) return;
+    if (!open || !positioned) return;
     const panel = panelRef.current;
     const target =
       panel?.querySelector<HTMLElement>('[aria-checked="true"]') ??
       panel?.querySelector<HTMLElement>(FOCUSABLE);
     (target ?? panel)?.focus({ preventScroll: true });
-  }, [open]);
+  }, [open, positioned]);
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key === "Escape") {
@@ -319,7 +326,7 @@ function StatusItem({
         createPortal(
           <div
             ref={panelRef}
-            className="status-popover"
+            className={panelClassName ? `status-popover ${panelClassName}` : "status-popover"}
             role="dialog"
             aria-labelledby={titleId}
             tabIndex={-1}
@@ -923,6 +930,7 @@ export function StatusBar(props: StatusBarProps) {
             onClick={() => openAgentTasks(document.activeElement as HTMLElement | null)}
           />
         )}
+        {props.isOwner && connectionState === "online" && <QuotaItem participants={participants} />}
         {lead && (
           <LeadAgentItem
             lead={lead}
@@ -1644,6 +1652,20 @@ function useNow(enabled: boolean): number {
     return () => clearInterval(timer);
   }, [enabled]);
   return now;
+}
+
+function QuotaItem({ participants }: { participants: readonly Participant[] }) {
+  const now = useNow(participants.some((agent) => agent.quota?.length));
+  const rows = quotaRows(participants, now);
+  if (!rows.services.length) return null;
+  return (
+    <StatusItem
+      className="status-quota"
+      panelClassName="quota-popover"
+      {...quotaSummary(rows)}
+      popover={(close) => <QuotaPopover rows={rows} now={now} close={close} />}
+    />
+  );
 }
 
 /** 主 Agent 弹层里的上下文和缓存：各一行，解释都放进悬停提示 */

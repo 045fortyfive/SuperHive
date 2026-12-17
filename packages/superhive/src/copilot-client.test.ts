@@ -28,6 +28,24 @@ describe("CopilotResponder", () => {
     expect(lastRun(runner)?.[1]).not.toContain("--reasoning-effort");
   });
 
+  it("reports the most recent structured quota attached to assistant usage", async () => {
+    const usage = (remainingPercentage: number) =>
+      JSON.stringify({
+        type: "assistant.usage",
+        data: { quotaSnapshots: { premium_interactions: { remainingPercentage } } },
+      });
+    const runner = vi.fn<CommandRunner>(async () => ({
+      stdout: [usage(41), usage(32), reply].join("\n"),
+      stderr: "",
+    }));
+    const onQuota = vi.fn();
+    const responder = new CopilotResponder({ command: "copilot", cwd: "/workspace", hive, runner });
+    await responder.reply({ instructions: "r", prompt: "p", onQuota });
+    expect(onQuota).toHaveBeenCalledWith([
+      { kind: "premium", remaining: 32, at: expect.any(String) },
+    ]);
+  });
+
   it("uses a restricted plan session and parses Copilot JSONL", async () => {
     let mcpConfig: { content: string; mode: number } | undefined;
     const runner = vi.fn<CommandRunner>(async (_command, args) => {

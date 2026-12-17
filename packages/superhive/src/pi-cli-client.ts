@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { headerQuota, quotaReporter } from "./quota.js";
 import { independentProcessEnv } from "./agent-session-env.js";
 import { classifyText } from "./failure.js";
 import { hiveMcpHeaders, hiveMcpUrl, type HiveMcpConnection } from "./hive-mcp-config.js";
@@ -366,6 +367,7 @@ type ActiveTurn = {
   running: Running;
   input: AgentReplyInput;
   usage: UsageAccumulator;
+  quota: ReturnType<typeof quotaReporter>;
   cost: number;
   cancelled: boolean;
   executed: boolean;
@@ -831,6 +833,7 @@ export class PiCliResponder implements AgentResponder {
       running,
       input,
       usage: new UsageAccumulator(),
+      quota: quotaReporter(input.onQuota),
       cost: 0,
       cancelled: false,
       executed: false,
@@ -1047,6 +1050,18 @@ export class PiCliResponder implements AgentResponder {
 
   private onNotify(running: Running, request: Record<string, unknown>) {
     const message = typeof request.message === "string" ? request.message : "";
+    if (message.startsWith(`${PI_CLI_MARK}quota `)) {
+      const turn = this.turnOf(running);
+      if (turn?.input.onQuota) {
+        try {
+          const headers: unknown = JSON.parse(message.slice(`${PI_CLI_MARK}quota `.length));
+          turn.quota(headerQuota(headers));
+        } catch {
+          // 非法扩展消息不影响本轮，也不把原文写入日志。
+        }
+      }
+      return;
+    }
     if (message.startsWith(`${PI_CLI_MARK}hive-tools `)) {
       this.onHiveTools(running, message.slice(`${PI_CLI_MARK}hive-tools `.length));
       return;
