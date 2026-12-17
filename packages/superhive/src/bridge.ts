@@ -63,6 +63,7 @@ import { isIrreversibleStep, isMutatingStep, sanitizeTraceStep } from "./trace.j
 import { CLAUDE_COMPACT_WINDOW_DEFAULT, readAgentSettings } from "./mcp-servers.js";
 import {
   REMOTE_CONTROL_FEATURES,
+  ownerCredential,
   type PushedSettings,
   type RemoteAgentControl,
 } from "./remote-settings.js";
@@ -1982,6 +1983,14 @@ export class AgentBridge {
         active.workspace = this.options.cwd;
         active.accepting = true;
         reply = await this.responder.reply({
+          // 带进别人房间的 Agent 不向对方分享本机账号额度，即使对方声明支持。
+          ...(ownerCredential(this.options.token)
+            ? {
+                onQuota: (quota) => {
+                  if (this.active === active) this.room.reportQuota(quota);
+                },
+              }
+            : {}),
           onUsage: (usage) => {
             turn.observed = usage;
           },

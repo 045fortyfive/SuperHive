@@ -1492,3 +1492,116 @@ describe("状态栏 · Agent 运行时", () => {
     expect(screen.queryByRole("button", { name: /Agent 运行时/ })).toBeNull();
   });
 });
+
+describe("底栏额度", () => {
+  const fresh = (remaining: number, minutes = 300) => ({
+    kind: "primary" as const,
+    minutes,
+    remaining,
+    at: new Date().toISOString(),
+  });
+  const trigger = () => screen.getByRole("button", { name: /^剩余额度/ });
+  it("只显示当前房间房主的在线服务", () => {
+    const participants = [
+      agent("offline", "offline", { provider: "claude" }),
+      agent("echo", "online", { provider: "echo" }),
+      agent("visitor", "busy", {
+        provider: "codex",
+        access: { kind: "guest", sessionId: crypto.randomUUID(), expiresAt: null },
+      }),
+      agent("human", "online", { provider: "copilot", type: "human" }),
+    ];
+    const bar = renderBar({ participants });
+    expect(screen.queryByRole("button", { name: /剩余额度/ })).toBeNull();
+    const connected = [...participants, agent("real", "busy", { provider: "codex" })];
+    bar.rerender({ participants: connected, isOwner: false });
+    expect(screen.queryByRole("button", { name: /剩余额度/ })).toBeNull();
+    bar.rerender({ participants: connected, connectionState: "offline" });
+    expect(screen.queryByRole("button", { name: /剩余额度/ })).toBeNull();
+    bar.rerender({ participants: connected });
+    expect(trigger().textContent).toContain("1 个服务");
+    fireEvent.click(trigger());
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.querySelectorAll(".quota-service")).toHaveLength(1);
+    expect(within(dialog).getByText("尚未上报")).toBeTruthy();
+  });
+
+  it("同一服务取最近报告，摘要取最少的窗口，能看各 Agent 的独立读数", async () => {
+    const older = agent("early", "online", {
+      provider: "codex",
+      quota: [{ ...fresh(92), at: new Date(Date.now() - 60000).toISOString() }],
+    });
+    const newer = agent("recent", "busy", {
+      provider: "codex",
+      quota: [fresh(78), { ...fresh(8, 10080), kind: "secondary" }],
+    });
+    renderBar({ participants: [newer, older, agent("other", "online", { provider: "gemini" })] });
+    expect(trigger().textContent).toContain("8%");
+    expect(trigger().textContent).not.toContain("92%");
+    fireEvent.click(trigger());
+    const popup = screen.getByRole("dialog");
+    expect(within(popup).getByText("78%")).toBeTruthy();
+    expect(within(popup).getByText("每周")).toBeTruthy();
+    expect(within(popup).getByText("暂不支持")).toBeTruthy();
+    expect(within(popup).queryByText("92%")).toBeNull();
+    fireEvent.click(within(popup).getByText("按 Agent 查看"));
+    expect(within(popup).getByText("92%")).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(document.activeElement).toBe(trigger()));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(trigger());
+    fireEvent.click(trigger());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(trigger());
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("旧值、已重置或没给比例的状态不当作现有余量", () => {
+    renderBar({
+      participants: [
+        agent("A", "busy", {
+          provider: "claude",
+          quota: [{ kind: "primary", status: "warning", at: new Date().toISOString() }],
+        }),
+        agent("B", "online", {
+          provider: "codex",
+          quota: [{ ...fresh(4), resetsAt: new Date(Date.now() - 1000).toISOString() }],
+        }),
+        agent("C", "online", {
+          provider: "bee",
+          quota: [{ ...fresh(19), at: new Date(Date.now() - 20 * 60000).toISOString() }],
+        }),
+      ],
+    });
+    expect(trigger().textContent).toContain("接近上限");
+    expect(trigger().textContent).not.toContain("%");
+    fireEvent.click(trigger());
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByText("上次 19%")).toBeTruthy();
+    expect(dialog.queryByText("4%")).toBeNull();
+    expect(dialog.getByText("待更新")).toBeTruthy();
+  });
+
+  it("超过 8 项可搜索、清空、关闭，服务上报新额度时原地更新", () => {
+    const participants = Array.from({ length: 10 }, (_, index) =>
+      agent("test-" + index, "online", { provider: "provider" + index }),
+    );
+    const bar = renderBar({ participants });
+    fireEvent.click(trigger());
+    const search = screen.getByRole("searchbox", { name: "搜索服务" });
+    fireEvent.change(search, { target: { value: "missing" } });
+    expect(screen.getByText("没有匹配结果")).toBeTruthy();
+    fireEvent.change(search, { target: { value: "" } });
+    bar.rerender({
+      participants: [
+        ...participants,
+        agent("new", "busy", { provider: "codex", quota: [fresh(0)] }),
+      ],
+    });
+    expect(trigger().textContent).toContain("0%");
+    expect(within(screen.getByRole("dialog")).getByText("0%")).toBeTruthy();
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "关闭" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});

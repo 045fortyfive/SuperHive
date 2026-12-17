@@ -2,6 +2,7 @@ import { UsageAccumulator, codexBuckets } from "./usage.js";
 import { ThinkingTrace, isHiveProgress, redactTrace } from "./trace.js";
 import type { AgentUsage, TraceStep } from "./hive-protocol.js";
 import { codexStartupFailure, isMissingCodexThread } from "./codex-errors.js";
+import { codexQuota, quotaReporter } from "./quota.js";
 import { classifyCodex } from "./failure.js";
 import { createRequire } from "node:module";
 import {
@@ -239,6 +240,8 @@ type Session = {
   pending: Map<number, PendingRequest>;
   /** 本进程已加载（start/resume 过）的线程，避免重复 resume */
   loadedThreads: Set<string>;
+  openAIThreads: Set<string>;
+  quotaReadAt?: number;
   ready: Promise<void>;
   initialized: boolean;
   dead: boolean;
@@ -260,6 +263,7 @@ type ActiveTurn = {
   onProgress?: ((progress: string) => void) | undefined;
   onTrace?: ((step: TraceStep) => void) | undefined;
   onHiveTools?: AgentReplyInput["onHiveTools"];
+  quota: ReturnType<typeof quotaReporter>;
   /** 工作区档的审批请求交给人批 */
   requestApproval?: AgentReplyInput["requestApproval"];
   /** 已开始的执行过程条目（按 item id），完成时据此补全 */
@@ -480,6 +484,7 @@ export class CodexAppServerResponder implements AgentResponder {
         onProgress: input.onProgress,
         onTrace: input.onTrace,
         onHiveTools: input.onHiveTools,
+        quota: quotaReporter(input.onQuota),
         requestApproval: input.requestApproval,
         traceSteps: new Map(),
         thinking: new ThinkingTrace((step) => {
@@ -553,6 +558,29 @@ export class CodexAppServerResponder implements AgentResponder {
         }
         if (!turn.turnId) turn.turnId = turnId;
         if (turn.cancelled) this.sendInterrupt(turn);
+        // 只在官方线程、已有进程上读；不阻塞请求，通知先到时不能被较早的快照覆盖。
+        if (
+          input.onQuota &&
+          session.openAIThreads.has(threadId) &&
+          !turn.cancelled &&
+          Date.now() - (session.quotaReadAt ?? 0) >= 300_000
+        ) {
+          session.quotaReadAt = Date.now();
+          void this.request(
+            session,
+            "account/rateLimits/read",
+            { threadId, excludeResetCreditDetails: true },
+            true,
+          )
+            .then((reply) => {
+              if (this.active === turn)
+                turn.quota(
+                  codexQuota(reply?.rateLimitsByLimitId?.codex ?? reply?.rateLimits),
+                  "fill",
+                );
+            })
+            .catch(() => undefined);
+        }
       };
       this.request(session, "turn/start", params, true, onResult).then(
         () => undefined,
@@ -661,6 +689,7 @@ export class CodexAppServerResponder implements AgentResponder {
         );
         const threadId = typeof result?.thread?.id === "string" ? result.thread.id : input.threadId;
         session.loadedThreads.add(threadId);
+        if (result?.modelProvider === "openai") session.openAIThreads.add(threadId);
         if (typeof result?.model === "string") this.threadModels.set(threadId, result.model);
         this.rememberThreadEffort(threadId, result);
         return threadId;
@@ -683,6 +712,7 @@ export class CodexAppServerResponder implements AgentResponder {
       throw new Error("Codex app-server thread/start 没有返回线程 ID。");
     }
     session.loadedThreads.add(threadId);
+    if (result.modelProvider === "openai") session.openAIThreads.add(threadId);
     if (typeof result?.model === "string") this.threadModels.set(threadId, result.model);
     this.rememberThreadEffort(threadId, result);
     return threadId;
@@ -806,6 +836,7 @@ export class CodexAppServerResponder implements AgentResponder {
       nextId: 1,
       pending: new Map(),
       loadedThreads: new Set(),
+      openAIThreads: new Set(),
       ready: Promise.resolve(),
       initialized: false,
       dead: false,
@@ -912,6 +943,14 @@ export class CodexAppServerResponder implements AgentResponder {
       return;
     }
     if (typeof message.method === "string") {
+      if (message.method === "account/rateLimits/updated") {
+        // 账号级增量通知没有 threadId。只接受当前会话的，不能走 matchesActive。
+        const turn = this.active;
+        if (turn && !turn.settled && turn.session === session) {
+          turn.quota(codexQuota(message.params?.rateLimits));
+        }
+        return;
+      }
       if (message.method === "mcpServer/startupStatus/updated") {
         this.noteMcpStartup(session, message.params);
         return;

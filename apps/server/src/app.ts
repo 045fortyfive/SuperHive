@@ -324,6 +324,8 @@ type Connection = {
   workspace?: AgentWorkspace | undefined;
   /** Agent 上报 Hive 工具（MCP）连不上；连上了就清掉 */
   hiveTools?: AgentHiveTools | undefined;
+  /** 只存在房主的 Agent 连接上，绝不写进公共成员记录。 */
+  quota?: Participant["quota"];
   /** Bridge 加入时声明的可选能力（AGENT_FEATURES）；旧版 Bridge 没有 */
   features?: string[] | undefined;
   /** 还在加入队列里排着的消息数：加入完成前收到的消息跟在后面按顺序处理 */
@@ -1324,6 +1326,15 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     return !principal.rooms.get(roomId)?.showFiles;
   }
 
+  /** 只在向房主页面发送时附加。withAccess、HTTP 成员列表、给其它 Agent 的快照一律不带。 */
+  function withQuota(member: Participant): Participant {
+    if (member.type !== "agent" || member.status === "offline" || member.access) return member;
+    for (const peer of onlineByName.get(participantKey(member.roomId, member.username)) ?? []) {
+      if (peer.participant?.id === member.id && peer.quota) return { ...member, quota: peer.quota };
+    }
+    return member;
+  }
+
   /** 发给一条连接：事件里带着房主电脑上的路径时，看不了的人收去掉路径的那份（两份都只序列化一次） */
   function workspaceAwareSender(
     roomId: string | undefined,
@@ -1331,10 +1342,19 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   ): (connection: Connection) => void {
     const deliver = sender(event);
     const hidden = roomId === undefined ? undefined : eventWithoutWorkspace(event);
-    if (!hidden || roomId === undefined) return (connection) => deliver(connection.socket);
-    const deliverHidden = sender(hidden);
-    return (connection) =>
-      (hidesWorkspace(connection.principal, roomId) ? deliverHidden : deliver)(connection.socket);
+    const deliverHidden = hidden && sender(hidden);
+    const member = event.type === "presence.changed" ? withQuota(event.participant) : undefined;
+    const deliverQuota = member?.quota && sender({ type: "presence.changed", participant: member });
+    return (connection) => {
+      if (deliverQuota && isOwnerPage(connection)) deliverQuota(connection.socket);
+      else if (
+        deliverHidden &&
+        roomId !== undefined &&
+        hidesWorkspace(connection.principal, roomId)
+      )
+        deliverHidden(connection.socket);
+      else deliver(connection.socket);
+    };
   }
 
   /** 跨房间事件涉及的房间；访客只能收到自己房间的 */
@@ -11503,7 +11523,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       send(socket, {
         type: "room.snapshot",
         self: visible(withAccess(participant)),
-        participants: participantsOf(roomId).map(visible),
+        participants: participantsOf(roomId).map(isOwnerPage(connection) ? withQuota : visible),
         messages: database.getRecentMessages(roomId),
         latestSeq: database.latestSeq(roomId),
         firstSeq: database.firstSeq(roomId),
@@ -11520,7 +11540,16 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           .filter((item) => item.roomId === roomId)
           .map((item) => item.questionId),
         // new-session：认 Bridge 主动发来的 agent.new-session.applied（没连上时没发出去的那条）
-        features: ["trace", "approval", "ask", "session", "tools", "room.switch", "new-session"],
+        features: [
+          "trace",
+          "approval",
+          "ask",
+          "session",
+          "tools",
+          "room.switch",
+          "new-session",
+          ...(agent && connection.principal?.kind === "admin" ? ["quota"] : []),
+        ],
       });
       if (isLocalOwner(connection)) {
         send(socket, { type: "slow-op.snapshot", ...slowOps.list() });
@@ -12072,6 +12101,19 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           !pending.onSettle
         )
           settleApproval(event.requestId, "expired", { closed: "withdrawn" });
+        return;
+      }
+      if (event.type === "agent.quota") {
+        if (participant.type !== "agent" || connection.principal?.kind !== "admin") return;
+        connection.quota = event.quota;
+        const deliver = sender({
+          type: "presence.changed",
+          participant: withQuota(withAccess(participant)),
+        });
+        for (const viewer of connections) {
+          if (viewer.participant?.roomId === participant.roomId && isOwnerPage(viewer))
+            deliver(viewer.socket);
+        }
         return;
       }
       if (event.type === "agent.tools") {

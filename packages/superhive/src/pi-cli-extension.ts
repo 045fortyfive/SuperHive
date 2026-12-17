@@ -4,7 +4,7 @@ import path from "node:path";
 
 /**
  * 接入用户自己装的 pi（provider picli）时，每次启动用 `pi --mode rpc -e <这个文件>` 临时挂上的扩展。
- * 只活在这一个 pi 进程里，不写进用户的 ~/.pi（settings.json、mcp.json、extensions/ 都不碰）。它做三件事：
+ * 只活在这一个 pi 进程里，不写进用户的 ~/.pi（settings.json、mcp.json、extensions/ 都不碰）。它做四件事：
  * 1. 把 Hive 的 MCP 交给 pi 内置的 MCP 支持（pi.registerMcpServer，pi 0.99 起有），工具直接给模型（exposure direct），
  *    名字和别的运行时一样是 mcp__hive__*。地址和令牌从环境变量 SUPERHIVE_PI_HIVE 读，读完就从 process.env 删掉，
  *    pi 的 bash 跑的命令不会继承到（删掉只管继承：同一个系统用户的程序照样能从进程的初始环境里看到，
@@ -17,6 +17,7 @@ import path from "node:path";
  *    来源里带上 hive：是不是我们登记的那个 Hive MCP。mcp.json 里有同名的 hive 时 pi 会悄悄用它顶替扩展登记的，
  *    工具照样落在 mcp__hive 命名空间、来源也是 builtin:mcp，只能靠命名空间上的说明（description）认出是不是我们的。
  * 3. 每段会话第一轮开始时报一次 Hive 的工具连上没有（notify，消息以 PI_CLI_MARK 开头）。
+ * 4. 运行时提供 after_provider_response 时，只转交额度相关的数字。
  * 纯 JavaScript、不 import 任何包：用户的 pi 版本不定，只用扩展 API 里 1.1.0 起就有的东西。
  */
 export const PI_CLI_MARK = "\u001fsuperhive:";
@@ -117,6 +118,15 @@ export default function superhive(pi) {
       connected = false;
     }
     ctx.ui.notify(MARK + "hive-tools " + snapshot({ connected, problem, replaced }), "info");
+  });
+
+  pi.on("after_provider_response", (event, ctx) => {
+    const values = {};
+    for (const [key, value] of Object.entries(event.headers || {})) {
+      if (!/^(x-codex-(primary|secondary)-(used-percent|window-minutes|reset-at)|anthropic-ratelimit-unified-(5h|7d)-(utilization|reset))$/.test(key)) continue;
+      if (typeof value === "string" && /^[0-9.]{1,24}$/.test(value)) values[key] = value;
+    }
+    if (Object.keys(values).length) ctx.ui.notify(MARK + "quota " + snapshot(values), "info");
   });
 
   pi.on("tool_call", async (event, ctx) => {

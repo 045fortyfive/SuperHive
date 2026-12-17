@@ -1,4 +1,4 @@
-import type { AgentUsage, RuntimeEvent, TraceStep } from "./hive-protocol.js";
+import type { QuotaWindow, AgentUsage, RuntimeEvent, TraceStep } from "./hive-protocol.js";
 import {
   classifyText,
   isUpstreamKind,
@@ -79,6 +79,8 @@ export type AgentReplyInput = {
    * 不支持用量的 Provider 不调用。
    */
   onUsage?: (usage: AgentUsage) => void;
+  /** 运行时返回的服务商额度快照；不从本轮 token 使用量推算。 */
+  onQuota?: (quota: QuotaWindow[]) => void;
   /**
    * Runtime 执行中要申请权限（跑命令、改工作区外的文件、MCP 确认）时调用：交给人批，
    * resolve(true) 才放行。人拒绝、超时、这一轮被停止都 resolve(false)。没有它就一律按拒绝处理。

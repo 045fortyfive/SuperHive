@@ -3,6 +3,17 @@
 export type ParticipantType = "human" | "agent";
 export type ParticipantStatus = "online" | "offline" | "busy";
 
+/** 和 @superhive/protocol 的 quotaWindowSchema 一致。 */
+export type QuotaWindow = {
+  kind: "primary" | "secondary" | "opus" | "sonnet" | "premium" | "chat" | "completions";
+  minutes?: number;
+  remaining?: number;
+  status?: "allowed" | "warning" | "rejected" | "unlimited";
+  resetsAt?: string;
+  at: string;
+};
+export type AgentQuotaEvent = { type: "agent.quota"; quota: QuotaWindow[] };
+
 export type Participant = {
   id: string;
   roomId: string;
@@ -14,6 +25,7 @@ export type Participant = {
   /** 身份是在 Hive 里设的：谁、什么时候（旧版 Server 不报） */
   personaEdited?: { by: string; at: string };
   provider?: string;
+  quota?: QuotaWindow[];
   joinedAt: string;
   lastSeenAt: string;
   /** 最近活跃：只在发消息、开始干活时更新（旧版 Server 不报） */

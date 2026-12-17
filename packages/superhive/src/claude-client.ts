@@ -1,6 +1,7 @@
 import type { CommandResult, CommandRunner } from "./command-runner.js";
 import { streamCommandRunner, type RunnerFailure } from "./stream-command-runner.js";
 import { stderrHeadline } from "./runtime-stderr.js";
+import { quotaReporter } from "./quota.js";
 import { ClaudeStream, type ClaudeResult } from "./claude-stream.js";
 import { classifyClaude, classifyText, isUpstreamKind } from "./failure.js";
 import { claudeToolSummary, redactTrace } from "./trace.js";
@@ -373,6 +374,7 @@ export class ClaudeCodeResponder implements AgentResponder {
       }
       turn.stdin?.end();
     };
+    if (input.onQuota) stream.onQuota = quotaReporter(input.onQuota);
     if (input.onHiveTools) stream.onHiveTools = input.onHiveTools;
     stream.onCompacting = () => input.onProgress?.("正在自动压缩上下文");
     if (input.onCompacted) stream.onCompacted = input.onCompacted;

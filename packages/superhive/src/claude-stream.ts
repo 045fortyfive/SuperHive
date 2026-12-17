@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { AgentUsage, RuntimeEvent, TraceStep } from "./hive-protocol.js";
 import { ThinkingTrace, claudeToolSummary, isHiveProgress } from "./trace.js";
+import { claudeQuota, type quotaReporter } from "./quota.js";
 import { UsageAccumulator, anthropicBuckets } from "./usage.js";
 
 type ObjectValue = Record<string, unknown>;
@@ -57,6 +58,7 @@ export class ClaudeStream {
   onHiveTools?: (status: "connected" | "unavailable", detail?: string) => void;
   /** Claude Code 开始自动压缩上下文（system/status compacting） */
   onCompacting?: () => void;
+  onQuota?: ReturnType<typeof quotaReporter>;
   /** 自动压缩完成（system/compact_boundary），带压缩前后的上下文大小 */
   onCompacted?: (compaction: {
     preTokens: number;
@@ -308,6 +310,10 @@ export class ClaudeStream {
     if (!event) return;
     if (this.observing) {
       this.observe(event);
+      return;
+    }
+    if (event.type === "rate_limit_event") {
+      this.onQuota?.(claudeQuota(event.rate_limit_info));
       return;
     }
     if (event.type === "result" || (event.type === undefined && typeof event.result === "string")) {

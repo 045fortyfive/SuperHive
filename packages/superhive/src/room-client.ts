@@ -1,4 +1,5 @@
 import type {
+  AgentQuotaEvent,
   ChatMessage,
   Invocation,
   InvocationReport,
@@ -141,6 +142,8 @@ export class RoomClient {
   private serverAcceptsAsk = false;
   private serverAcceptsSession = false;
   private serverAcceptsTools = false;
+  private serverAcceptsQuota = false;
+  private quota?: AgentQuotaEvent;
   /** 换新会话已生效、还没告诉服务端（发出去时没连上） */
   private newSessionAppliedUnsent = false;
   /** 服务端认 agent.new-session.applied（旧版服务端不认，发了会被当成无效请求） */
@@ -249,6 +252,11 @@ export class RoomClient {
     if (this.hiveTools?.hive === next.hive && this.hiveTools.detail === next.detail) return;
     this.hiveTools = next;
     if (this.serverAcceptsTools) this.sendRaw({ type: "agent.tools", ...next });
+  }
+
+  reportQuota(quota: AgentQuotaEvent["quota"]): void {
+    this.quota = { type: "agent.quota", quota };
+    if (this.joined && this.serverAcceptsQuota) this.sendRaw(this.quota);
   }
 
   trace(messageId: string, steps: TraceStep[]): void {
@@ -434,6 +442,8 @@ export class RoomClient {
       if (this.serverAcceptsSession && this.session) {
         this.sendRaw({ type: "agent.session", ...this.session });
       }
+      this.serverAcceptsQuota = event.features?.includes("quota") === true;
+      if (this.serverAcceptsQuota && this.quota) this.sendRaw(this.quota);
       this.serverAcceptsTools = event.features?.includes("tools") === true;
       // 服务端重启后成员信息里没有这一项了：连不上的情况要重新报
       if (this.serverAcceptsTools && this.hiveTools?.hive === "unavailable") {

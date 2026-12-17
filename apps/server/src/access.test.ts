@@ -82,6 +82,81 @@ describe("限时邀请与访客会话", () => {
     };
   }
 
+  it("额度只从房主 Agent 到本房间的房主页面，访客和 Agent 的快照、后续状态都不带", async () => {
+    const { api, invite, redeem, join, guestHeaders } = await start();
+    const snapshot = async (peer: Peer) => {
+      const event = await peer.next((event) => event.type === "room.snapshot");
+      if (event.type !== "room.snapshot") throw new Error("missing snapshot");
+      return event;
+    };
+    const owner = await join("rd", "human");
+    await snapshot(owner);
+    const agent = await join("worker", "agent");
+    expect((await snapshot(agent)).features).toContain("quota");
+    const quota = [{ kind: "primary", minutes: 300, remaining: 13, at: new Date().toISOString() }];
+    agent.send({ type: "agent.quota", quota: [{ ...quota[0], accountId: "private" }] });
+    const changed = (event: ServerEvent) =>
+      event.type === "presence.changed" && event.participant.username === "worker";
+    expect(
+      await owner.next(
+        (event) => changed(event) && event.type === "presence.changed" && !!event.participant.quota,
+      ),
+    ).toMatchObject({ participant: { quota } });
+    const worker = (members: Participant[]) =>
+      members.find((member) => member.username === "worker");
+    expect(worker((await snapshot(await join("owner2", "human"))).participants)?.quota).toEqual(
+      quota,
+    );
+    const guestToken = (await redeem((await invite(null)).token, "alice")).body.token as string;
+    const guest = await join("alice", "human", guestToken);
+    const other = await join("another", "agent");
+    for (const peer of [guest, other]) {
+      expect(worker((await snapshot(peer)).participants)?.quota).toBeUndefined();
+    }
+    const guestBotToken = (
+      await api("POST", "/api/guest-agents", { username: "alice-bot" }, guestHeaders(guestToken))
+    ).body.token;
+    const guestBot = await join("alice-bot", "agent", guestBotToken);
+    expect((await snapshot(guestBot)).features).not.toContain("quota");
+    guestBot.send({ type: "agent.quota", quota });
+    guestBot.send({ type: "agent.typing", active: true });
+    await owner.next(
+      (event) =>
+        event.type === "presence.changed" &&
+        event.participant.username === "alice-bot" &&
+        event.participant.status === "busy",
+    );
+    expect(
+      owner.events.some(
+        (event) =>
+          event.type === "presence.changed" &&
+          event.participant.username === "alice-bot" &&
+          !!event.participant.quota,
+      ),
+    ).toBe(false);
+    const next = [{ ...quota[0], remaining: 12 }];
+    agent.send({ type: "agent.quota", quota: next });
+    agent.send({ type: "agent.typing", active: true });
+    const busy = (event: ServerEvent) =>
+      changed(event) && event.type === "presence.changed" && event.participant.status === "busy";
+    expect(await owner.next(busy)).toMatchObject({ participant: { quota: next } });
+    for (const peer of [guest, other]) {
+      expect(await peer.next(busy)).not.toHaveProperty("participant.quota");
+      expect(
+        peer.events.some((event) => event.type === "presence.changed" && !!event.participant.quota),
+      ).toBe(false);
+    }
+    agent.socket.close();
+    expect(
+      await owner.next(
+        (event) =>
+          changed(event) &&
+          event.type === "presence.changed" &&
+          event.participant.status === "offline",
+      ),
+    ).not.toHaveProperty("participant.quota");
+  });
+
   it("远程访问拿不到共享凭证；本机房主仍能拿到", async () => {
     const { app } = await start();
     const remote = await app.inject({ url: "/api/meta", remoteAddress: "203.0.113.5" });

@@ -60,6 +60,6 @@ Orca 的状态栏是窗口底部一条约 26px（`h-6.5`）的细条，由一个
 - **和设置页同步**：栏上改的都是 App 里同一份 state，写同一个 localStorage key / 调同一个本机接口（代理 `networkProxy/updateNetworkProxy`，熄屏 `updateKeepAwake`，通知 `updateMessageNotifications` 会照常申请系统通知权限）。代理是 Server 上的设置，设置弹窗关上时重新拉一次。
 - **弹出面板**：portal 到 body、`position: fixed` 贴在按钮上方，右半边的项右对齐防止出屏；`role="dialog"` + 标题；打开后焦点落在当前选中项，↑↓/Home/End 移动，Esc 和点外面关掉，Esc 把焦点还给按钮；尊重「减少动态效果」。
 - **权限**：代理、熄屏只给这台电脑上能管理本机的房主（`local.enabled && local.canManage`）；IM 只给房主且不是沙箱；故障按原来的 `incidentsAvailable`；访客只看到连接、Agent 数、主 Agent、通知、发送方式、外观——都是只跟自己有关或只读的。
-- **窄屏**：用容器查询逐级收：≤1100px 去掉文字说明和主 Agent 的模型，≤900px 右边只剩图标，≤640px 去掉主 Agent 和发送方式；≤720px 视口（手机）整条不显示，这些设置都还在「设置」里。
+- **窄屏**：用容器查询逐级收：≤1100px 去掉文字说明和主 Agent 的模型，≤900px 右边只剩图标，≤640px 去掉主 Agent 和发送方式；≤720px 视口（手机）只保留房主的「剩余额度」入口，没有服务接入时整条隐藏。其它设置仍可从「设置」打开。
 - **桌面端**：状态栏在 `.app-shell` 这个纵向 flex 的最底下，不碰标题栏和红绿灯区域。
 - **关掉**：「设置 · 外观 · 显示底部状态栏」，或外观菜单最下面「隐藏状态栏」；存在 `superhive.status-bar`，默认开。

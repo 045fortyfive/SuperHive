@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { defaultCommandRunner, type CommandRunner } from "./command-runner.js";
 import { copilotHiveMcpConfig, type HiveMcpConnection } from "./hive-mcp-config.js";
+import { copilotQuota, quotaReporter } from "./quota.js";
 import { classifyText, isUpstreamKind } from "./failure.js";
 import {
   AgentCancelledError,
@@ -19,6 +20,7 @@ type CopilotEvent = {
   data?: {
     sessionId?: string;
     content?: string;
+    quotaSnapshots?: unknown;
   };
 };
 
@@ -179,6 +181,10 @@ export class CopilotResponder implements AgentResponder {
       rmSync(mcpDir, { recursive: true, force: true });
     }
     const events = parseJsonLines(result.stdout);
+    const snapshot = events
+      .filter((event) => event.type === "assistant.usage" && event.data?.quotaSnapshots)
+      .at(-1);
+    if (snapshot) quotaReporter(input.onQuota)(copilotQuota(snapshot.data?.quotaSnapshots));
     const text = events
       .filter((event) => event.type === "assistant.message" && event.data?.content?.trim())
       .at(-1)?.data?.content;

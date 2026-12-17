@@ -44,6 +44,7 @@ import {
   type AgentResponder,
 } from "./responder.js";
 import { claudeToolSummary, ThinkingTrace } from "./trace.js";
+import { headerQuota, quotaReporter } from "./quota.js";
 import { UsageAccumulator } from "./usage.js";
 
 type PiModel = NonNullable<ReturnType<ModelRuntime["getModel"]>>;
@@ -468,6 +469,7 @@ export type PiResponderDependencies = {
 type ActiveTurn = {
   input: AgentReplyInput;
   usage: UsageAccumulator;
+  quota: ReturnType<typeof quotaReporter>;
   cost: number;
   cancelled: boolean;
   /** 这一轮执行过有副作用的工具（失败时决定能不能自动重来） */
@@ -754,6 +756,9 @@ export class PiResponder implements AgentResponder {
           this.log(`[hive] Bee 没能登记 Hive MCP：${(error as Error).message}`);
         }
       }
+      pi.on("after_provider_response", (event) => {
+        if (this.turn?.input.onQuota) this.turn.quota(headerQuota(event.headers));
+      });
       pi.on("tool_call", async (event) => {
         const result = await this.decideToolCall(event);
         if (!result) this.checkedCalls.set(event.toolCallId, snapshot(event.input));
@@ -1424,6 +1429,7 @@ export class PiResponder implements AgentResponder {
     const turn: ActiveTurn = {
       input,
       usage: new UsageAccumulator(),
+      quota: quotaReporter(input.onQuota),
       cost: 0,
       cancelled: false,
       executed: false,
