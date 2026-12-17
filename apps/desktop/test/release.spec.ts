@@ -96,6 +96,27 @@ async function runApp(
       .toBe(true);
     expect(running(), "desktop exited before opening a window").toBe(true);
     const [number, endpoint] = readFileSync(debug, "utf8").trim().split(/\r?\n/);
+    // Electron 的调试端口会在主窗口创建之前就绪。过早连接时 Playwright 可能一直看不到主页面。
+    // 先等调试端点列出应用自己的页面，再连接，后续仍检查实际页面、版本和服务来源。
+    await expect
+      .poll(
+        async () => {
+          try {
+            const response = await fetch(`http://127.0.0.1:${number}/json/list`, {
+              signal: AbortSignal.timeout(2_000),
+            });
+            const targets = (await response.json()) as { type: string; url: string }[];
+            return targets.some(
+              (target) =>
+                target.type === "page" && target.url.startsWith(`http://127.0.0.1:${port}/`),
+            );
+          } catch {
+            return false;
+          }
+        },
+        { timeout: 60_000, message: "等待桌面主页面出现在调试端点" },
+      )
+      .toBe(true);
     browser = await chromium.connectOverCDP(`ws://127.0.0.1:${number}${endpoint}`, {
       timeout: 15_000,
     });
