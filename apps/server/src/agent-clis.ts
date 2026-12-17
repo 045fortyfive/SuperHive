@@ -335,6 +335,12 @@ export function withPath(
   return next;
 }
 
+// 只追加已知的 CLI 入口目录，位置在用户安装的命令之后。不要扫描整个 Applications。
+const MAC_APP_CLIS = [
+  "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+  "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
+];
+
 /**
  * 由入口路径（launcher，命令行看到的那个）和真实路径（real）推断安装来源。
  * Homebrew 看真实路径（Intel Cask 入口在 /usr/local/bin）；node 版本管理器看入口（shim 在入口路径上）。
@@ -342,6 +348,8 @@ export function withPath(
 export function inferSource(launcher: string, real: string): AgentCliSource {
   const l = lower(launcher);
   const r = lower(real);
+  // 应用可能在 Homebrew 的 bin 里放了软链，升级归应用本身管理。
+  if (r.includes(".app/contents/")) return "app";
   if (r.includes("/cellar/") || r.includes("/caskroom/")) return "homebrew";
   if (r.startsWith("/nix/store/")) return "unknown";
   if (l.includes("/.nvm/")) return "nvm";
@@ -897,6 +905,7 @@ export function planUpdate(
   context: PlanContext,
 ): AgentCliUpdatePlan {
   if (context.platform === "win32") return planWindowsUpdate(tool, install, context);
+  if (install.source === "app") return manual(serverText("agentCli.manual.app"));
   const spec = TOOLS[tool];
   const bin = install.path;
   const real = install.realPath;
@@ -1632,6 +1641,9 @@ export class AgentCliManager {
       path.join(home, ".local", "share", "mise", "shims"),
       "/opt/homebrew/bin",
       "/usr/local/bin",
+      ...(this.platform === "darwin"
+        ? MAC_APP_CLIS.filter((file) => this.isExecutable(file)).map((file) => path.dirname(file))
+        : []),
     ];
   }
 
@@ -1981,6 +1993,15 @@ export class AgentCliManager {
       updateAvailable: false,
     };
     if (status === "notInstalled") return this.installInfo(tool, base, loginPath, refresh);
+    // 应用内置的发行渠道可能与 npm 不同（如预发布版），不参与 npm 更新提示。
+    if (launched?.source === "app") {
+      const tooOld = status === "ok" ? agentCliVersionGap(tool, version) : undefined;
+      return {
+        ...base,
+        plan: manual(serverText("agentCli.manual.app")),
+        ...(tooOld ? { tooOld } : {}),
+      };
+    }
     const latest = await this.latest(tool, refresh);
     const newer = latest && version ? (compareVersions(latest, version) ?? 0) > 0 : false;
     // 比 Hive 要求的最低版本还旧：能跑也接不进来，要先升级（Kiro 不在 npm 上，查不到最新版也给升级）

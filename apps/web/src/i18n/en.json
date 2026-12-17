@@ -1350,6 +1350,7 @@
   "已升级到 {0}。": "Updated to {0}.",
   "用 {0} 的 Agent 重启后才用上新版：{1}": "Agents using {0} pick up the new version after a restart: {1}",
   "这台电脑上还没有用 {0} 的 Agent。": "No agent on this computer uses {0} yet.",
+  "应用内置": "App bundle",
   "官方安装器": "official installer",
   "来源不明": "unknown source",
   "Agent 运行时": "Agent runtimes",

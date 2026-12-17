@@ -28,7 +28,7 @@ export const agentCliToolSchema = z.enum([
 
 /**
  * 安装来源：node 版本管理器（nvm、fnm、mise、volta）、包管理器（homebrew、bun、pnpm）、
- * npm（自定义前缀的 npm 全局安装）、native（官方安装器）；unknown 表示认不出，不给一键升级。
+ * npm（自定义前缀的 npm 全局安装）、native（官方安装器）、app（随 macOS 应用更新）；unknown 表示认不出，不给一键升级。
  */
 export const agentCliSourceSchema = z.enum([
   "nvm",
@@ -40,6 +40,7 @@ export const agentCliSourceSchema = z.enum([
   "pnpm",
   "npm",
   "native",
+  "app",
   "unknown",
 ]);
 
