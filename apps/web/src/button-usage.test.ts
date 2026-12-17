@@ -138,6 +138,8 @@ const RAW_BUTTON_CLASSES = new Set([
   "attachment-lightbox-text",
   "attachment-lightbox-step",
   "office-pptx-fullscreen",
+  // 待发图片：缩略图本身就是预览入口
+  "composer-attachment-preview",
   // 卡片角落的小叉：上传中的附件、白板条目
   "composer-attachment-remove",
   "terminal-tab-close",
