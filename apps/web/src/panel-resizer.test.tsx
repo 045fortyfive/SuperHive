@@ -2,7 +2,13 @@
 
 import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PANEL_LIMITS, PanelResizer, usePanelWidths } from "./panel-resizer";
+import {
+  COLLAPSE_OVERSHOOT,
+  PANEL_LIMITS,
+  PanelResizer,
+  usePanelWidths,
+  type ResizablePanel,
+} from "./panel-resizer";
 
 // jsdom 没有 PointerEvent：用 MouseEvent 顶上，拖把手时才有 clientX / clientY / pointerType
 if (typeof window.PointerEvent === "undefined") {
@@ -221,5 +227,248 @@ describe("拖动把手", () => {
     expect(result.resized).toEqual([]);
     expect(result.seen).toEqual([false, false, false]);
     expect(result.after).toBe(false);
+  });
+});
+
+describe("拖过头收起（rd-mini #1728）", () => {
+  type Step = [number, number] | "cancel";
+  /**
+   * 在把手上按下、依次划过几个点，最后松开（或者被系统打断：pointercancel）。
+   * 每一步之后记下是不是在「松开收起」的状态：分隔线带 collapse-armed，栏上有「松开收起」
+   */
+  function drag(
+    panel: ResizablePanel,
+    width: number,
+    points: Step[],
+    {
+      pointerType = "mouse",
+      collapsible = true,
+    }: { pointerType?: "mouse" | "touch"; collapsible?: boolean } = {},
+  ) {
+    const collapsed: number[] = [];
+    const resized: number[] = [];
+    const label = {
+      rooms: "调整房间栏宽度",
+      members: "调整成员栏宽度",
+      preview: "调整预览栏宽度",
+    }[panel];
+    render(
+      <PanelResizer
+        panel={panel}
+        width={width}
+        onResize={(_panel, w) => resized.push(w)}
+        {...(collapsible ? { onCollapse: (before: number) => collapsed.push(before) } : {})}
+      />,
+    );
+    const handle = screen.getByRole("separator", { name: label });
+    handle.setPointerCapture = vi.fn();
+    const armed: boolean[] = [];
+    const [start, ...rest] = points as [[number, number], ...Step[]];
+    fireEvent.pointerDown(handle, {
+      button: 0,
+      pointerId: 3,
+      pointerType,
+      clientX: start[0],
+      clientY: start[1],
+    });
+    let ended = false;
+    for (const step of rest) {
+      if (step === "cancel") {
+        fireEvent.pointerCancel(handle, { pointerId: 3, pointerType });
+        ended = true;
+        break;
+      }
+      fireEvent.pointerMove(handle, {
+        pointerId: 3,
+        pointerType,
+        clientX: step[0],
+        clientY: step[1],
+      });
+      const hint = screen.queryByText("松开收起");
+      expect(Boolean(hint)).toBe(handle.classList.contains("collapse-armed"));
+      armed.push(Boolean(hint));
+    }
+    if (!ended) fireEvent.pointerUp(handle, { pointerId: 3, pointerType });
+    return {
+      armed,
+      collapsed,
+      resized,
+      hintAfter: screen.queryByText("松开收起") !== null,
+      armedAfter: handle.classList.contains("collapse-armed"),
+    };
+  }
+
+  const min = PANEL_LIMITS.rooms.min;
+
+  it("到最窄后没多拖够门槛：只是停在最窄，松手不收起", () => {
+    // 从 300 往左拖到 260 是调宽度，再往左 79px 还不到门槛
+    const result = drag("rooms", 300, [
+      [500, 100],
+      [460, 100],
+      [500 - 40 - (COLLAPSE_OVERSHOOT - 1), 100],
+    ]);
+    expect(result.resized).toEqual([260, min - COLLAPSE_OVERSHOOT + 1]);
+    expect(result.armed).toEqual([false, false]);
+    expect(result.collapsed).toEqual([]);
+  });
+
+  it("过了门槛：栏上写「松开收起」，松手收起，交回拖动前记下的宽度", () => {
+    localStorage.setItem(PANEL_LIMITS.rooms.key, "300");
+    const result = drag("rooms", 300, [
+      [500, 100],
+      [460, 100],
+      [500 - 40 - COLLAPSE_OVERSHOOT, 100],
+      [200, 100],
+    ]);
+    expect(result.armed).toEqual([false, true, true]);
+    expect(result.collapsed).toEqual([300]);
+    // 松手后提示撤掉
+    expect(result.hintAfter).toBe(false);
+    expect(result.armedAfter).toBe(false);
+  });
+
+  it("过了门槛又拖回来：提示撤掉，松手不收起", () => {
+    const result = drag("rooms", 260, [
+      [500, 100],
+      [500 - COLLAPSE_OVERSHOOT - 20, 100],
+      [500 - COLLAPSE_OVERSHOOT + 10, 100],
+      [480, 100],
+    ]);
+    expect(result.armed).toEqual([true, false, false]);
+    expect(result.collapsed).toEqual([]);
+    expect(result.hintAfter).toBe(false);
+  });
+
+  it("拖动被系统打断（pointercancel）时不收起", () => {
+    const result = drag("rooms", 260, [[500, 100], [300, 100], "cancel"]);
+    expect(result.armed).toEqual([true]);
+    expect(result.collapsed).toEqual([]);
+    expect(result.hintAfter).toBe(false);
+    expect(document.body.classList.contains("resizing-panel")).toBe(false);
+  });
+
+  it("成员栏往右拖过头收起", () => {
+    const membersMin = PANEL_LIMITS.members.min;
+    const result = drag("members", 400, [
+      [900, 100],
+      [900 + (400 - membersMin) + COLLAPSE_OVERSHOOT - 1, 100],
+      [900 + (400 - membersMin) + COLLAPSE_OVERSHOOT, 100],
+    ]);
+    expect(result.armed).toEqual([false, true]);
+    expect(result.collapsed).toHaveLength(1);
+  });
+
+  it("预览栏（没传 onCollapse）拖再远也只停在最窄", () => {
+    const result = drag(
+      "preview",
+      PANEL_LIMITS.preview.min,
+      [
+        [900, 100],
+        [1400, 100],
+      ],
+      { collapsible: false },
+    );
+    expect(result.armed).toEqual([false]);
+    expect(result.collapsed).toEqual([]);
+  });
+
+  it("手指照旧先定方向：竖着划不收起，横着拖过头收起", () => {
+    const vertical = drag(
+      "rooms",
+      260,
+      [
+        [500, 100],
+        [498, 160],
+        [300, 400],
+      ],
+      { pointerType: "touch" },
+    );
+    expect(vertical.resized).toEqual([]);
+    expect(vertical.collapsed).toEqual([]);
+    cleanup();
+    const horizontal = drag(
+      "rooms",
+      260,
+      [
+        [500, 100],
+        [490, 102],
+        [500 - COLLAPSE_OVERSHOOT, 130],
+      ],
+      { pointerType: "touch" },
+    );
+    expect(horizontal.armed).toEqual([false, true]);
+    expect(horizontal.collapsed).toHaveLength(1);
+  });
+
+  it("悬停说明写着能拖到底收起；预览栏照旧", () => {
+    render(<PanelResizer panel="rooms" width={260} onResize={vi.fn()} onCollapse={vi.fn()} />);
+    render(<PanelResizer panel="preview" width={560} onResize={vi.fn()} />);
+    const description = (name: string) => {
+      const handle = screen.getByRole("separator", { name });
+      return document.getElementById(handle.getAttribute("aria-describedby")!)?.textContent;
+    };
+    expect(description("调整房间栏宽度")).toBe("拖动调整宽度，拖到底收起，双击恢复默认");
+    expect(description("调整预览栏宽度")).toBe("拖动调整宽度，双击恢复默认");
+  });
+
+  it("键盘 ←/→ 只调宽度，不收起", () => {
+    const onResize = vi.fn();
+    const onCollapse = vi.fn();
+    render(<PanelResizer panel="rooms" width={260} onResize={onResize} onCollapse={onCollapse} />);
+    const handle = screen.getByRole("separator", { name: "调整房间栏宽度" });
+    for (let i = 0; i < 10; i += 1) fireEvent.keyDown(handle, { key: "ArrowLeft" });
+    expect(onResize).toHaveBeenLastCalledWith("rooms", 260 - 16);
+    expect(onCollapse).not.toHaveBeenCalled();
+  });
+
+  it("收起后记下的宽度不变：拖到最窄那一路改的不算，再展开还是原来的", () => {
+    Object.defineProperty(window, "innerWidth", { value: 1600, configurable: true });
+    localStorage.setItem(PANEL_LIMITS.rooms.key, "420");
+    const collapsed: ResizablePanel[] = [];
+    function Sidebar() {
+      const { widths, resize, restore } = usePanelWidths();
+      return (
+        <PanelResizer
+          panel="rooms"
+          width={widths.rooms}
+          onResize={resize}
+          onCollapse={(before) => {
+            restore("rooms", before);
+            collapsed.push("rooms");
+          }}
+        />
+      );
+    }
+    render(<Sidebar />);
+    const handle = screen.getByRole("separator", { name: "调整房间栏宽度" });
+    handle.setPointerCapture = vi.fn();
+    expect(handle.getAttribute("aria-valuenow")).toBe("420");
+    fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: 600, clientY: 100 });
+    // 先拖到最窄：这一路是在调宽度，记下的跟着变
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: 600 - (420 - min), clientY: 100 });
+    expect(localStorage.getItem(PANEL_LIMITS.rooms.key)).toBe(String(min));
+    // 再拖过头、松手：收起，宽度放回 420
+    fireEvent.pointerMove(handle, {
+      pointerId: 1,
+      clientX: 600 - (420 - min) - COLLAPSE_OVERSHOOT,
+      clientY: 100,
+    });
+    expect(screen.queryByText("松开收起")).not.toBeNull();
+    fireEvent.pointerUp(handle, { pointerId: 1 });
+    expect(collapsed).toEqual(["rooms"]);
+    expect(handle.getAttribute("aria-valuenow")).toBe("420");
+    expect(localStorage.getItem(PANEL_LIMITS.rooms.key)).toBe("420");
+  });
+
+  it("窄窗口里房间栏显示得比记下的窄：收起时放回的是记下的，不是看到的", () => {
+    // 1200 宽、成员栏占着 320：房间栏最多 1200 - 320 - 420 = 460，记着 480
+    Object.defineProperty(window, "innerWidth", { value: 1200, configurable: true });
+    localStorage.setItem(PANEL_LIMITS.rooms.key, "480");
+    const { result } = renderHook(() => usePanelWidths());
+    expect(result.current.widths.rooms).toBe(460);
+    act(() => result.current.resize("rooms", min));
+    act(() => result.current.restore("rooms", 480));
+    expect(localStorage.getItem(PANEL_LIMITS.rooms.key)).toBe("480");
+    expect(result.current.widths.rooms).toBe(460);
   });
 });

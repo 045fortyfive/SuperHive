@@ -1,6 +1,6 @@
 import { Fragment } from "react";
 import { t } from "./i18n";
-import { PanelResizer, type ResizablePanel } from "./panel-resizer";
+import { PanelResizer, type CollapsiblePanel, type ResizablePanel } from "./panel-resizer";
 import { FilePreview } from "./attachments";
 import { fitSideTabs, stopActivationKeys } from "./ui-utils";
 import { sidePanelTabs, type MobilePanel, type SidePanelTab } from "./app-storage";
@@ -77,6 +77,7 @@ export function SidePanel({
   progressGroups,
   removeWhiteboardEntry,
   resizePanel,
+  collapsePanel,
   setDockedPreview,
   openGuestAgentDialog,
   setInviteDialogOpen,
@@ -142,6 +143,8 @@ export function SidePanel({
   progressGroups: Record<ProgressGroup, ProgressItem[]>;
   removeWhiteboardEntry: (entry: WhiteboardEntry) => void;
   resizePanel: (panel: ResizablePanel, width: number) => void;
+  /** 分隔线拖过头松手：收起成员栏（同顶栏「隐藏成员与白板」），宽度放回拖动前的。停靠的预览栏不收 */
+  collapsePanel: (panel: CollapsiblePanel, widthBefore: number) => void;
   setDockedPreview: Dispatch<SetStateAction<DockedPreview | undefined>>;
   /** 访客点了「带入我的 Agent」：在别人的桌面端里交给桌面端弹面板，不然弹这一页的对话框（见 App） */
   openGuestAgentDialog: () => void;
@@ -206,7 +209,12 @@ export function SidePanel({
         </>
       ) : (
         <>
-          <PanelResizer panel="members" width={panelWidths.members} onResize={resizePanel} />
+          <PanelResizer
+            panel="members"
+            width={panelWidths.members}
+            onResize={resizePanel}
+            onCollapse={(widthBefore) => collapsePanel("members", widthBefore)}
+          />
           <div className="panel-heading side-panel-heading">
             <div
               className="side-tabs"

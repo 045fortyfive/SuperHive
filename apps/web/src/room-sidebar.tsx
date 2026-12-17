@@ -1,5 +1,5 @@
 import { t } from "./i18n";
-import { PanelResizer, type ResizablePanel } from "./panel-resizer";
+import { PanelResizer, type CollapsiblePanel, type ResizablePanel } from "./panel-resizer";
 import { DragDotsGlyph, HiveLogo, Icon, PinGlyph, ThemeSwitcher, type IconName } from "./app-icons";
 import {
   AttentionFilterChip,
@@ -102,6 +102,7 @@ export function RoomSidebar({
   panelWidths,
   renderRoomItem,
   resizePanel,
+  collapsePanel,
   roomNameOf,
   roomReorder,
   roomStatusOf,
@@ -175,6 +176,8 @@ export function RoomSidebar({
   panelWidths: { rooms: number; members: number; preview: number };
   renderRoomItem: (room: RoomSummary, index: number, pinned: boolean) => ReactNode;
   resizePanel: (panel: ResizablePanel, width: number) => void;
+  /** 分隔线拖过头松手：收起房间栏（同顶栏「隐藏房间列表」），宽度放回拖动前的 */
+  collapsePanel: (panel: CollapsiblePanel, widthBefore: number) => void;
   roomNameOf: (roomId: string) => string;
   roomReorder: ReturnType<typeof useRoomReorder>;
   /** 房间行右边的状态（和 renderRoomItem 同一个口径）：分组折叠后在组头上汇总 */
@@ -305,7 +308,12 @@ export function RoomSidebar({
       className={`rooms-panel panel ${mobilePanel === "rooms" ? "mobile-open" : ""}`}
       aria-label={t("房间列表")}
     >
-      <PanelResizer panel="rooms" width={panelWidths.rooms} onResize={resizePanel} />
+      <PanelResizer
+        panel="rooms"
+        width={panelWidths.rooms}
+        onResize={resizePanel}
+        onCollapse={(widthBefore) => collapsePanel("rooms", widthBefore)}
+      />
       <div className="sidebar-header">
         <div className="brand">
           <HiveLogo compact />

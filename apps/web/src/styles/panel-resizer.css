@@ -50,6 +50,55 @@
   outline: none;
 }
 
+/*
+ * 已经最窄还往边上拖过头（见 panel-resizer.tsx 的 COLLAPSE_OVERSHOOT）：松手就收起。
+ * 分隔线换成强调色、加粗，整栏蒙一层淡掉，正中一块和悬停提示同样式的小标签写「松开收起」；拖回来就都撤掉
+ */
+.panel-resizer.collapse-armed::after {
+  left: 2px;
+  width: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+}
+
+body.resizing-panel:has(.panel-resizer.collapse-armed.rooms) {
+  cursor: w-resize;
+}
+
+body.resizing-panel:has(.panel-resizer.collapse-armed.members) {
+  cursor: e-resize;
+}
+
+.panel-collapse-hint {
+  position: absolute;
+  z-index: 4;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--bg-sidebar) 72%, transparent);
+  pointer-events: none;
+  animation: fade-in var(--duration-fast) var(--ease-out);
+}
+
+.panel-collapse-hint.members {
+  background: color-mix(in srgb, var(--bg-main) 72%, transparent);
+}
+
+.panel-collapse-hint-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid var(--tooltip-border);
+  border-radius: var(--radius-pill);
+  background: var(--tooltip-bg);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.16);
+  color: var(--tooltip-text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+
 /* 拖动时整页不选中文字，光标保持调整样式 */
 body.resizing-panel {
   cursor: col-resize;
