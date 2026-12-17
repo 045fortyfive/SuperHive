@@ -605,6 +605,7 @@ export function SidePanel({
                     <Tooltip content={t("只能进本房间，和你同时到期")}>
                       <Pressable
                         className="member-invite-action"
+                        data-entry="bring-agent"
                         aria-haspopup="dialog"
                         onClick={openGuestAgentDialog}
                       >

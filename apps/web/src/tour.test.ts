@@ -8,8 +8,11 @@ import {
   TOUR_RETRY_MS,
   TOUR_START_DELAY_MS,
   TOUR_STORAGE_PREFIX,
+  clearTourGroups,
   mainTourSteps,
   markTourSeenLocally,
+  shownItems,
+  stepTitle,
   tourPending,
   tourSeenLocally,
   useMainTour,
@@ -23,13 +26,16 @@ import {
 const BASE = "http://localhost:9999";
 const KEY = TOUR_STORAGE_PREFIX + MAIN_TOUR;
 
-/** jsdom 不排版：带 data-shown 的元素给一个在窗口里的大小，其余是 0（当作看不见） */
+/**
+ * jsdom 不排版：带 data-shown 的元素（和它里面的）给一个在窗口里的大小，data-hidden 的（和它里面的）是 0；
+ * data-rect="左,上,宽,高" 给自己的位置（量一组按钮合起来的框时用）
+ */
 function stubLayout() {
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
-    const shown = this.closest("[data-shown]");
-    const rect = shown
-      ? { left: 10, top: 10, width: 200, height: 40 }
-      : { left: 0, top: 0, width: 0, height: 0 };
+    const own = (this as HTMLElement).dataset?.rect?.split(",").map(Number);
+    const shown = !this.closest("[data-hidden]") && this.closest("[data-shown]");
+    const [left = 10, top = 10, width = 200, height = 40] = own ?? [];
+    const rect = shown ? { left, top, width, height } : { left: 0, top: 0, width: 0, height: 0 };
     return {
       ...rect,
       x: rect.left,
@@ -41,20 +47,48 @@ function stubLayout() {
   });
 }
 
-/** 主界面导览圈的那几块：默认都看得见；hidden 里的不给大小（侧栏收起、访客没有的入口） */
+/**
+ * 主界面导览圈的那几处：默认都看得见；hidden 里的不给大小（侧栏收起、访客没有的入口、浏览器里没有终端）。
+ * 编号：composer、artifacts、workspace、terminal、members、add-agent、bring-agent、im、connectors、runtimes、replay
+ */
 function mountMainUi(hidden: string[] = []) {
-  const shown = (id: string) => (hidden.includes(id) ? "" : " data-shown");
+  const shown = (id: string) => (hidden.includes(id) ? " data-hidden" : " data-shown");
   document.body.innerHTML = `
     <aside class="rooms-panel">
-      <button data-entry="join"${shown("join")}>加入别人的房间</button>
-      <button data-entry="tasks"${shown("tasks")}>Agent 任务</button>
-      <div class="room-scroll"${shown("rooms")}></div>
-      <button class="sidebar-settings"${shown("settings")}>设置</button>
+      <div class="sidebar-tools">
+        <button data-entry="im"${shown("im")} data-rect="10,700,32,32">连接 IM</button>
+        <button data-entry="connectors"${shown("connectors")} data-rect="44,700,32,32">连接器</button>
+      </div>
     </aside>
+    <header class="chat-header">
+      <button class="artifacts-toggle"${shown("artifacts")} data-rect="600,10,60,28">产物</button>
+      <button class="workspace-toggle"${shown("workspace")} data-rect="662,10,60,28">代码</button>
+      <button class="terminal-toggle"${shown("terminal")} data-rect="724,10,60,28">终端</button>
+    </header>
     <div class="composer-box"${shown("composer")}></div>
-    <aside class="members-panel"${shown("members")}><div class="side-tabs"></div></aside>
+    <aside class="members-panel"${shown("members")}>
+      <div class="side-tabs"></div>
+      <button class="sidebar-agent-entry"${shown("add-agent")}>接入 Agent</button>
+      <button data-entry="bring-agent"${shown("bring-agent")}>带入我的 Agent</button>
+    </aside>
+    <footer class="status-bar">
+      <button class="status-runtimes"${shown("runtimes")}>MCP 3 · 技能 2</button>
+      <button class="status-tour"${shown("replay")}>导览</button>
+    </footer>
   `;
 }
+
+/** 访客看不到的：连接 IM、连接器、MCP · 技能、接入 Agent（有「带入我的 Agent」）；代码要房主允许才有 */
+const GUEST_HIDDEN = ["im", "connectors", "runtimes", "add-agent", "terminal"];
+/** 房主看不到「带入我的 Agent」 */
+const OWNER_HIDDEN = ["bring-agent"];
+
+const ids = (steps: readonly TourStep[]) => steps.map((step) => step.id);
+const stepById = (id: string) => {
+  const step = visibleSteps(mainTourSteps()).find((item) => item.id === id);
+  if (!step) throw new Error(`没有 ${id} 这一步`);
+  return step;
+};
 
 type FakeRun = { steps: TourStep[]; end: (how: TourEnd) => void; stopped: boolean };
 
@@ -124,14 +158,18 @@ describe("tourPending：每人只自动出一次", () => {
   it("房主：Hive 上和这台设备上都没记过才出；老 Server 没有 toursSeen 时只看这台设备", () => {
     const storage = window.localStorage;
     expect(tourPending({ tour: MAIN_TOUR, role: "owner", serverSeen: [], storage })).toBe(true);
-    expect(tourPending({ tour: MAIN_TOUR, role: "owner", serverSeen: ["main"], storage })).toBe(
+    expect(tourPending({ tour: MAIN_TOUR, role: "owner", serverSeen: [MAIN_TOUR], storage })).toBe(
       false,
     );
     expect(tourPending({ tour: MAIN_TOUR, role: "owner", serverSeen: undefined, storage })).toBe(
       true,
     );
-    // 别的导览看过不算
+    // 别的导览看过不算；只看过第一版主界面导览（main，讲的是房间列表、设置那几步）的也要再出一次
     expect(tourPending({ tour: MAIN_TOUR, role: "owner", serverSeen: ["invite"], storage })).toBe(
+      true,
+    );
+    expect(MAIN_TOUR).not.toBe("main");
+    expect(tourPending({ tour: MAIN_TOUR, role: "owner", serverSeen: ["main"], storage })).toBe(
       true,
     );
     markTourSeenLocally(storage, MAIN_TOUR);
@@ -143,7 +181,7 @@ describe("tourPending：每人只自动出一次", () => {
     const storage = window.localStorage;
     expect(tourPending({ tour: MAIN_TOUR, role: undefined, serverSeen: [], storage })).toBe(false);
     // 访客拿不到 toursSeen，Hive 上记的是房主的
-    expect(tourPending({ tour: MAIN_TOUR, role: "guest", serverSeen: ["main"], storage })).toBe(
+    expect(tourPending({ tour: MAIN_TOUR, role: "guest", serverSeen: [MAIN_TOUR], storage })).toBe(
       true,
     );
     markTourSeenLocally(storage, MAIN_TOUR);
@@ -187,33 +225,87 @@ describe("visibleOnScreen / visibleSteps：圈不到的那一步跳过", () => {
     expect(visibleOnScreen(document.querySelector(".composer-box"))).toBe(false);
   });
 
-  it("主界面六步按顺序；收起的侧栏、访客没有的入口那几步不在里面", () => {
-    mountMainUi();
-    expect(visibleSteps(mainTourSteps()).map((step) => step.id)).toEqual([
-      "rooms",
-      "composer",
-      "members",
-      "tasks",
-      "join",
-      "settings",
+  it("主界面六步按屏幕位置排：输入框、顶栏、成员、侧栏的连接 IM 和连接器、MCP 与技能、重看", () => {
+    mountMainUi(OWNER_HIDDEN);
+    const steps = visibleSteps(mainTourSteps());
+    expect(ids(steps)).toEqual(["composer", "header", "members", "connect", "runtimes", "replay"]);
+    expect(steps.map(stepTitle)).toEqual([
+      "在输入框里 @ Agent 派活",
+      "顶栏：产物 · 代码 · 终端",
+      "成员和「接入 Agent」",
+      "侧栏：连接 IM · 连接器",
+      "MCP 与技能",
+      "随时重看",
     ]);
-    mountMainUi(["members", "join"]);
-    expect(visibleSteps(mainTourSteps()).map((step) => step.id)).toEqual([
-      "rooms",
-      "composer",
-      "tasks",
-      "settings",
+    // 合成一步的那几处，每个按钮各一句
+    expect(shownItems(stepById("header")).map((item) => item.label)).toEqual([
+      "产物",
+      "代码",
+      "终端",
     ]);
-    // 停靠着文件预览：右侧栏在，但没有成员和进展
-    mountMainUi();
+    expect(shownItems(stepById("connect")).map((item) => item.label)).toEqual([
+      "连接 IM",
+      "连接器",
+    ]);
+    expect(shownItems(stepById("members")).map((item) => item.label)).toEqual(["接入 Agent"]);
+    for (const step of steps) {
+      expect(step.description.length).toBeGreaterThan(0);
+      for (const item of shownItems(step)) expect(item.text.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("一组按钮圈成一块：盖住看得见的那几个，一个都没有时这一步跳过，结束时收掉", () => {
+    mountMainUi(OWNER_HIDDEN);
+    const header = stepById("header").target();
+    expect(header?.classList.contains("hive-tour-group")).toBe(true);
+    // 从产物的左边到终端的右边
+    const rect = header!.getBoundingClientRect();
+    expect([rect.left, rect.top, rect.width, rect.height]).toEqual([600, 10, 184, 28]);
+    // 再取一次还是同一块，不会越堆越多
+    stepById("header").target();
+    expect(document.querySelectorAll(".hive-tour-group")).toHaveLength(2);
+
+    // 中途终端那个按钮收起来了：框跟着缩到代码为止
+    document.querySelector(".terminal-toggle")?.setAttribute("data-hidden", "");
+    expect(header!.getBoundingClientRect().width).toBe(122);
+
+    clearTourGroups();
+    expect(document.querySelector(".hive-tour-group")).toBeNull();
+
+    // 侧栏收起了：连接 IM、连接器都圈不到，这一步不在里面，也不留占位
+    mountMainUi([...OWNER_HIDDEN, "im", "connectors"]);
+    expect(ids(visibleSteps(mainTourSteps()))).not.toContain("connect");
+    expect(document.querySelector('[data-tour-group="connect"]')).toBeNull();
+  });
+
+  it("终端不在（浏览器里打开）：第二步只圈、只讲产物和代码", () => {
+    mountMainUi([...OWNER_HIDDEN, "terminal"]);
+    const header = stepById("header");
+    expect(stepTitle(header)).toBe("顶栏：产物 · 代码");
+    expect(shownItems(header).map((item) => item.id)).toEqual(["artifacts", "workspace"]);
+    expect(header.target()?.getBoundingClientRect().width).toBe(122);
+  });
+
+  it("访客：没有连接 IM、连接器、MCP 与技能那几步；成员那步讲「带入我的 Agent」", () => {
+    mountMainUi(GUEST_HIDDEN);
+    expect(ids(visibleSteps(mainTourSteps()))).toEqual(["composer", "header", "members", "replay"]);
+    expect(stepTitle(stepById("members"))).toBe("成员和「带入我的 Agent」");
+    // 房主没允许看文件：顶栏只剩产物
+    mountMainUi([...GUEST_HIDDEN, "workspace"]);
+    expect(stepTitle(stepById("header"))).toBe("顶栏：产物");
+    expect(shownItems(stepById("header")).map((item) => item.id)).toEqual(["artifacts"]);
+  });
+
+  it("停靠着文件预览：右侧栏在，但没有成员和进展，那一步不在里面", () => {
+    mountMainUi(OWNER_HIDDEN);
     document.querySelector(".side-tabs")?.remove();
-    expect(visibleSteps(mainTourSteps()).map((step) => step.id)).not.toContain("members");
+    expect(ids(visibleSteps(mainTourSteps()))).not.toContain("members");
   });
 });
 
 describe("useMainTour", () => {
   it("房主：到时候自动出一次；看完记在这台设备和 Hive 上，之后不再自动出", async () => {
-    mountMainUi();
+    mountMainUi(OWNER_HIDDEN);
     const { runs, fetchMock, hook, rerender } = setup();
     expect(hook.result.current.upcoming).toBe(true);
     await advance(TOUR_START_DELAY_MS - 1);
@@ -222,7 +314,14 @@ describe("useMainTour", () => {
     expect(runs).toHaveLength(1);
     expect(hook.result.current.active).toBe(true);
     expect(hook.result.current.upcoming).toBe(false);
-    expect(runs[0]?.steps.map((step) => step.id)).toHaveLength(6);
+    expect(ids(runs[0]?.steps ?? [])).toEqual([
+      "composer",
+      "header",
+      "members",
+      "connect",
+      "runtimes",
+      "replay",
+    ]);
 
     act(() => runs[0]?.end("done"));
     expect(hook.result.current.active).toBe(false);
@@ -242,15 +341,17 @@ describe("useMainTour", () => {
     expect(runs).toHaveLength(1);
   });
 
-  it("跳过也算看过；访客只记在这台设备上，不发请求", async () => {
-    mountMainUi(["join"]);
+  it("跳过也算看过；访客跳过连接 IM、连接器、MCP 与技能，只记在这台设备上，不发请求", async () => {
+    mountMainUi(GUEST_HIDDEN);
     const { runs, fetchMock } = setup({
       role: "guest",
       token: "guest-token",
       serverSeen: undefined,
     });
     await advance(TOUR_START_DELAY_MS);
-    expect(runs[0]?.steps.map((step) => step.id)).not.toContain("join");
+    // 剩四步，够自动出的门槛
+    expect(ids(runs[0]?.steps ?? [])).toEqual(["composer", "header", "members", "replay"]);
+    expect(TOUR_MIN_AUTO_STEPS).toBeLessThanOrEqual(4);
     act(() => runs[0]?.end("skipped"));
     expect(localStorage.getItem(KEY)).toBe("done");
     expect(fetchMock).not.toHaveBeenCalled();
@@ -278,10 +379,19 @@ describe("useMainTour", () => {
 
   it("Hive 上记过（在别的设备上看过）就不自动出", async () => {
     mountMainUi();
-    const { runs, hook } = setup({ serverSeen: ["main"] });
+    const { runs, hook } = setup({ serverSeen: [MAIN_TOUR] });
     expect(hook.result.current.upcoming).toBe(false);
     await advance(TOUR_START_DELAY_MS * 3);
     expect(runs).toHaveLength(0);
+  });
+
+  it("看过第一版（Hive 上和这台设备上记的都是 main）：内容换了，再自动出一次", async () => {
+    mountMainUi();
+    localStorage.setItem(`${TOUR_STORAGE_PREFIX}main`, "done");
+    const { runs, hook } = setup({ serverSeen: ["main"] });
+    expect(hook.result.current.upcoming).toBe(true);
+    await advance(TOUR_START_DELAY_MS);
+    expect(runs).toHaveLength(1);
   });
 
   it("有别的弹窗开着就先等着，关掉以后再出", async () => {
@@ -297,14 +407,17 @@ describe("useMainTour", () => {
     expect(runs).toHaveLength(1);
   });
 
-  it("圈得到的不到三步（侧栏都收起来了）不自动出，也不记成看过，「已更新」卡片不再等它", async () => {
-    mountMainUi(["rooms", "members", "tasks", "join", "settings"]);
+  it("圈得到的不到三步（访客、成员栏收起、状态栏藏了）不自动出，也不记成看过，「已更新」卡片不再等它", async () => {
+    mountMainUi([...GUEST_HIDDEN, "members", "replay"]);
+    expect(ids(visibleSteps(mainTourSteps()))).toEqual(["composer", "header"]);
     expect(visibleSteps(mainTourSteps()).length).toBeLessThan(TOUR_MIN_AUTO_STEPS);
-    const { runs, hook } = setup();
+    const { runs, hook } = setup({ role: "guest", token: "guest-token", serverSeen: undefined });
     await advance(TOUR_START_DELAY_MS);
     expect(runs).toHaveLength(0);
     expect(localStorage.getItem(KEY)).toBeNull();
     expect(hook.result.current.upcoming).toBe(false);
+    // 量的时候放的占位层也收掉了
+    expect(document.querySelector(".hive-tour-group")).toBeNull();
   });
 
   it("手机布局（≤720px）不自动出、也不记成看过", async () => {
@@ -323,14 +436,14 @@ describe("useMainTour", () => {
   it("「导览」重看：看过了也从第一步开始，只带圈得到的几步", async () => {
     mountMainUi(["members"]);
     markTourSeenLocally(localStorage, MAIN_TOUR);
-    const { runs, hook } = setup({ serverSeen: ["main"] });
+    const { runs, hook } = setup({ serverSeen: [MAIN_TOUR] });
     await advance(TOUR_START_DELAY_MS * 2);
     expect(runs).toHaveLength(0);
 
     act(() => hook.result.current.start());
     await advance(0);
     expect(runs).toHaveLength(1);
-    expect(runs[0]?.steps[0]?.id).toBe("rooms");
+    expect(runs[0]?.steps[0]?.id).toBe("composer");
     expect(runs[0]?.steps.map((step) => step.id)).not.toContain("members");
     expect(hook.result.current.active).toBe(true);
 

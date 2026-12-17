@@ -49,6 +49,26 @@
   line-height: 1.6;
 }
 
+/* 一组按钮合成的一步：左边按钮名、右边一句话（tour-driver.ts 的 decorate） */
+.driver-popover.hive-tour .hive-tour-items {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 10px;
+  margin: 8px 0 0;
+  font-size: var(--text-sm);
+  line-height: 1.55;
+}
+
+.driver-popover.hive-tour .hive-tour-items dt {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.driver-popover.hive-tour .hive-tour-items dd {
+  margin: 0;
+  color: var(--text-secondary);
+}
+
 /* driver.js 自带的底栏（按钮、进度）不用，换成下面的 */
 .driver-popover.hive-tour .driver-popover-footer,
 .driver-popover.hive-tour .driver-popover-close-btn {

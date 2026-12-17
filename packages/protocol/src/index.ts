@@ -2040,7 +2040,8 @@ export const onboardingResponseSchema = z.object({ onboarding: onboardingStateSc
 export type OnboardingResponse = z.infer<typeof onboardingResponseSchema>;
 
 /**
- * 界面导览（把界面上的区域圈亮、挨个带着看）的编号。main：主界面那一段；以后复杂面板第一次打开时各带的几步各用一个编号。
+ * 界面导览（把界面上的区域圈亮、挨个带着看）的编号。main-v2：主界面那一段（main 是讲的内容换过之前的第一版）；
+ * 以后复杂面板第一次打开时各带的几步各用一个编号。内容大换过就换个编号，看过旧版的人再出一次。
  * 只认小写字母、数字和连字符，最长 32
  */
 export const tourIdSchema = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
