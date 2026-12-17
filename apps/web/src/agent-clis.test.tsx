@@ -131,6 +131,32 @@ const unusedConfigApi = {
 };
 
 describe("AgentClisGroup", () => {
+  it("shows the host app update guidance without reporting a failed version lookup", async () => {
+    const path = "/Applications/ChatGPT.app/Contents/MacOS/codex";
+    const info = codex({
+      installations: [
+        {
+          path,
+          realPath: path,
+          version: "0.160.0",
+          runnable: true,
+          source: "app",
+          pathDefault: false,
+        },
+      ],
+      latest: null,
+      updateAvailable: false,
+      plan: { kind: "manual", reason: "请更新对应的应用。" },
+    });
+    render(<AgentClisGroup api={api([info])} />);
+    const card = await screen.findByRole("region", { name: "Codex" });
+    expect(card.textContent).toContain("应用内置");
+    expect(card.textContent).toContain("请更新对应的应用。");
+    expect(card.textContent).not.toContain("查不到最新版");
+    expect(card.textContent).not.toContain("已是最新");
+    expect(within(card).queryByRole("button", { name: /升级/ })).toBeNull();
+  });
+
   it("shows versions, source, and what can't be updated", async () => {
     const client = api([
       codex(),

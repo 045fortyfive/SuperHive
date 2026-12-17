@@ -2770,6 +2770,7 @@
   "升级 {0}": "Upgrade {0}",
   "新版需要 Node {0}，这台电脑用的是 Node {1}。": "The new version needs Node {0}; this computer has Node {1}.",
   "Agent 运行时：{0} 个 CLI 有新版": "Agent runtimes: {0} CLI {0|update|updates} available",
+  "Agent 运行时：已安装 {0} 个 CLI": "Agent runtimes: {0} {0|CLI|CLIs} installed",
   "Agent 运行时：{0} 个 CLI 都是最新": "Agent runtimes: {0} {0|CLI|CLIs}, all up to date",
   "运行时设置": "Runtime settings",
   "允许局域网设备访问": "Allow devices on your network",

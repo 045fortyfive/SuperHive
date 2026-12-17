@@ -9,6 +9,7 @@ import {
   TOOL_NAMES,
   adoptJobs,
   cliPlan,
+  launchedCli,
   jobsOf,
   pending,
   useJobPolling,
@@ -200,7 +201,9 @@ export function statusAgentClisLabel(state: Pick<StatusAgentClis, "tools" | "job
   }
   return {
     label: t("CLI {0}", { 0: installed.length }),
-    tooltip: t("Agent 运行时：{0} 个 CLI 都是最新", { 0: installed.length }),
+    tooltip: installed.every((tool) => tool.status === "ok" && tool.latest && tool.version)
+      ? t("Agent 运行时：{0} 个 CLI 都是最新", { 0: installed.length })
+      : t("Agent 运行时：已安装 {0} 个 CLI", { 0: installed.length }),
     tone: undefined,
   };
 }
@@ -377,7 +380,11 @@ function CliRow({
           </>
         ) : (
           <span className="status-runtimes-muted">
-            {info.latest === null ? t("查不到最新版") : t("已是最新")}
+            {launchedCli(info)?.source === "app"
+              ? t("应用内置")
+              : info.latest === null
+                ? t("查不到最新版")
+                : t("已是最新")}
           </span>
         )}
       </>

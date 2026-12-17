@@ -70,6 +70,12 @@ const mac = (files: string[] = [], npm?: string): PlanContext => ({
 });
 
 describe("inferSource", () => {
+  it("only treats an application bundle as app-managed on macOS", () => {
+    const file = "/opt/tools.app/Contents/bin/codex";
+    expect(inferSource(file, file, "darwin")).toBe("app");
+    expect(inferSource(file, file, "linux")).toBe("unknown");
+  });
+
   it.each([
     [
       "/Users/a/.nvm/versions/node/v22.1.0/bin/codex",

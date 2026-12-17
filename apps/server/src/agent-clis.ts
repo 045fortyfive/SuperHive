@@ -345,11 +345,15 @@ const MAC_APP_CLIS = [
  * 由入口路径（launcher，命令行看到的那个）和真实路径（real）推断安装来源。
  * Homebrew 看真实路径（Intel Cask 入口在 /usr/local/bin）；node 版本管理器看入口（shim 在入口路径上）。
  */
-export function inferSource(launcher: string, real: string): AgentCliSource {
+export function inferSource(
+  launcher: string,
+  real: string,
+  platform: NodeJS.Platform = process.platform,
+): AgentCliSource {
   const l = lower(launcher);
   const r = lower(real);
   // 应用可能在 Homebrew 的 bin 里放了软链，升级归应用本身管理。
-  if (r.includes(".app/contents/")) return "app";
+  if (platform === "darwin" && r.includes(".app/contents/")) return "app";
   if (r.includes("/cellar/") || r.includes("/caskroom/")) return "homebrew";
   if (r.startsWith("/nix/store/")) return "unknown";
   if (l.includes("/.nvm/")) return "nvm";
@@ -1642,7 +1646,9 @@ export class AgentCliManager {
       "/opt/homebrew/bin",
       "/usr/local/bin",
       ...(this.platform === "darwin"
-        ? MAC_APP_CLIS.filter((file) => this.isExecutable(file)).map((file) => path.dirname(file))
+        ? MAC_APP_CLIS.filter((file) => this.isExecutable(file)).map((file) =>
+            path.posix.dirname(file),
+          )
         : []),
     ];
   }
@@ -1673,7 +1679,7 @@ export class AgentCliManager {
     });
     let command = file;
     let args = ["--version"];
-    let source = inferSource(file, real);
+    let source = inferSource(file, real, this.platform);
     if (this.platform === "win32") {
       // 自带 Node、agent-clis 目录也可能是构造时传进来的（不一定在 env 里）
       const agentClisDir = this.agentClisDir();
@@ -1744,7 +1750,7 @@ export class AgentCliManager {
     // 和 commandPath 同一份：Agent 拉起时就按它找命令、找 node
     const probePath = mergePath(loginPath, extraDirs.join(":"));
     for (const dir of [...pathDirs, ...extraDirs]) {
-      const file = path.join(dir, toolCommand(tool));
+      const file = path.posix.join(dir, toolCommand(tool));
       if (!this.isExecutable(file)) continue;
       const real = this.realpath(file);
       const isDefault = !defaultTaken && onPath.has(dir);

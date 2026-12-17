@@ -484,6 +484,11 @@ function CliDetecting() {
   );
 }
 
+/** 和服务端的 launchInstall 一致，登录 PATH 上没有时用排第一的兜底安装。 */
+export function launchedCli(info: AgentCliInfo): AgentCliInstallation | undefined {
+  return info.installations.find((install) => install.pathDefault) ?? info.installations[0];
+}
+
 function AgentCliCard({
   api,
   info,
@@ -509,9 +514,7 @@ function AgentCliCard({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string>();
   const buttonRef = useRef<HTMLButtonElement>(null);
-  const primary = info.installations.find((install) => install.pathDefault);
-  // 拉起 Agent 时用的那处：命令行默认那处；登录 PATH 上没有（只在兜底目录里）就是排第一的那处
-  const launched = primary ?? info.installations[0];
+  const launched = launchedCli(info);
   const { action, command, offered, reinstall } = cliPlan(info);
 
   const confirm = async () => {
@@ -557,7 +560,7 @@ function AgentCliCard({
       <div className="agent-cli-head">
         <div className="agent-cli-title">
           <h5>{info.name}</h5>
-          <StatusLine info={info} />
+          <StatusLine info={info} source={launched?.source} />
         </div>
         <div className="agent-cli-buttons">
           {configurable && (
@@ -827,11 +830,10 @@ export function keepFlagsWhole(text: string): ReactNode {
 
 /** 配置详情顶上：版本、新版，和命令行实际用的那一处安装位置 */
 export function CliSummary({ info }: { info: AgentCliWithAgents }) {
-  const launched =
-    info.installations.find((install) => install.pathDefault) ?? info.installations[0];
+  const launched = launchedCli(info);
   return (
     <span className="agent-cli-summary">
-      <StatusLine info={info} />
+      <StatusLine info={info} source={launched?.source} />
       {launched && (
         <small className="agent-cli-path">
           <code>{launched.path}</code>
@@ -842,7 +844,13 @@ export function CliSummary({ info }: { info: AgentCliWithAgents }) {
   );
 }
 
-function StatusLine({ info }: { info: AgentCliWithAgents }) {
+function StatusLine({
+  info,
+  source,
+}: {
+  info: AgentCliWithAgents;
+  source: AgentCliSource | undefined;
+}) {
   if (info.builtin) {
     return (
       <span className={`agent-cli-status${info.status === "broken" ? " broken" : ""}`}>
@@ -866,7 +874,9 @@ function StatusLine({ info }: { info: AgentCliWithAgents }) {
   return (
     <span className={`agent-cli-status${info.status === "broken" ? " broken" : ""}`}>
       {info.status === "broken" ? t("装了但跑不起来") : (info.version ?? t("版本未知"))}
-      <span className={info.updateAvailable ? "agent-cli-update" : undefined}> · {latest}</span>
+      {source !== "app" && (
+        <span className={info.updateAvailable ? "agent-cli-update" : undefined}> · {latest}</span>
+      )}
     </span>
   );
 }

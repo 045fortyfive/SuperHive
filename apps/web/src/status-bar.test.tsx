@@ -1388,6 +1388,35 @@ describe("状态栏 · Agent 运行时", () => {
 
   afterEach(() => vi.useRealTimers());
 
+  it("应用内置的 CLI 不算查找失败，也不声称所有 CLI 都是最新", async () => {
+    const path = "/Applications/ChatGPT.app/Contents/MacOS/codex";
+    const bundled = cli({
+      installations: [
+        {
+          path,
+          realPath: path,
+          version: "0.160.0",
+          runnable: true,
+          source: "app",
+          pathDefault: true,
+        },
+      ],
+      latest: null,
+      plan: { kind: "manual", reason: "请更新对应的应用。" },
+    });
+    const clis = cliApi([bundled, claudeOk]);
+    renderBar({ local: fakeLocal({ mode: "local", ...clis }) });
+    const item = await screen.findByRole("button", { name: /Agent 运行时：/ });
+    fireEvent.click(item);
+    const dialog = within(screen.getByRole("dialog"));
+    const row = dialog.getByRole("listitem", { name: "Codex" });
+    expect(row.textContent).toContain("应用内置");
+    expect(row.textContent).not.toContain("查不到最新版");
+    expect(within(row).queryByRole("button")).toBeNull();
+    expect(dialog.getByRole("listitem", { name: "Claude Code" }).textContent).toContain("已是最新");
+    expect(item.getAttribute("aria-label")).toBe("Agent 运行时：已安装 2 个 CLI");
+  });
+
   it("都是最新：只显示装了几个，弹层列出版本、没装的折成一行，底部去设置", async () => {
     const clis = cliApi([cli({}), claudeOk, geminiMissing]);
     const props = renderBar({ local: fakeLocal({ mode: "local", ...clis }) });
