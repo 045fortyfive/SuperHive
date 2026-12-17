@@ -127,6 +127,8 @@ async function runApp(
         .find((page) => page.url().startsWith(`http://127.0.0.1:${port}/`));
     await expect.poll(() => Boolean(findPage()), { timeout: 60_000 }).toBe(true);
     const page = findPage()!;
+    // 无显示器的 Windows 会话可能只有 800px 宽，成员栏默认收起。用能看见成员栏的桌面宽度。
+    if (!mac) await page.setViewportSize({ width: 1440, height: 960 });
     const info = await page.evaluate(() =>
       (
         window as unknown as { superhiveDesktop: { server: { info(): Promise<unknown> } } }
