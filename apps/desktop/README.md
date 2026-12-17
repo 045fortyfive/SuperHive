@@ -84,6 +84,14 @@ Mac 上再跑一遍 `test/keychain.smoke.ts`（同样设 `SUPERHIVE_DESKTOP_APP`
 - Mac：`SuperHive-<版本>-arm64.dmg`（安装）和 `SuperHive-darwin-arm64-<版本>.zip`（应用内更新）；
 - Windows：`SuperHive-<版本>-win-x64-Setup.exe`（安装）、`RELEASES` 和 `SuperHive-<版本>-full.nupkg`（应用内更新）。
 
+收集前会在本平台用临时目录验证成品，任一步失败都不会生成本次上传目录。需要能读取 GitHub Releases 的 `gh`。脚本选择比候选版低的最新正式版，优先复用 `SUPERHIVE_PREVIOUS_ARCHIVE` 指向的文件、`out/release/<旧版本>/` 或 `.cache/release/` 下的旧包，缺了再下载。每次都与 GitHub 上的大小和 SHA-256 核对。网络慢时可以先把上一正式版的 Mac zip 或 Windows full.nupkg 放到缓存目录。
+
+1. 从 Mac dmg 拷出应用，Windows 则解开与 RELEASES 匹配的 full.nupkg。用全新数据进房间，接入包里的 Bee，由本机模拟模型发起 codemode 调用，验证真实 stdio MCP 返回的结果。无需模型账号。
+2. 运行旧版，登录并发消息。Mac 走 zip 校验和应用替换脚本，Windows 切到新 nupkg 的程序目录。测试进程自动拉起新版，检查版本、免登录和历史消息。系统安装器、下载和系统重启入口仍按下节真机验证。
+3. 再开一份客户端连到上一步的 Hive，连续退出重开 20 次，每次确认主进程正常退出、外部 Hive 仍在线、重开能读到消息。Mac 只发一次 SIGTERM。主进程在用户确认、自带 Server 停机流程完成后才开始等 Electron 退出，5 秒超时会记录窗口和页面数并以非零状态退出。诊断在 Electron 用户目录的 `quit.log`。
+
+同一个标签触发的 npm 工作流会把实际打出的 tgz 装到两个空目录，分别验证默认和嵌套依赖布局，不装开发依赖和可选依赖。两边都必须通过 Bee 的 WASM 执行检查，随后发布这份已验证的 tgz。
+
 推送 `v*` 标签时，`Desktop release assets` GitHub Actions 工作流会在 Windows runner 上构建并保存上述 Windows 文件为 artifact；下载并核对校验和后，再上传到同版本 GitHub Release。本机下载大文件不便时，可手动运行此工作流并填写 `source_run_id`，让 CI 把该 run 的同版本 Windows artifact 上传到已经创建的 Release（不重新构建、不覆盖同名文件）；留空则只构建。macOS 文件仍按上面的本机打包流程生成。
 
 没传更新包时那个平台只能手动下载安装包。客户端只认正式版（不是 draft、prerelease）里的这些文件名，Mac 的 zip 靠 GitHub 给的 sha256 校验。

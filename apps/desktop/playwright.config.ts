@@ -6,7 +6,7 @@ process.env.SUPERHIVE_TELEMETRY = "0";
 /** 冒烟测试：真的启动 Electron（.stage/app），用独立的数据目录和端口，不碰 ~/.superhive */
 export default defineConfig({
   testDir: "test",
-  testMatch: "**/*.smoke.ts",
+  testMatch: process.env.SUPERHIVE_RELEASE_DIR ? "release.spec.ts" : "**/*.smoke.ts",
   timeout: 120_000,
   workers: 1,
   reporter: [["list"]],

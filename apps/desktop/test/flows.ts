@@ -22,7 +22,8 @@ export async function enterRoom(page: Page, username = "smoke"): Promise<void> {
       await name.fill(username);
       await expect(name).toHaveValue(username, { timeout: 1_000 });
     }).toPass({ timeout: 15_000 });
-    await name.press("Enter");
+    // 首次打开时加载画面移除会切换键盘焦点，回车可能发到别处。直接点表单的提交按钮。
+    await page.locator(".login-submit").click();
   }
   await expect(header).toBeVisible({ timeout: 30_000 });
   const skip = page.getByRole("button", { name: /跳过，以后再说|Skip for now/ });
@@ -60,16 +61,27 @@ export async function runTerminalCommand(page: Page, screenshot?: string): Promi
   await expect(panel).toBeHidden();
 }
 
-async function ownerFetch(page: Page, url: string, init?: { method: string; body: unknown }) {
+export async function ownerFetch(
+  page: Page,
+  url: string,
+  init?: { method: string; body?: unknown },
+) {
   return page.evaluate(
     async ({ url, init }) => {
       // 和网页一样：本机会话发一个房主口令，管理本机 Agent 时带上
       const session = (await (await fetch("/api/local/session")).json()) as { ownerToken?: string };
       const response = await fetch(url, {
-        ...(init ? { method: init.method, body: JSON.stringify(init.body) } : {}),
-        headers: { "content-type": "application/json", "x-hive-owner": session.ownerToken ?? "" },
+        ...(init ? { method: init.method } : {}),
+        ...(init?.body ? { body: JSON.stringify(init.body) } : {}),
+        headers: {
+          ...(init?.body ? { "content-type": "application/json" } : {}),
+          "x-hive-owner": session.ownerToken ?? "",
+        },
       });
-      return { status: response.status, body: (await response.json()) as unknown };
+      return {
+        status: response.status,
+        body: response.status === 204 ? null : ((await response.json()) as unknown),
+      };
     },
     { url, init },
   );
