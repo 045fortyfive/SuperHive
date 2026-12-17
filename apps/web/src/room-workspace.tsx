@@ -836,6 +836,7 @@ export type RoomWorkspaceProps = {
   setMembersCollapsed: ChatHeaderProps["setMembersCollapsed"];
   panelWidths: SidePanelProps["panelWidths"];
   resizePanel: SidePanelProps["resizePanel"];
+  collapsePanel: SidePanelProps["collapsePanel"];
   membersCloseRef: RefObject<HTMLButtonElement | null>;
   // App 的状态和设置
   error: string | undefined;
@@ -903,6 +904,7 @@ export function RoomWorkspace({
   setMembersCollapsed,
   panelWidths,
   resizePanel,
+  collapsePanel,
   membersCloseRef,
   error,
   setError,
@@ -1331,6 +1333,7 @@ export function RoomWorkspace({
         progressGroups={progressGroups}
         removeWhiteboardEntry={removeWhiteboardEntry}
         resizePanel={resizePanel}
+        collapsePanel={collapsePanel}
         setDockedPreview={setDockedPreview}
         openGuestAgentDialog={openGuestAgentDialog}
         setInviteDialogOpen={setInviteDialogOpen}

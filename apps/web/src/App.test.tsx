@@ -6423,6 +6423,61 @@ describe("App mention autocomplete", () => {
     );
   });
 
+  it("分隔线往边上拖过头松手就收起两侧栏：和顶栏按钮一样记下来，再展开还是原来的宽度（rd-mini #1728）", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("superhive.username", "Alice");
+    localStorage.setItem("superhive.notify-prompt-dismissed", "true");
+    localStorage.setItem("superhive.rooms-width", "300");
+    localStorage.setItem("superhive.members-width", "400");
+    const { container } = render(<App />);
+    await waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(0));
+    // jsdom 没有 PointerEvent：用 MouseEvent 补一个带 pointerId / pointerType 的
+    if (typeof window.PointerEvent === "undefined") {
+      class TestPointerEvent extends MouseEvent {
+        pointerId: number;
+        pointerType: string;
+        constructor(type: string, init: PointerEventInit = {}) {
+          super(type, init);
+          this.pointerId = init.pointerId ?? 0;
+          this.pointerType = init.pointerType ?? "mouse";
+        }
+      }
+      vi.stubGlobal("PointerEvent", TestPointerEvent);
+    }
+    const workspace = container.querySelector<HTMLElement>(".workspace")!;
+    /** 按下分隔线，依次划到几个 x，松手 */
+    const drag = (name: string, xs: number[]) => {
+      const handle = screen.getByRole("separator", { name });
+      handle.setPointerCapture = vi.fn();
+      const [start, ...moves] = xs;
+      fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: start, clientY: 100 });
+      for (const clientX of moves) {
+        fireEvent.pointerMove(handle, { pointerId: 1, clientX, clientY: 100 });
+      }
+      fireEvent.pointerUp(handle, { pointerId: 1 });
+    };
+
+    // 房间栏：从 300 往左拖到最窄（260），再多拖 80px 松手，收起
+    drag("调整房间栏宽度", [600, 560, 480]);
+    expect(workspace.classList.contains("rooms-collapsed")).toBe(true);
+    expect(localStorage.getItem("superhive.rooms-collapsed")).toBe("true");
+    // 记下的宽度还是拖之前的 300
+    expect(localStorage.getItem("superhive.rooms-width")).toBe("300");
+    await user.click(screen.getByRole("button", { name: "显示房间列表" }));
+    expect(workspace.classList.contains("rooms-collapsed")).toBe(false);
+    expect(workspace.style.getPropertyValue("--sidebar-width")).toBe("300px");
+
+    // 成员栏在左边缘，往右拖是变窄：从 400 拖到 320，没多拖够 80px 只停在最窄
+    drag("调整成员栏宽度", [900, 980, 1059]);
+    expect(workspace.classList.contains("members-collapsed")).toBe(false);
+    expect(localStorage.getItem("superhive.members-width")).toBe("320");
+    // 再拖一次过头：收起，记下的还是这次拖之前的 320
+    drag("调整成员栏宽度", [900, 980]);
+    expect(workspace.classList.contains("members-collapsed")).toBe(true);
+    expect(localStorage.getItem("superhive.members-collapsed")).toBe("true");
+    expect(localStorage.getItem("superhive.members-width")).toBe("320");
+  });
+
   it("reorders pinned rooms by dragging and with Alt+arrow keys, and keeps the order on the server", async () => {
     const user = userEvent.setup();
     localStorage.setItem("superhive.username", "Alice");

@@ -68,6 +68,7 @@ function props(patch: Partial<Props> = {}): Props {
     panelWidths: { rooms: 240, members: 240, preview: 480 },
     renderRoomItem: () => null,
     resizePanel: vi.fn(),
+    collapsePanel: vi.fn(),
     roomNameOf: (id) => id,
     roomStatusOf: () => ({ running: 0, attention: 0, unseenDone: 0, unread: false }),
     roomReorder: {

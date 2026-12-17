@@ -98,7 +98,7 @@ import { listImConnections } from "./im-api";
 import { resolveShareBase } from "./server-url";
 import { ShareAddressContext, useShareAddressState, withServerUrl } from "./share-address";
 import { getLocalePreference, t, useLocale } from "./i18n";
-import { usePanelWidths } from "./panel-resizer";
+import { usePanelWidths, type CollapsiblePanel } from "./panel-resizer";
 import {
   storedUsernameKey,
   storedRoomKey,
@@ -1070,9 +1070,30 @@ export function App({
   } = actions;
   // 两侧栏可拖宽：默认宽度即最小宽度，记在本机。右边那一列没了成员栏（收起了、也没停着预览）时房间栏不用给它让位置，
   // 条件同下面 workspace 的 members-collapsed
-  const { widths: panelWidths, resize: resizePanel } = usePanelWidths({
+  const {
+    widths: panelWidths,
+    resize: resizePanel,
+    restore: restorePanelWidth,
+  } = usePanelWidths({
     membersColumnHidden: membersCollapsed && !previewDocked,
   });
+  /**
+   * 侧栏拖过头松手收起（rd-mini #1728）：和顶栏「隐藏房间列表」「隐藏成员与白板」一样改状态、记进 localStorage，
+   * 动画由分隔线包在 animateLayout 里；宽度放回这次拖动前的，再展开还是原来那么宽
+   */
+  const collapsePanel = useCallback(
+    (panel: CollapsiblePanel, widthBefore: number) => {
+      restorePanelWidth(panel, widthBefore);
+      if (panel === "rooms") {
+        localStorage.setItem(storedRoomsCollapsedKey, "true");
+        setRoomsCollapsed(true);
+        return;
+      }
+      localStorage.setItem(storedMembersCollapsedKey, "true");
+      setMembersCollapsed(true);
+    },
+    [restorePanelWidth],
+  );
   /**
    * 访客点了「带入我的 Agent」：嵌在别人的桌面端里、桌面端接着这件事时交给它，由它弹一个面板选本机 Agent
    * 一步带进来；浏览器里、老版本桌面端里弹这一页自己的对话框（生成接入命令）
@@ -3348,6 +3369,7 @@ export function App({
           panelWidths={panelWidths}
           renderRoomItem={renderRoomItem}
           resizePanel={resizePanel}
+          collapsePanel={collapsePanel}
           roomNameOf={roomNameOf}
           roomReorder={roomReorder}
           roomStatusOf={roomStatusOf}
@@ -3420,6 +3442,7 @@ export function App({
           setMembersCollapsed={setMembersCollapsed}
           panelWidths={panelWidths}
           resizePanel={resizePanel}
+          collapsePanel={collapsePanel}
           membersCloseRef={membersCloseRef}
           error={error}
           setError={setError}
@@ -3505,6 +3528,7 @@ export function App({
               setMembersCollapsed,
               panelWidths,
               resizePanel,
+              collapsePanel,
               membersCloseRef,
               dismissNotificationPrompt,
               ensureNotificationPermission,

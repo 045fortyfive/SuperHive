@@ -235,6 +235,7 @@ function Workspace({
       setMembersCollapsed={noOp}
       panelWidths={{ rooms: 240, members: 280, preview: 480 }}
       resizePanel={noOp}
+      collapsePanel={noOp}
       membersCloseRef={useRef<HTMLButtonElement>(null)}
       error={error}
       setError={setError}

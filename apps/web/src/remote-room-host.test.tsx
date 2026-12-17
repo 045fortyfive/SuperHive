@@ -162,6 +162,7 @@ function host(overrides: Partial<RemoteRoomHostProps> = {}): RemoteRoomHostProps
       setMembersCollapsed: noop,
       panelWidths: { rooms: 240, members: 280, preview: 480 },
       resizePanel: noop,
+      collapsePanel: noop,
       membersCloseRef: { current: null },
       dismissNotificationPrompt: noop,
       ensureNotificationPermission: async () => false,
