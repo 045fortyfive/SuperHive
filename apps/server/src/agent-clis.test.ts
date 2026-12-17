@@ -1489,6 +1489,45 @@ describe("broken CLIs and API key billing, same in 接入 Agent and Agent 运行
 });
 
 describe("AgentCliManager upgrade", () => {
+  it("leaves app-owned CLIs to their host apps, including symlinks in Homebrew bin", async () => {
+    const codex =
+      "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex";
+    const dsh = "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh";
+    const link = "/opt/homebrew/bin/dsh";
+    const fetchJson = vi.fn(async (url: string) => ({ latest: "99.0.0", url }));
+    const clis = new AgentCliManager({
+      platform: "darwin",
+      home: "/nonexistent",
+      env: { PATH: "/usr/bin" },
+      loginPath: async () => "/opt/homebrew/bin:" + path.dirname(codex),
+      extraDirs: [],
+      isExecutable: (file) => [codex, link].includes(file),
+      realpath: (file) => (file === link ? dsh : file),
+      runProbe: async () => ({ code: 0, stdout: "0.178.0-alpha.5", stderr: "" }),
+      fetchJson,
+    });
+    const list = await clis.list();
+    for (const tool of ["codex", "dsh"] as const) {
+      const info = list.find((i) => i.tool === tool)!;
+      expect(info.installations[0]).toMatchObject({
+        source: "app",
+        realPath: tool === "codex" ? codex : dsh,
+      });
+      expect(info).toMatchObject({
+        status: "ok",
+        latest: null,
+        updateAvailable: false,
+        plan: { kind: "manual" },
+      });
+      await expect(clis.start(tool, "upgrade", "stale")).rejects.toMatchObject({
+        code: "AGENT_CLI_NOT_UPGRADABLE",
+      });
+    }
+    expect(
+      fetchJson.mock.calls.some(([url]) => /(@openai%2fcodex|@deepseek-ai%2fdsh)/i.test(url)),
+    ).toBe(false);
+  });
+
   async function setup(
     options: {
       upgradeTimeoutMs?: number;
