@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import type { Attachment, WorkspaceChangeStatus, WorkspaceRawUrl } from "@superhive/protocol";
+import type { WorkspaceChangeStatus, WorkspaceRawUrl } from "@superhive/protocol";
 import { Lightbox } from "./attachments";
 import { t } from "./i18n";
 import { OfficePreview } from "./office-preview/office-preview";
@@ -387,7 +387,7 @@ export function MediaView({
       )}
       {zoomed && raw.data && (
         <Lightbox
-          images={[{ id: `workspace:${path}`, name, size: raw.data.size } as unknown as Attachment]}
+          images={[{ id: `workspace:${path}`, name }]}
           index={0}
           base=""
           token={undefined}

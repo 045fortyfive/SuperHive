@@ -323,14 +323,25 @@ export function ComposerAttachments({
   onRemove: (localId: string) => void;
   onRetry: (localId: string) => void;
 }) {
+  const [openId, setOpenId] = useState<string>();
   if (items.length === 0) return null;
+  const images = items.flatMap(({ localId, name, previewUrl }) =>
+    previewUrl ? [{ id: localId, name, src: previewUrl }] : [],
+  );
+  const index = images.findIndex((image) => image.id === openId);
   return (
     <ul className="composer-attachments" aria-label={t("待发送的附件")}>
       {items.map((item) => (
         <Tooltip key={item.localId} content={item.error ?? item.name}>
           <li className={`composer-attachment ${item.status}${item.previewUrl ? " image" : ""}`}>
             {item.previewUrl ? (
-              <img src={item.previewUrl} alt={item.name} />
+              <Pressable
+                className="composer-attachment-preview"
+                onClick={() => setOpenId(item.localId)}
+                aria-label={t("查看图片 {0}", { 0: item.name })}
+              >
+                <img src={item.previewUrl} alt={item.name} />
+              </Pressable>
             ) : (
               <span className="composer-attachment-icon">
                 <FileGlyph kind={item.attachment?.kind ?? "pending"} />
@@ -377,6 +388,17 @@ export function ComposerAttachments({
           </li>
         </Tooltip>
       ))}
+      {index >= 0 && (
+        <Lightbox
+          images={images}
+          index={index}
+          src={images[index]!.src}
+          base=""
+          token={undefined}
+          onIndex={(next) => setOpenId(images[next]!.id)}
+          onClose={() => setOpenId(undefined)}
+        />
+      )}
     </ul>
   );
 }
@@ -1196,9 +1218,9 @@ export function wheelZoomFactor(event: Pick<WheelEvent, "deltaY" | "deltaMode" |
   return Math.exp(step);
 }
 
-/**
- * 图片查看器：同一条消息（或产物面板里）的多张图用 ← → 切换；滚轮 / 触控板捏合（以指针为中心、按滚动量平滑缩放）、+ / -、双击缩放，放大后可拖动，0 复位；Esc 关闭。
- */
+type LightboxImage = Pick<Attachment, "id" | "name">;
+
+/** 图片查看器：← → 切图，滚轮、捏合、+ / - 或双击缩放，放大后可拖动，0 复位，Esc 关闭。 */
 export function Lightbox({
   images,
   index,
@@ -1209,15 +1231,15 @@ export function Lightbox({
   actions,
   src,
 }: {
-  images: Attachment[];
+  images: LightboxImage[];
   index: number;
   base: string;
   token: string | undefined;
   onIndex: (index: number) => void;
   onClose: () => void;
   /** 工具栏右侧的额外按钮（产物面板放「下载」「定位到消息」） */
-  actions?: (current: Attachment) => ReactNode;
-  /** 直接给出图片地址（工作区面板的临时链接），不按附件 id 去取 */
+  actions?: (current: LightboxImage) => ReactNode;
+  /** 待发图片或工作区文件已有预览地址时，不按附件 id 拉取。 */
   src?: string;
 }) {
   const current = images[index]!;

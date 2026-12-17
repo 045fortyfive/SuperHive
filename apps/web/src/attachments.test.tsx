@@ -148,6 +148,28 @@ describe("附件上传队列", () => {
 });
 
 describe("待发附件", () => {
+  it("点击待发缩略图可预览本地原图、切换图片并关闭，保留附件", () => {
+    const items: QueuedAttachment[] = ["a.png", "b.png"].map((name) => ({
+      localId: name,
+      file: new File(["x"], name, { type: "image/png" }),
+      name,
+      size: 1,
+      status: "done",
+      progress: 1,
+      previewUrl: `blob:${name}`,
+    }));
+    const onRemove = vi.fn();
+    render(<ComposerAttachments items={items} onRemove={onRemove} onRetry={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "查看图片 b.png" }));
+    const viewer = screen.getByRole("dialog", { name: "b.png" });
+    expect(within(viewer).getByRole("img").getAttribute("src")).toBe("blob:b.png");
+    fireEvent.keyDown(window, { key: "ArrowLeft" });
+    expect(within(viewer).getByRole("img").getAttribute("src")).toBe("blob:a.png");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(onRemove).not.toHaveBeenCalled();
+  });
+
   it("显示进度、失败原因，可移除与重试", () => {
     const onRemove = vi.fn();
     const onRetry = vi.fn();
