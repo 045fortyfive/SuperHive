@@ -42,7 +42,9 @@ jobs:
       - name: Build Windows installer and update package
         run: pnpm --filter @superhive/desktop exec node scripts/forge.mjs make --arch x64 --targets @electron-forge/maker-squirrel
 
-      - name: Collect and checksum release assets
+      - name: Check packaged Bee, upgrades and repeated restarts before collecting assets
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: pnpm --filter @superhive/desktop release-assets
 
       - uses: actions/upload-artifact@v4

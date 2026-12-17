@@ -1,4 +1,5 @@
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -116,6 +117,44 @@ describe("forge config", () => {
 });
 
 describe("scripts/release-assets.mjs", () => {
+  it("用上一正式版做升级测试，校验本地缓存，不能跳过缺包的版本", async () => {
+    const { pathToFileURL } = await import("node:url");
+    const script = pathToFileURL(path.join(desktopDir, "scripts/release-assets.mjs")).href;
+    type Asset = { name: string; digest: string; size: number };
+    const { previousAsset, matchesAsset } = (await import(script)) as {
+      previousAsset: (releases: unknown[], platform: string, candidate: string) => Asset;
+      matchesAsset: (file: string, asset: Asset) => Promise<boolean>;
+    };
+    const file = path.join(desktopDir, "package.json");
+    const bytes = readFileSync(file);
+    const digest = "sha256:" + createHash("sha256").update(bytes).digest("hex");
+    const name = "SuperHive-darwin-arm64-0.9.10.zip";
+    const asset = { name, digest, size: bytes.length };
+    const releases = [
+      { tag_name: "v0.9.9" },
+      { tag_name: "v0.9.12", draft: true },
+      { tag_name: "v0.9.11", prerelease: true },
+      { tag_name: "v0.9.13" },
+      { tag_name: "v0.9.14" },
+      { tag_name: "v0.9.10", assets: [asset, { ...asset, name: "SuperHive-0.9.10-full.nupkg" }] },
+    ];
+    expect(previousAsset(releases, "darwin", "0.9.13")).toEqual({ ...asset, version: "0.9.10" });
+    expect(previousAsset(releases, "win32", "0.9.13").name).toBe("SuperHive-0.9.10-full.nupkg");
+    expect(() =>
+      previousAsset([...releases, { tag_name: "v0.9.12", assets: [] }], "darwin", "0.9.13"),
+    ).toThrow(/缺少/);
+    expect(() =>
+      previousAsset(
+        [{ tag_name: "v0.9.10", assets: [{ ...asset, digest: null }] }],
+        "darwin",
+        "0.9.13",
+      ),
+    ).toThrow(/SHA-256/);
+    expect(await matchesAsset(file, asset)).toBe(true);
+    expect(await matchesAsset(file, { ...asset, size: bytes.length - 1 })).toBe(false);
+    expect(await matchesAsset(file, { ...asset, digest: "sha256:" + "0".repeat(64) })).toBe(false);
+  });
+
   it("收集的文件名和客户端认的更新包一致", async () => {
     const { pathToFileURL } = await import("node:url");
     const { macZipName, nupkgName, assetPattern } = await import("./update-check.js");

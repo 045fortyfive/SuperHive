@@ -22,8 +22,11 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
+  statSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -91,6 +94,88 @@ function sha256(file) {
   });
 }
 
+/** 标签构建和 GitHub Release 创建并行。只选比候选版低的正式版，防止同版互测。 */
+export function previousAsset(releases, platformName, candidate) {
+  const compare = (a, b) => a.localeCompare(b, "en", { numeric: true });
+  const previous = releases
+    .filter(
+      (r) =>
+        !r.draft &&
+        !r.prerelease &&
+        /^v\d+\.\d+\.\d+$/.test(r.tag_name) &&
+        compare(r.tag_name, "v" + candidate) < 0,
+    )
+    .sort((a, b) => compare(b.tag_name, a.tag_name))[0];
+  if (!previous) throw new Error("GitHub 没有找到早于候选版的正式版");
+  const ver = previous.tag_name.slice(1);
+  const [file] = expectedAssets(platformName, ver).find(([name]) => /\.(zip|nupkg)$/.test(name));
+  const asset = previous.assets.find((a) => a.name === path.basename(file));
+  if (!asset || !/^sha256:[0-9a-f]{64}$/.test(asset.digest) || !(asset.size > 0))
+    throw new Error(`上一正式版 ${ver} 缺少更新包或 SHA-256`);
+  return { version: ver, name: asset.name, size: asset.size, digest: asset.digest };
+}
+
+export async function matchesAsset(file, asset) {
+  return (
+    existsSync(file) &&
+    statSync(file).size === asset.size &&
+    `sha256:${await sha256(file)}` === asset.digest
+  );
+}
+
+async function getPrevious() {
+  const repo = "wangrongding/SuperHive";
+  const releases = JSON.parse(
+    execFileSync(
+      "gh",
+      [
+        "api",
+        `repos/${repo}/releases?per_page=30`,
+        "--jq",
+        "[.[] | {tag_name, draft, prerelease, assets: [.assets[] | {name, size, digest}]}]",
+      ],
+      { encoding: "utf8", timeout: 60_000 },
+    ),
+  );
+  const asset = previousAsset(releases, platform, version);
+  const cache = path.join(desktopDir, ".cache", "release");
+  const archive = path.join(cache, asset.name);
+  for (const file of [
+    process.env.SUPERHIVE_PREVIOUS_ARCHIVE,
+    path.join(desktopDir, "out/release", asset.version, asset.name),
+    archive,
+  ]) {
+    if (file && (await matchesAsset(file, asset)))
+      return { archive: path.resolve(file), version: asset.version };
+  }
+  mkdirSync(cache, { recursive: true });
+  const partial = archive + ".partial";
+  try {
+    execFileSync(
+      "gh",
+      [
+        "release",
+        "download",
+        "v" + asset.version,
+        "--repo",
+        repo,
+        "--pattern",
+        asset.name,
+        "--output",
+        partial,
+        "--clobber",
+      ],
+      { stdio: "inherit", timeout: 600_000 },
+    );
+    if (!(await matchesAsset(partial, asset)))
+      throw new Error(`${asset.name} 和 GitHub 校验和不一致`);
+    renameSync(partial, archive);
+  } finally {
+    rmSync(partial, { force: true });
+  }
+  return { archive, version: asset.version };
+}
+
 async function main() {
   const assets = expectedAssets(platform, version);
   if (!assets.length) {
@@ -118,16 +203,38 @@ async function main() {
     }
     console.log("Mac：dmg 和 zip 里的 .app 都已签名、公证，Gatekeeper 放行");
   }
-  const outDir = path.join(desktopDir, "out/release", version);
-  rmSync(outDir, { recursive: true, force: true });
-  mkdirSync(outDir, { recursive: true });
+  if (platform !== process.platform) throw new Error("需要在目标平台上运行成品检查");
+  const previous = await getPrevious();
+  const outRoot = path.join(desktopDir, "out/release");
+  const outDir = path.join(outRoot, version);
+  mkdirSync(outRoot, { recursive: true });
+  const staged = mkdtempSync(path.join(outRoot, ".check-"));
   const names = [];
-  for (const [file] of assets) {
-    const name = path.basename(file);
-    const dest = path.join(outDir, name);
-    copyFileSync(path.join(make, file), dest);
-    names.push(name);
-    console.log(`${await sha256(dest)}  ${name}`);
+  try {
+    for (const [file] of assets) {
+      const name = path.basename(file);
+      const dest = path.join(staged, name);
+      copyFileSync(path.join(make, file), dest);
+      names.push(name);
+      console.log(`${await sha256(dest)}  ${name}`);
+    }
+    console.info(`检查成品，上一正式版 ${previous.version} → ${version}`);
+    const cli = createRequire(import.meta.url).resolve("@playwright/test/cli");
+    execFileSync(process.execPath, [cli, "test", "test/release.spec.ts"], {
+      cwd: desktopDir,
+      stdio: "inherit",
+      env: {
+        ...process.env,
+        SUPERHIVE_RELEASE_DIR: staged,
+        SUPERHIVE_RELEASE_VERSION: version,
+        SUPERHIVE_PREVIOUS_ARCHIVE: previous.archive,
+        SUPERHIVE_PREVIOUS_VERSION: previous.version,
+      },
+    });
+    rmSync(outDir, { recursive: true, force: true });
+    renameSync(staged, outDir);
+  } finally {
+    rmSync(staged, { recursive: true, force: true });
   }
   console.log(`\n已收集到 ${path.relative(process.cwd(), outDir) || "."}`);
   console.log("确认无误后上传（会覆盖同名文件）：");

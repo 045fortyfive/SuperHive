@@ -383,7 +383,7 @@ function runApp(): void {
   /** 窗口里的 Hive 是自己起的还是连上已有的：状态栏写明 */
   let serverInfo: ServerInfo | undefined;
   let quitting = false;
-  let shutdownDone = false;
+  let shutdownPhase: "idle" | "cleanup" | "quit" = "idle";
   const dataDir = superhiveHome();
 
   // ---------- 终端 ----------
@@ -1992,6 +1992,7 @@ function runApp(): void {
 
   /** 在对方 origin 下的一页里跑一段脚本（隔离的脚本环境，对方页面改不了 localStorage 这些）；出任何问题都回 undefined */
   async function inRemoteStoragePage(origin: string, script: string): Promise<unknown> {
+    if (quitting) return undefined;
     const view = new WebContentsView({
       // javascript: false：对方回什么页面都不跑它的脚本（粘贴链接、链接唤起时还没点「加入」就会来这一趟）；
       // 主进程在隔离的脚本环境里跑的这一段不受影响
@@ -2528,6 +2529,7 @@ function runApp(): void {
   }
 
   function showMainWindow(): void {
+    if (quitting) return;
     const window = mainWindow;
     if (!window || window.isDestroyed()) return;
     startHidden = false;
@@ -2588,6 +2590,7 @@ function runApp(): void {
   /** 正在起的自带 Server（接管别人起的到一半、刚开机）：退出应用时等它起完再停，别留下没人管的 */
   let startingOwned: Promise<OwnedServer> | undefined;
   async function launchOwned(port: number, host?: string): Promise<OwnedServer> {
+    if (quitting) throw new Error("SuperHive is quitting");
     const starting = startServer({
       fork,
       serverEntry: path.join(superhiveRoot, "dist", "server", "index.js"),
@@ -3019,7 +3022,7 @@ function runApp(): void {
   let booting = false;
   /** 起（或连上）本机 Hive，再在主窗口里加载网页；出错时停在加载画面上，点「重试」再来一遍 */
   async function boot(): Promise<void> {
-    if (booting) return;
+    if (booting || quitting) return;
     booting = true;
     if (!mainWindow || mainWindow.isDestroyed()) mainWindow = createMainWindow();
     const window = mainWindow;
@@ -3029,11 +3032,11 @@ function runApp(): void {
     clearInterval(externalTimer);
     try {
       const origin = await connect((phase) => splash?.controller.setPhase(phase));
-      if (window.isDestroyed()) return;
+      if (quitting || window.isDestroyed()) return;
       openHive(window, origin);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      if (!window.isDestroyed()) failSplash(window, reason);
+      if (!quitting && !window.isDestroyed()) failSplash(window, reason);
     } finally {
       booting = false;
       refreshTray();
@@ -3611,32 +3614,78 @@ function runApp(): void {
     noteBackground();
   }
 
+  // 只记阶段和数量，页面地址、命令行、异常原文都可能有口令。
+  function quitLog(message: string): void {
+    appendLogLine(path.join(app.getPath("userData"), "quit.log"), `pid=${process.pid} ${message}`);
+  }
+
   /** 真退出：收掉终端、别人的页面，停掉自带的 Hive，再退出应用 */
   function shutdown(): void {
-    if (shutdownDone) return;
+    if (shutdownPhase !== "idle") return;
     quitting = true;
-    shutdownDone = true;
+    shutdownPhase = "cleanup";
+    quitLog(
+      `cleanup reason=${quitReason} server=${owned ? "owned" : startingOwned ? "starting" : "none"}`,
+    );
+    // 一项清理失败也不能跳过停 Server，或把应用留在无法再退出的状态。
+    const clean = (name: string, action: () => void) => {
+      try {
+        action();
+      } catch {
+        quitLog(`cleanup failed: ${name}`);
+      }
+    };
     // 新版已经准备好：起替换脚本（Mac），等这个进程退出后换上新版本
-    installer?.onQuit();
-    gate?.dispose();
-    pagePrompts.dispose();
-    terminals.disposeAll();
+    clean("installer", () => installer?.onQuit());
+    clean("gate", () => gate?.dispose());
+    clean("prompts", () => pagePrompts.dispose());
+    clean("terminals", () => terminals.disposeAll());
     // 别人的页面（嵌在主窗口里的、单独的窗口）和右下角那一页先收掉：实测留着它们到真正退出那一刻，
     // 主进程在 will-quit 之后卡住不退（不发 quit，进程一直挂着）
-    for (const origin of [...embeds.keys()]) destroyEmbed(origin);
-    destroyCornerDock();
-    for (const window of [...remoteWindows.values()]) if (!window.isDestroyed()) window.destroy();
+    for (const origin of [...embeds.keys()]) clean("embed", () => destroyEmbed(origin));
+    clean("dock", destroyCornerDock);
+    clean("splash", removeSplash);
+    for (const id of [...storageProbes.keys()])
+      clean("storage", () => allWebContents.fromId(id)?.close());
+    for (const window of [...remoteWindows.values()])
+      if (!window.isDestroyed()) clean("remote", () => window.destroy());
     clearTimeout(updateTimer);
     clearInterval(externalTimer);
-    if (tray && !tray.isDestroyed()) tray.destroy();
+    if (tray && !tray.isDestroyed()) clean("tray", () => tray?.destroy());
     tray = undefined;
     const server = owned;
     owned = undefined;
     // 自带的 Server 还在起（接管别人起的到一半、刚开机）：等它起完再停，不然留下一个没人管的进程
     void (async () => {
-      const current = server ?? (await startingOwned?.catch(() => undefined));
-      await current?.stop().catch(() => undefined);
-    })().finally(() => app.quit());
+      const current = server ?? (await startingOwned);
+      if (current) {
+        quitLog("stopping server");
+        await current.stop({ onTimeout: () => quitLog("server stop timeout") });
+      }
+    })()
+      .catch(() => quitLog("server startup or stop failed"))
+      // SIGTERM 从原生代码进入 before-quit。没有自带 Server 时，Promise 的微任务会在
+      // preventDefault 生效前重入 app.quit()，关完窗口只发 window-all-closed，进程留着不退。
+      // 必须等这一轮事件返回，再发第二次退出请求。
+      .finally(() => setImmediate(finishQuit));
+  }
+
+  function finishQuit(): void {
+    shutdownPhase = "quit";
+    quitLog("app.quit");
+    // 等人确认、等 Server 落盘期间绝不强退。这里只防窗口阻止关闭或 Electron 关窗后没退。
+    const timer = setTimeout(() => {
+      quitLog(
+        `app.quit timeout windows=${BrowserWindow.getAllWindows().length} pages=${allWebContents.getAllWebContents().length}`,
+      );
+      app.exit(1);
+    }, 5_000);
+    app.once("will-quit", () => quitLog("will-quit"));
+    app.once("quit", () => {
+      clearTimeout(timer);
+      quitLog("quit");
+    });
+    app.quit();
   }
 
   // ---------- 生命周期 ----------
@@ -3653,11 +3702,9 @@ function runApp(): void {
   // 只有关机、注销（systemQuit）和更新重启（quitReason 为 "update"）不问。测试要退出时得点「退出并停止 Hive」，
   // 见 test/packaged.smoke.ts
   app.on("before-quit", (event) => {
-    if (shutdownDone) {
-      quitting = true;
-      return;
-    }
+    if (shutdownPhase === "quit") return;
     event.preventDefault();
+    if (shutdownPhase === "cleanup") return;
     // 关机、注销被取消了（别的程序拦下、人点了取消）：之后人自己退出照样先问
     quitReason = currentQuitReason(quitReason, systemQuitAt, Date.now());
     // 已经在问「退出后 Hive 会停止」：问题可能在被关掉（藏起来）的窗口里，亮出来，不然再点退出也没反应
@@ -3679,7 +3726,7 @@ function runApp(): void {
           quitAsking = false;
         }
         // 等人回答的时候系统要关机了、或者开始更新重启：已经退了（systemQuit），或者不再按人的回答拦着
-        if (shutdownDone) return;
+        if (shutdownPhase !== "idle") return;
         if (!ok && quitReason === "user") {
           stayInBackground();
           return;

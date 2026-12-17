@@ -494,7 +494,7 @@ export type OwnedServer = {
   child: ServerChild;
   exited: Promise<number>;
   /** handover：换代重启，本机 Agent 交给下一个 Server 接管，不下线 */
-  stop(options?: { handover?: boolean }): Promise<void>;
+  stop(options?: { handover?: boolean; onTimeout?: () => void }): Promise<void>;
 };
 
 /**
@@ -644,6 +644,7 @@ export async function stopServer(options: {
   statePath: string;
   timeoutMs?: number;
   handover?: boolean;
+  onTimeout?: () => void;
 }): Promise<void> {
   const { state } = options;
   let done = false;
@@ -662,8 +663,17 @@ export async function stopServer(options: {
     }).catch(() => undefined);
   }
   const timeout = options.timeoutMs ?? 10_000;
-  await Promise.race([options.exited, new Promise((resolve) => setTimeout(resolve, timeout))]);
-  if (!done) options.child.kill();
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([
+    options.exited,
+    new Promise((resolve) => {
+      timer = setTimeout(resolve, timeout);
+    }),
+  ]).finally(() => clearTimeout(timer));
+  if (!done) {
+    options.child.kill();
+    options.onTimeout?.();
+  }
   // 只删自己写的那份记录：期间别人重启过就不动
   removeStateIf(options.statePath, state.instanceId);
 }

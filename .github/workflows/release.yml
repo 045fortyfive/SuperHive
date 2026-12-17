@@ -59,14 +59,18 @@ jobs:
       - run: pnpm lint
       - run: pnpm test
 
-      - name: 打包检查
+      - name: 干净安装并检查将要发布的 npm 包
         working-directory: packages/superhive
-        run: npm pack --dry-run
+        run: |
+          npm pack --pack-destination "$RUNNER_TEMP"
+          package="$RUNNER_TEMP/superhive-$(node -p 'require("./package.json").version').tgz"
+          node scripts/check-packed.mjs "$package"
+          echo "CHECKED_PACKAGE=$package" >> "$GITHUB_ENV"
 
       - name: 发布到 npm
         if: github.event_name == 'push' || inputs.dry_run == false
         working-directory: packages/superhive
-        run: npm publish --access public
+        run: npm publish "$CHECKED_PACKAGE" --access public
 
       - name: 创建 GitHub Release
         if: github.event_name == 'push'

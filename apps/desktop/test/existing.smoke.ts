@@ -3,7 +3,7 @@
  */
 import { _electron as electron, expect, test } from "@playwright/test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { desktopDir, serverAlive } from "./flows.js";
@@ -24,34 +24,47 @@ test("connects to the Hive that hive start is already running", async () => {
   );
   try {
     expect(await serverAlive(port)).toBe(true);
-    const app = await electron.launch({
-      args: [path.join(desktopDir, ".stage/app")],
-      // 首选端口故意给另一个：要按 server.json 找到 hive start 起的那个
-      env: {
-        ...env,
-        SUPERHIVE_DESKTOP_DATA_DIR: dataDir,
-        SUPERHIVE_DESKTOP_PORT: String(port + 1),
-      } as Record<string, string>,
-    });
-    let url = "";
-    await expect
-      .poll(
-        () => {
-          url =
-            app
-              .windows()
-              .find((win) => win.url().startsWith("http://127.0.0.1:"))
-              ?.url() ?? "";
-          return url;
-        },
-        { timeout: 60_000 },
-      )
-      .not.toBe("");
-    expect(new URL(url).port).toBe(String(port));
-    expect(await serverAlive(port + 1)).toBe(false);
-    await app.close();
-    // 不是桌面端起的，退出时不停
-    expect(await serverAlive(port)).toBe(true);
+    const launch = () =>
+      electron.launch({
+        args: [path.join(desktopDir, ".stage/app"), "--deny-permission-prompts"],
+        // 首选端口故意给另一个：要按 server.json 找到 hive start 起的那个
+        env: {
+          ...env,
+          SUPERHIVE_DESKTOP_DATA_DIR: dataDir,
+          SUPERHIVE_DESKTOP_PORT: String(port + 1),
+        } as Record<string, string>,
+      });
+    for (const block of [false, true]) {
+      const app = await launch();
+      const child = app.process();
+      const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+      try {
+        await expect
+          .poll(
+            () => app.windows().some((win) => win.url().startsWith(`http://127.0.0.1:${port}/`)),
+            { timeout: 60_000 },
+          )
+          .toBe(true);
+        expect(await serverAlive(port + 1)).toBe(false);
+        if (block) {
+          // 故意让 Electron 关完窗口却不退出，验证兜底有明确日志、退出码不同。
+          await app.evaluate(({ app }) => {
+            app.once("will-quit", (event) => event.preventDefault());
+          });
+        }
+        // Windows 上 child.kill 会直接杀掉进程。Mac 必须发真实信号，app.close() 复现不了重入问题。
+        if (process.platform === "win32")
+          await app.evaluate(({ app }) => app.quit()).catch(() => undefined);
+        else child.kill("SIGTERM");
+        await expect.poll(() => child.exitCode, { timeout: 12_000 }).toBe(block ? 1 : 0);
+        const log = readFileSync(path.join(dataDir, "desktop-user-data", "quit.log"), "utf8");
+        expect(log.includes("app.quit timeout")).toBe(block);
+        expect(await serverAlive(port)).toBe(true);
+      } finally {
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+        await exited;
+      }
+    }
   } finally {
     execFileSync(process.execPath, [cli, "stop", "--data-dir", dataDir], { env, stdio: "ignore" });
     rmSync(dataDir, { recursive: true, force: true });
