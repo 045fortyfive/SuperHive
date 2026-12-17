@@ -7,9 +7,15 @@
   position: relative;
 }
 
+/*
+ * 房间栏的把手一半伸进对话区：三栏平时都不自成一层（view-transition-name 只在动画期间挂，见 shell.css 动效那段），
+ * 这个 z-index 直接和对话区里的东西比。要高过铺满对话区的终端（terminal.css 里 z-index: 5）、
+ * 用本机界面画的别人的房间（remote-native-room.css 里 z-index: 1），
+ * 低过盖满窗口的面板、弹窗（代码 / 产物 60 起，文件预览、图片查看器 1000）
+ */
 .panel-resizer {
   position: absolute;
-  z-index: 5;
+  z-index: 6;
   top: 0;
   bottom: 0;
   width: 8px;

@@ -2149,19 +2149,21 @@ body.room-dragging * {
 }
 
 /*
- * 展开 / 收起左右侧栏（见 App.tsx 的 animateLayout，用 View Transitions）：侧栏从边上滑入滑出，
- * 对话区平滑变宽变窄。对话区只用新画面、按左上角对齐裁切，不做新旧交叉淡化，文字不会被拉伸变形
+ * 展开 / 收起左右侧栏（见 ui-utils.ts 的 animateLayout，用 View Transitions）：侧栏从边上滑入滑出，
+ * 对话区平滑变宽变窄。对话区只用新画面、按左上角对齐裁切，不做新旧交叉淡化，文字不会被拉伸变形。
+ * 名字只在动画期间挂（根元素带 data-layout-transition）：有名字的元素各自成一层，平时也挂着的话，
+ * 后画的对话区会盖住房间栏分隔线伸进来的那 4px，鼠标对准线中间抓空（panel-resizer.css 的 .panel-resizer.rooms）
  */
 @media (min-width: 1101px) {
-  .rooms-panel {
+  :root[data-layout-transition] .rooms-panel {
     view-transition-name: rooms-panel;
   }
 
-  .chat-panel {
+  :root[data-layout-transition] .chat-panel {
     view-transition-name: chat-panel;
   }
 
-  .members-panel {
+  :root[data-layout-transition] .members-panel {
     view-transition-name: members-panel;
   }
 }
