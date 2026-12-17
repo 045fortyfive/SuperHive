@@ -361,6 +361,21 @@ describe("StatusBar", () => {
     expect(props.hide).toHaveBeenCalled();
   });
 
+  it("最右边的「导览」从头重看界面导览；没给 replayTour 时不出", () => {
+    const props = renderBar({ replayTour: vi.fn() });
+    const replay = screen.getByRole("button", { name: "重新看一遍界面导览" });
+    expect(replay.textContent).toContain("导览");
+    // 排在「通知 · 发送 · 外观」后面，是状态栏右边最后一项
+    const end = replay.closest(".status-bar-group.end");
+    expect(end?.lastElementChild).toBe(replay);
+    fireEvent.click(replay);
+    expect(props.replayTour).toHaveBeenCalledTimes(1);
+
+    cleanup();
+    renderBar();
+    expect(screen.queryByRole("button", { name: "重新看一遍界面导览" })).toBeNull();
+  });
+
   it("菜单里 ↓ 在选项之间移动", () => {
     renderBar();
     fireEvent.click(screen.getByRole("button", { name: "消息通知" }));

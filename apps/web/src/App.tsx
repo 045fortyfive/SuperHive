@@ -214,6 +214,7 @@ import type { LoadingStatus } from "./loading-status";
 import { Button, IconButton } from "./button";
 import { StatusBar } from "./status-bar";
 import { UpdateCorner } from "./update-corner";
+import { useMainTour } from "./tour";
 import { TelemetryNotice, configureTelemetryReporter, reportTelemetryLocale } from "./telemetry";
 import { Pressable } from "./pressable";
 import {
@@ -2014,6 +2015,24 @@ export function App({
     return localizeServerPayload((await response.json()) as FeedbackDiagnostics);
   }, [authToken, base]);
 
+  // 主界面导览（tour.ts）：首屏到了、第一次用的清单做完或关掉之后自动出一次；状态栏最右边的「导览」随时重看。
+  // 沙箱预览、嵌在别人桌面端里、右边放着别人的房间时不自动出
+  const mainTour = useMainTour({
+    base,
+    token: authToken,
+    role: guest ? "guest" : isOwner ? "owner" : undefined,
+    serverSeen: meta?.toursSeen,
+    ready:
+      Boolean(username && meta) &&
+      room.messagesLoaded &&
+      !showOnboarding &&
+      !meta?.sandbox &&
+      !embedded &&
+      !remoteShown &&
+      !nativeRemote,
+    reduceMotion,
+  });
+
   // 首屏：消息快照到了，或者停在填用户名的页面上，就收起启动加载画面
   useAppReady(!username || room.messagesLoaded);
   const loadingStatus: LoadingStatus = {
@@ -3622,6 +3641,7 @@ export function App({
           setInterfaceDensity={setInterfaceDensity}
           localePreference={localePreference}
           hide={() => setStatusBarVisible(false)}
+          replayTour={mainTour.start}
         />
       )}
       {dockedPreview?.popped && (
@@ -4174,8 +4194,13 @@ export function App({
             role: guest ? "guest" : isOwner ? "owner" : undefined,
             hiveVersion: meta?.version ?? meta?.feedback?.version,
             ownerPending: meta?.whatsNew,
-            // 第一次用（首次引导还在）不出；沙箱不出
-            suppressed: Boolean(meta?.sandbox) || showOnboarding || meta?.onboarding === "pending",
+            // 第一次用（首次引导还在）不出；沙箱不出；界面导览马上要出、正在看时先让位，看完再出
+            suppressed:
+              Boolean(meta?.sandbox) ||
+              showOnboarding ||
+              meta?.onboarding === "pending" ||
+              mainTour.upcoming ||
+              mainTour.active,
           }}
         />
         <TelemetryNotice

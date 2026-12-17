@@ -86,6 +86,7 @@ import {
   setImRoomRequestSchema,
   submitImLoginCodeRequestSchema,
   updateOnboardingRequestSchema,
+  tourSeenRequestSchema,
   whatsNewSeenRequestSchema,
   parseVersion,
   releasePageUrl,
@@ -196,6 +197,7 @@ import { WhatsNew } from "./whats-new.js";
 import { hostBypassesProxy, proxiedFetch, type ProxyTarget } from "./proxy-fetch.js";
 import { OwnerDevices, isOwnerDeviceToken } from "./owner-devices.js";
 import { Onboarding } from "./onboarding.js";
+import { Tours } from "./tours.js";
 import {
   OWNER_PASSWORD_MAX,
   OWNER_PASSWORD_MIN,
@@ -7749,6 +7751,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     database,
     hasImConnections: () => imHub.listAll().length > 0,
   });
+  /** 界面导览房主看过哪几段：按 Hive 记，换设备不再自动出（见 tours.ts） */
+  const tours = new Tours(database);
   /** 更新后右下角的「已更新到 x」卡片房主这边出不出：按 Hive 记，第一次用不出（见 whats-new.ts）；沙箱不出 */
   const whatsNew = sandbox
     ? undefined
@@ -8721,6 +8725,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
               onboarding: onboarding.state(),
               // 更新后右下角「已更新到 x」卡片：房主还没看过的这一版，同样按 Hive 记
               ...(whatsNew?.pending() ? { whatsNew: whatsNew.pending() } : {}),
+              // 看过的界面导览：同样按 Hive 记，换设备不再自动出
+              toursSeen: tours.seen(),
               // 其他设备上的登录只拿到自己的设备令牌；接入 Agent 的命令要在 Server 所在电脑上复制
               ...(token === joinToken
                 ? {
@@ -8743,6 +8749,18 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     if (!parsed.success)
       return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
     return { onboarding: onboarding.finish() };
+  });
+
+  /**
+   * 房主看完或跳过了一段界面导览：记在 Hive 上，之后换设备、换浏览器登录不再自动出（状态栏的「导览」照样能重看）。
+   * 只限房主；重复发没关系
+   */
+  app.put("/api/tours", async (request, reply) => {
+    if (!adminOnly(request, reply)) return reply;
+    const parsed = tourSeenRequestSchema.safeParse(request.body);
+    if (!parsed.success)
+      return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
+    return { toursSeen: tours.markSeen(parsed.data.tour) };
   });
 
   /**

@@ -19,7 +19,7 @@ The steps below use the app. With the CLI, running `hive` opens the same interfa
 
 ## Step 1: Open SuperHive and create a practice room
 
-1. Double-click SuperHive to open it. The first time, "Enter SuperHive" asks for your username. Opening it on this computer makes you the owner.
+1. Double-click SuperHive to open it. The first time, "Enter SuperHive" asks for your username. Opening it on this computer makes you the owner. A "Get started with SuperHive in N steps" checklist comes first; after you finish or skip it, a short tour highlights the room list, the message box, members and progress and a few more areas one by one, each with a line or two of explanation. Go through it or click "Skip tour". To see it again, click "Tour" at the far right of the bottom status bar.
 2. In the left sidebar, create a practice room such as `getting-started`.
 3. Don't attach a real project folder or upload private material yet. When you need to work with files later, choose a dedicated working directory in "Manage room".
 

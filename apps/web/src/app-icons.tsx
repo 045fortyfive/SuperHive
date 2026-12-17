@@ -17,6 +17,7 @@ export type IconName =
   | "check"
   | "clock"
   | "close"
+  | "compass"
   | "copy"
   | "devices"
   | "download"
@@ -147,6 +148,13 @@ export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
       </>
     ),
     close: <path d="m6 6 12 12M18 6 6 18" />,
+    // 指南针：界面导览（状态栏的「引导」）
+    compass: (
+      <>
+        <circle cx="12" cy="12" r="8.5" />
+        <path d="m15.2 8.8-1.9 4.5-4.5 1.9 1.9-4.5 4.5-1.9Z" />
+      </>
+    ),
     copy: (
       <>
         <rect x="8" y="8" width="11" height="11" rx="2" />

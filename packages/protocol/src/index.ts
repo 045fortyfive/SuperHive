@@ -2004,6 +2004,11 @@ export const metaResponseSchema = z.object({
    */
   whatsNew: z.string().min(1).max(64).optional().catch(undefined),
   /**
+   * 房主已经看过（看完或跳过）的界面导览（只返回给房主，见 TourId）。按 Hive 记：在任意一台设备上看过，
+   * 换设备、换浏览器登录都不再自动出。见 server 的 tours.ts；老 Server 没有，网页退回只按这台设备记
+   */
+  toursSeen: z.array(z.string()).max(64).optional().catch(undefined),
+  /**
    * 两台 Hive 之间用的（见 remote-rooms.ts）：Hive 的版本号（和 /health 的一样）、能力清单谁来问都给；
    * Hive ID（和附近的 SuperHive 在 mDNS 里报的同一个）只给带着有效凭证（房主、访客）来问的。老 Server 都没有；
    * 格式不对时当作没报，不让整份 meta 校验失败
@@ -2033,6 +2038,18 @@ export const updateOnboardingRequestSchema = z.object({ state: z.literal("done")
 export type UpdateOnboardingRequest = z.infer<typeof updateOnboardingRequestSchema>;
 export const onboardingResponseSchema = z.object({ onboarding: onboardingStateSchema });
 export type OnboardingResponse = z.infer<typeof onboardingResponseSchema>;
+
+/**
+ * 界面导览（把界面上的区域圈亮、挨个带着看）的编号。main：主界面那一段；以后复杂面板第一次打开时各带的几步各用一个编号。
+ * 只认小写字母、数字和连字符，最长 32
+ */
+export const tourIdSchema = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
+export type TourId = z.infer<typeof tourIdSchema>;
+/** 房主看完或跳过了一段导览（PUT /api/tours，只限房主）：记在 Hive 上，换设备、换浏览器不再自动出 */
+export const tourSeenRequestSchema = z.object({ tour: tourIdSchema });
+export type TourSeenRequest = z.infer<typeof tourSeenRequestSchema>;
+export const tourSeenResponseSchema = z.object({ toursSeen: z.array(tourIdSchema) });
+export type TourSeenResponse = z.infer<typeof tourSeenResponseSchema>;
 
 /**
  * 发给别人的链接可以用的地址（GET /api/share-urls，只给房主）：第一项是默认的（同 /api/meta 的 httpUrl）。
