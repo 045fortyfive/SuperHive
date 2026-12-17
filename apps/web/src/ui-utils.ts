@@ -39,21 +39,37 @@ export function fitSideTabs(element: HTMLDivElement | null) {
   };
 }
 
+/** 正在跑的布局动画有几个：动画期间根元素带 data-layout-transition，见 animateLayout */
+let layoutTransitions = 0;
+
 /**
  * 展开 / 收起侧栏这类布局变化：支持 View Transitions 的浏览器里让侧栏滑入滑出、对话区平滑变宽变窄，
- * 不支持或开了「减少动态效果」时直接切换
+ * 不支持或开了「减少动态效果」时直接切换。
+ *
+ * 三栏的 view-transition-name 只在动画期间挂上（根元素带 data-layout-transition，见 shell.css 动效那段）：
+ * 有这个名字的元素各自成一层，平时也挂着的话，后画的对话区会把房间栏分隔线伸进来的那 4px 盖住，抓不到。
+ * 动画接连触发时前一个会被跳过，等最后一个结束才摘掉
  */
 export function animateLayout(update: () => void) {
   const start = (
     document as Document & {
-      startViewTransition?: (callback: () => void) => unknown;
+      startViewTransition?: (callback: () => void) => { finished?: Promise<unknown> } | undefined;
     }
   ).startViewTransition;
   if (!start || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
     update();
     return;
   }
-  start.call(document, () => flushSync(update));
+  const root = document.documentElement;
+  layoutTransitions += 1;
+  root.dataset.layoutTransition = "";
+  const done = () => {
+    layoutTransitions -= 1;
+    if (layoutTransitions === 0) delete root.dataset.layoutTransition;
+  };
+  const transition = start.call(document, () => flushSync(update));
+  // 动画被跳过、回调抛错时 finished 也会落定；拿不到 finished 的实现就不等了
+  void Promise.resolve(transition?.finished).then(done, done);
 }
 
 export function moveRadioSelection(
