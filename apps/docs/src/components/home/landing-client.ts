@@ -1,11 +1,14 @@
 // 首页的交互：顶部进度条、右侧分段刻度、逐字上色、流程分段点亮、实景窗口的可交互演示、复制命令。
 // 所有滚动效果共用一个 rAF 节流的 scroll 处理；减少动态效果时只保留圆点高亮、进度条和点击类交互。
 
+import { setupBeeStudio } from "./bee-studio";
+
 const root = document.querySelector<HTMLElement>("[data-hl]");
 if (root) init(root);
 
 function init(root: HTMLElement) {
   const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
+  setupBeeStudio(root, reduce);
   const bar = root.querySelector<HTMLElement>("[data-hl-progress]");
   const statement = root.querySelector<HTMLElement>("[data-hl-statement]");
   const stagesSection = root.querySelector<HTMLElement>("[data-hl-stages]");

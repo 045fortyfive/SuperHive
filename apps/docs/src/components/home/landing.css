@@ -23,7 +23,6 @@
     "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
   --hl-paper: #292322;
   --hl-ink: #fff5df;
-  --hl-cloud: #493934;
   --hl-trail: #f2bc66;
   --hl-feelers: #edb870;
   --hl-shadow-ink: #191514;
@@ -44,7 +43,6 @@
   --hl-ok: #22704a;
   --hl-paper: #fff8e7;
   --hl-ink: #39251f;
-  --hl-cloud: #ffe6a2;
   --hl-trail: #a5612c;
   --hl-feelers: #39251f;
   --hl-shadow-ink: #f2d392;
@@ -262,26 +260,15 @@
 }
 
 .hl-studio {
-  display: block;
   width: 100%;
-  height: auto;
   pointer-events: none;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .hl-courier {
-    animation: hl-deliver 2.4s ease-in-out 2;
-  }
-
-  .hl-courier + .hl-courier {
-    animation-delay: -1.2s;
-  }
-}
-
-@keyframes hl-deliver {
-  50% {
-    transform: translateY(9px);
-  }
+.hl-studio > :not([hidden]) {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: transparent;
 }
 
 .hl-eyebrow {

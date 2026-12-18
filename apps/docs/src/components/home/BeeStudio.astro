@@ -1,134 +1,27 @@
 ---
-import Courier from "./Courier.astro";
-import HiveMark from "../../assets/hive-mark.svg";
+import bees from "../../assets/bee-studio/bees.webp";
+import cell from "../../assets/bee-studio/cell.webp";
+import hive from "../../assets/bee-studio/hive.webp";
+import poster from "../../assets/bee-studio/poster.webp";
+import { pageLang } from "../i18n";
+
+const alt =
+  pageLang(Astro.locals) === "en" ? "Three bees assembling a honeycomb" : "三只小蜜蜂一起拼搭蜂巢";
 ---
 
-<svg
-  class="hl-studio"
-  viewBox="0 0 620 480"
-  fill="none"
-  stroke="#39251f"
-  stroke-width="6"
-  stroke-linecap="round"
-  stroke-linejoin="round"
-  aria-hidden="true"
->
-  <!-- 云团、飞行轨迹与花粉 -->
-  <path
-    fill="var(--hl-cloud)"
-    stroke="none"
-    d="M107 401C29 380 17 284 92 252C60 178 142 96 218 128C249 15 442 31 455 176C517 141 594 200 562 276C632 332 558 434 469 409Z"
-  ></path>
-  <path
-    stroke="var(--hl-trail)"
-    stroke-width="3"
-    stroke-dasharray="6 10"
-    d="M54 267C6 252 3 188 50 197C87 204 46 246 27 184Q17 151 48 127M560 116C638 170 581 240 558 211C532 179 599 169 601 240Q601 265 578 279"
-  ></path>
-  <ellipse cx="310" cy="431" rx="240" ry="16" fill="var(--hl-shadow-ink)" stroke="none"></ellipse>
-  <g fill="#ffcf42" stroke-width="3.5">
-    <path d="M171 31q3 20 18 22-15 3-18 22-3-19-18-22 15-2 18-22Z"></path>
-    <path d="M75 284q3 21 19 24-16 3-19 24-4-21-20-24 16-3 20-24Z"></path>
-    <path d="M531 239q3 16 15 18-12 2-15 18-3-16-15-18 12-2 15-18Z"></path>
-    <path d="M433 52q2 13 12 15-10 2-12 15-2-13-12-15 10-2 12-15Z"></path>
-  </g>
-  <g fill="#ec9362" stroke="none">
-    <circle cx="127" cy="200" r="5"></circle><circle cx="564" cy="305" r="6"></circle>
-    <circle cx="410" cy="26" r="4"></circle><circle cx="204" cy="84" r="4"></circle>
-  </g>
-  <g class="hl-courier">
-    <svg x="15" y="38" width="156" height="141" transform="rotate(10 93 108)"
-      ><Courier task="send" /></svg
-    >
-  </g>
-  <g class="hl-courier">
-    <svg x="454" y="22" width="158" height="143" transform="rotate(-12 534 94)"
-      ><Courier left task="done" /></svg
-    >
-  </g>
-
-  <!-- 主蜂的翅膀、脚和条纹 -->
-  {
-    [false, true].map((flip) => (
-      <g transform={flip ? "translate(620 0) scale(-1 1)" : undefined}>
-        <path fill="#bbdef0" d="M244 339C155 290 91 345 142 371Q184 393 244 339Z" />
-        <path fill="#e8f9ff" d="M241 338C215 180 71 207 115 292Q139 337 241 338Z" />
-        <path stroke="white" stroke-width="10" d="M125 265q2-21 26-20" />
-        <path stroke="#a9d7ec" stroke-width="5" d="M146 289q20 21 58 31" />
-        <path fill="#53382c" d="M249 421C151 462 131 371 180 374Q205 374 249 421Z" />
-      </g>
-    ))
-  }
-  <path fill="#ffb627" d="M203 322C157 476 462 476 417 322L310 220Z"></path>
-  <path fill="#39251f" d="M209 308Q310 364 411 308L422 347Q310 399 198 347Z"></path>
-
-  <!-- 耳机、触角、脸 -->
-  <path stroke-width="26" d="M178 218C178 43 442 43 442 218"></path>
-  <path stroke="#86d5b3" stroke-width="14" d="M178 218C178 43 442 43 442 218"></path>
-  <path stroke="var(--hl-feelers)" d="M277 130Q276 68 241 47M344 130Q343 65 379 47" stroke-width="9"
-  ></path>
-  <g fill="#523329" stroke="var(--hl-feelers)" stroke-width="4">
-    <circle cx="237" cy="43" r="16"></circle><circle cx="383" cy="43" r="16"></circle>
-  </g>
-  <path d="M230 40q1-4 6-5M376 40q1-4 6-5" stroke="#c09171" stroke-width="4.5"></path>
-  <path
-    fill="#ffac24"
-    d="M176 233C172 171 222 105 288 105Q268 78 309 99Q339 73 337 107C413 119 440 178 444 233C456 369 167 371 176 233Z"
-  ></path>
-  <path
-    fill="#ffcf3f"
-    stroke="none"
-    d="M179 226C179 173 229 106 295 108Q279 86 309 103Q338 81 333 110C407 121 441 188 441 231C445 350 174 357 179 226Z"
-  ></path>
-  <path d="M226 162q13-17 39-24" stroke="#fff097" stroke-width="12"></path>
-  <circle cx="215" cy="177" r="5" stroke="none" fill="#fff097"></circle>
-  {
-    [false, true].map((flip) => (
-      <g transform={flip ? "translate(620 0) scale(-1 1)" : undefined}>
-        <rect x="150" y="191" width="48" height="85" rx="24" fill="#64bb9d" />
-        <rect x="163" y="189" width="36" height="88" rx="18" fill="#9be4be" />
-        <path stroke="#eefff6" d="M176 205v15" />
-        <ellipse cx="232" cy="251" rx="23" ry="13" fill="#ff9374" stroke="none" />
-        <path d="m223 247-4 7m16-7-4 7" stroke="#ffcbc0" stroke-width="4" />
-        <ellipse cx="252" cy="221" rx="17" ry="24" fill="#39251f" stroke="none" />
-      </g>
-    ))
-  }
-  <g fill="white" stroke="none">
-    <circle cx="247" cy="211" r="6.5"></circle><circle cx="363" cy="211" r="6.5"></circle>
-    <circle cx="257" cy="230" r="3"></circle><circle cx="373" cy="230" r="3"></circle>
-  </g>
-  <path fill="#552727" d="M286 245Q310 250 334 245C334 285 286 285 286 245Z"></path>
-  <path fill="#ff8f91" stroke="none" d="M294 261q16-9 32 0-16 23-32 0Z"></path>
-  <path d="M446 261q-4 35-61 26"></path>
-  <rect x="359" y="277" width="35" height="18" rx="9" fill="#53382c"></rect>
-
-  <!-- 电脑盖沿用站点标识 -->
-  <path fill="#f5dfbc" d="M205 326Q201 308 220 308H400Q419 308 415 326L396 420H224Z"></path>
-  <path fill="#fff9e8" stroke="none" d="M211 326Q208 315 220 315H400Q412 315 409 326L389 409H231Z"
-  ></path>
-  <path fill="#ffe397" d="m310 337 23 13v26l-23 13-23-13v-26Z" stroke="none"></path>
-  <HiveMark x="281" y="334" width="58" height="58" color="#39251f" fill="none" />
-  <rect x="192" y="411" width="236" height="20" rx="10" fill="#f4dfb8"></rect>
-  <path d="M287 420h46" stroke-width="4"></path>
-  <path stroke="#fff" stroke-width="7" d="M223 327h40"></path>
-
-  <!-- 窗边的小花 -->
-  {
-    ["translate(109 386) rotate(-14) scale(.81)", "translate(518 363) rotate(13)"].map(
-      (transform) => (
-        <g transform={transform} stroke-width="4.5">
-          <path
-            fill="#94d6a5"
-            d="M0 69V20M0 68q-42 0-45-29Q-11 37 0 68Zm0-10q2-28 29-33Q32 52 0 58Z"
-          />
-          <path
-            fill="#fffdf3"
-            d="M-13-15C-16-46 16-45 13-15C40-32 49-1 21 4C47 21 20 43 7 19C0 47-29 33-16 11C-46 17-44-21-13-15Z"
-          />
-          <circle cx="1" cy="0" r="11" fill="#ffc532" />
-        </g>
-      ),
-    )
-  }
-</svg>
+<div class="hl-studio" aria-hidden="true">
+  <img
+    src={poster.src}
+    width={poster.width}
+    height={poster.height}
+    alt={alt}
+    fetchpriority="high"
+  />
+  <canvas
+    width={poster.width}
+    height={poster.height}
+    data-bees={bees.src}
+    data-cell={cell.src}
+    data-hive={hive.src}
+    hidden></canvas>
+</div>
