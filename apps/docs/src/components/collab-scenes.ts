@@ -313,7 +313,7 @@ export const collabText = {
   en: {
     pause: "Pause demo",
     play: "Play demo",
-    chart: "Show diagram",
+    chart: "Diagram",
     roster: "Show tasks",
     board: "Board",
     ready: "Ready",
