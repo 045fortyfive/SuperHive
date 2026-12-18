@@ -9,6 +9,8 @@ import { getSiteConfig, withBase } from "../../../scripts/site-config.mjs";
 import { projectLinks, repoUrl } from "../../../scripts/project-links.mjs";
 import { landingText } from "./landing-text";
 import { runtimes } from "./runtime-logos";
+import BeeStudio from "./BeeStudio.astro";
+import Courier from "./Courier.astro";
 import "./landing.css";
 
 const { base } = getSiteConfig();
@@ -85,38 +87,40 @@ let wordIndex = 0;
 
   <!-- 首屏 -->
   <section class="hl-hero" aria-labelledby="_top">
-    <div class="hl-hero-copy">
-      <p class="hl-eyebrow">
-        <span class="hl-eyebrow-dot" aria-hidden="true"></span>
-        {t.hero.eyebrow}
-      </p>
-      <h1 id="_top" data-page-title>
-        <span class="hl-lead">{t.hero.titleLead}</span>
-        <span class="hl-title"
-          >{t.hero.titleRest}<span class="hl-caret" aria-hidden="true"></span></span
-        >
-      </h1>
-      <p class="hl-intro">{t.hero.intro}</p>
-      <!-- 普通用户默认装客户端：下载是主按钮，快速上手退成次按钮；CLI 只在下面一行小字里给入口 -->
-      <div class="hl-actions">
-        <a class="hl-btn hl-btn-primary" href={`${repoUrl}/releases/latest`} rel="noopener">
-          <svg class="hl-btn-icon" viewBox="0 0 16 16" aria-hidden="true"
-            ><path d="M8 2v8.5M4.5 7 8 10.5 11.5 7M3 13.5h10"></path></svg
-          >
-          {t.hero.download}
-        </a>
-        <a class="hl-btn hl-btn-ghost" href={to("start/quickstart/")}>
-          {t.hero.start}
-          <span aria-hidden="true">→</span>
-        </a>
+    <div class="hl-welcome">
+      <div class="hl-hero-copy">
+        <p class="hl-eyebrow">
+          <span class="hl-eyebrow-dot" aria-hidden="true"></span>
+          {t.hero.eyebrow}
+        </p>
+        <h1 id="_top" data-page-title>
+          <span class="hl-lead">{t.hero.titleLead}</span>
+          <span class="hl-title">{t.hero.titleRest}</span>
+        </h1>
+        <p class="hl-intro">{t.hero.intro}</p>
+        <!-- 普通用户默认装客户端：下载是主按钮，快速上手退成次按钮；CLI 只在下面一行小字里给入口 -->
+        <div class="hl-actions">
+          <a class="hl-btn hl-btn-primary" href={`${repoUrl}/releases/latest`} rel="noopener">
+            <svg class="hl-btn-icon" viewBox="0 0 16 16" aria-hidden="true"
+              ><path d="M8 2v8.5M4.5 7 8 10.5 11.5 7M3 13.5h10"></path></svg
+            >
+            {t.hero.download}
+          </a>
+          <a class="hl-btn hl-btn-ghost" href={to("start/quickstart/")}>
+            {t.hero.start}
+            <span aria-hidden="true">→</span>
+          </a>
+        </div>
+        <p class="hl-platforms">
+          <span>{t.hero.platforms}</span>
+          <span>
+            {t.hero.cliHint}
+            <a href={to(t.hero.cliHref)}>{t.hero.cliLink}</a>
+          </span>
+        </p>
       </div>
-      <p class="hl-platforms">
-        <span>{t.hero.platforms}</span>
-        <span>
-          {t.hero.cliHint}
-          <a href={to(t.hero.cliHref)}>{t.hero.cliLink}</a>
-        </span>
-      </p>
+
+      <BeeStudio />
     </div>
 
     <!--
@@ -224,49 +228,66 @@ let wordIndex = 0;
           >{s.agents.more} <span aria-hidden="true">→</span></a
         >
       </div>
-      <ul class="hl-comb" aria-label={s.agents.label} translate="no">
-        {
-          cells.map((runtime) => (
-            <li
-              class:list={["hl-cell", { "hl-core": !runtime }]}
-              aria-hidden={!runtime || undefined}
-            >
-              <svg class="hl-hex" aria-hidden="true" viewBox="0 0 100 116">
-                <path
-                  d="M46 3Q50 .7 54 3L95 26.7Q99 29 99 33.6V82.4Q99 87 95 89.3L54 113Q50 115.3 46 113L5 89.3Q1 87 1 82.4V33.6Q1 29 5 26.7Z"
-                  vector-effect="non-scaling-stroke"
-                />
-              </svg>
-              {runtime ? (
-                <>
-                  <span class="hl-logo" set:html={logoSvg(runtime, "comb")} />
-                  <span class="hl-name">
-                    {"short" in runtime ? (
-                      <>
-                        <span class="hl-full">{runtime.name}</span>
-                        <span class="hl-short" aria-hidden="true">
-                          {runtime.short}
-                        </span>
-                      </>
-                    ) : (
-                      runtime.name
-                    )}
-                    {runtime.id === "qoder" && <span class="hl-edition">{s.agents.global}</span>}
-                    {runtime.id === "qodercn" && <span class="hl-edition">{s.agents.cn}</span>}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <span class="hl-logo">
-                    <HiveMark aria-hidden="true" />
-                  </span>
-                  <span class="hl-name">SuperHive</span>
-                </>
-              )}
-            </li>
-          ))
-        }
-      </ul>
+      <div class="hl-apiary">
+        <svg
+          class="hl-flight"
+          viewBox="0 0 100 92"
+          fill="none"
+          stroke-linecap="round"
+          stroke-width=".45"
+          stroke-dasharray=".75 1.2"
+          aria-hidden="true"
+        >
+          <path
+            d="M2 12C-3 21 10 24 8 19C6 15-1 23 5 30M98 84C103 75 90 72 92 77C94 81 101 73 95 66"
+          ></path>
+        </svg>
+        <div class="hl-scout hl-scout-in" aria-hidden="true"><Courier /></div>
+        <div class="hl-scout hl-scout-out" aria-hidden="true"><Courier left /></div>
+        <ul class="hl-comb" aria-label={s.agents.label} translate="no">
+          {
+            cells.map((runtime) => (
+              <li
+                class:list={["hl-cell", { "hl-core": !runtime }]}
+                aria-hidden={!runtime || undefined}
+              >
+                <svg class="hl-hex" aria-hidden="true" viewBox="0 0 100 116">
+                  <path
+                    d="M46 3Q50 .7 54 3L95 26.7Q99 29 99 33.6V82.4Q99 87 95 89.3L54 113Q50 115.3 46 113L5 89.3Q1 87 1 82.4V33.6Q1 29 5 26.7Z"
+                    vector-effect="non-scaling-stroke"
+                  />
+                </svg>
+                {runtime ? (
+                  <>
+                    <span class="hl-logo" set:html={logoSvg(runtime, "comb")} />
+                    <span class="hl-name">
+                      {"short" in runtime ? (
+                        <>
+                          <span class="hl-full">{runtime.name}</span>
+                          <span class="hl-short" aria-hidden="true">
+                            {runtime.short}
+                          </span>
+                        </>
+                      ) : (
+                        runtime.name
+                      )}
+                      {runtime.id === "qoder" && <span class="hl-edition">{s.agents.global}</span>}
+                      {runtime.id === "qodercn" && <span class="hl-edition">{s.agents.cn}</span>}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span class="hl-logo">
+                      <HiveMark aria-hidden="true" />
+                    </span>
+                    <span class="hl-name">SuperHive</span>
+                  </>
+                )}
+              </li>
+            ))
+          }
+        </ul>
+      </div>
     </div>
   </section>
 
