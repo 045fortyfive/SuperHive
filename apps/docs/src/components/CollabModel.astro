@@ -431,6 +431,10 @@ if (solo) wires.push({ point: user, machine: -1 });
   .cm [hidden] {
     display: none;
   }
+  .cm-defs {
+    /* 切换分工时图标定义会随网格高度移动，不能让它带着页面滚动。 */
+    overflow-anchor: none;
+  }
   .cm-sr,
   .cm-defs {
     position: absolute;
