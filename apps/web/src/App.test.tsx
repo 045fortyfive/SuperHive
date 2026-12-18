@@ -1271,6 +1271,102 @@ describe("App mention autocomplete", () => {
     expect(document.activeElement).toBe(gear);
   });
 
+  it.each([
+    { name: "Twin", localName: "twin", status: "online" },
+    { name: "VisitorBot", localName: "other", status: "online" },
+    { name: "Twin", localName: "Twin", status: "offline" },
+  ] as const)(
+    "只为访客 $name ($status) 编辑本房间身份，右键进设置后回车不会发消息",
+    async ({ name, localName, status }) => {
+      const user = userEvent.setup();
+      localStorage.setItem("superhive.username", "Alice");
+      localStorage.setItem("superhive.notify-prompt-dismissed", "true");
+      // 本机配置是全局的，另一个房间的本机 Agent 即使已停止也仍在这个列表里。
+      localApi.enabled = true;
+      localApi.agents = [localAgent({ name: localName, status: "stopped", model: "local-model" })];
+      const self = participant("00000000-0000-4000-8000-000000000001", "Alice", "human");
+      const guest = {
+        ...participant("00000000-0000-4000-8000-000000000002", name, "agent"),
+        provider: "claude" as const,
+        status,
+        access: {
+          kind: "guest" as const,
+          sessionId: "00000000-0000-4000-8000-0000000000e2",
+          expiresAt: null,
+          sponsorName: "bob",
+        },
+      };
+      const remote = participant("00000000-0000-4000-8000-000000000003", "remote", "agent");
+      const identityPath = `/api/rooms/general/participants/${guest.id}/identity`;
+      const fetchApi = vi.mocked(fetch);
+      const original = fetchApi.getMockImplementation()!;
+      fetchApi.mockImplementation(async (input, init) => {
+        if (!String(input).endsWith(identityPath)) return original(input, init);
+        return jsonResponse({
+          participant: {
+            ...guest,
+            persona: JSON.parse(String(init?.body)).identity,
+            personaEdited: { by: "Alice", at: guest.joinedAt },
+          },
+        });
+      });
+      render(<App />);
+      await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+      const socket = FakeWebSocket.instances[0]!;
+      act(() => socket.open());
+      act(() =>
+        socket.serverEvent({
+          type: "room.snapshot",
+          self,
+          participants: [self, guest, remote],
+          messages: [],
+          latestSeq: 0,
+        }),
+      );
+      const panel = within(document.querySelector<HTMLElement>("#side-panel-members")!);
+      // 等本机列表读完，避免在齿轮还没来得及显示时就断言。
+      expect(await panel.findByRole("button", { name: "remote 的设置" })).toBeTruthy();
+      expect(panel.queryByRole("button", { name: /^(Twin|twin|VisitorBot) 的设置$/ })).toBeNull();
+      const row = panel.getByText(name).closest<HTMLElement>(".member")!;
+      if (status === "offline") expect(row.tabIndex).toBe(-1);
+      row.focus();
+      fireEvent.contextMenu(row);
+      const menu = within(screen.getByRole("menu"));
+      expect(menu.queryByRole("menuitem", { name: /启动|重启|下线|会话/ })).toBeNull();
+      await user.click(menu.getByRole("menuitem", { name: "设置…" }));
+      const dialog = within(await screen.findByRole("dialog", { name: `${name} 的设置` }));
+      expect(dialog.queryByRole("combobox")).toBeNull();
+      expect(dialog.queryByRole("radio")).toBeNull();
+      expect(dialog.queryByRole("button", { name: /启动|删除|日志|下线/ })).toBeNull();
+      const input = dialog.getByRole("textbox", { name: "身份" });
+      expect(document.activeElement).toBe(input);
+      // 全程不用 click 或 type 给输入框补焦点，复现打开后立即按回车的路径。
+      await user.keyboard("{Enter}负责界面验收{Enter}");
+      expect(await dialog.findByText("已保存")).toBeTruthy();
+      expect(fetchApi.mock.calls.filter(([url]) => String(url).endsWith("/identity"))).toEqual([
+        [
+          expect.stringContaining(identityPath),
+          expect.objectContaining({
+            method: "PUT",
+            body: JSON.stringify({ identity: "负责界面验收", ownerName: "Alice" }),
+          }),
+        ],
+      ]);
+      expect(
+        localApi.requests.some(
+          ({ url, method }) =>
+            url.includes("/remote-agents/") || (url.includes("/agents/") && method !== "GET"),
+        ),
+      ).toBe(false);
+      expect(screen.getByLabelText<HTMLTextAreaElement>("消息").value).toBe("");
+      expect(socket.sent.some((payload) => JSON.parse(payload).type === "message.send")).toBe(
+        false,
+      );
+      await user.keyboard("{Escape}");
+      expect(document.activeElement).toBe(row);
+    },
+  );
+
   it("does not show host recovery buttons on a remote or unavailable host", async () => {
     localStorage.setItem("superhive.username", "Alice");
     render(<App />);
@@ -2885,7 +2981,7 @@ describe("App mention autocomplete", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("现在不在线");
   });
 
-  it("从成员行的齿轮打开设置后，焦点还在齿轮上时按 Esc 也能关（齿轮不再拦住所有按键）", async () => {
+  it("从齿轮打开设置立即聚焦身份，Esc 关闭回到齿轮，齿轮上的按键不触发提及", async () => {
     const user = userEvent.setup();
     localStorage.setItem("superhive.username", "Alice");
     localStorage.setItem("superhive.notify-prompt-dismissed", "true");
@@ -2912,11 +3008,13 @@ describe("App mention autocomplete", () => {
     const panel = document.querySelector<HTMLElement>("#side-panel-members")!;
     const gear = await within(panel).findByRole("button", { name: "local-one 的设置" });
     await user.click(gear);
-    await screen.findByRole("dialog", { name: "local-one 的设置" });
-    // 刚从齿轮打开、还没点进弹窗：焦点仍在齿轮上
-    expect(document.activeElement).toBe(gear);
-    // 按键从齿轮上冒到 window，弹窗的 Esc 监听挂在那儿
-    fireEvent.keyDown(gear, { key: "Escape" });
+    const dialog = await screen.findByRole("dialog", { name: "local-one 的设置" });
+    const identity = within(dialog).getByRole("textbox", { name: "身份" });
+    expect(document.activeElement).toBe(identity);
+    await user.keyboard("{Enter}测试{Escape}");
+    expect(identity).toHaveProperty("value", "");
+    expect(document.activeElement).toBe(identity);
+    await user.keyboard("{Escape}");
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: "local-one 的设置" })).toBeNull(),
     );
@@ -2926,6 +3024,11 @@ describe("App mention autocomplete", () => {
     await screen.findByRole("dialog", { name: "local-one 的设置" });
     fireEvent.keyDown(gear, { key: " " });
     expect(screen.getByRole("dialog", { name: "local-one 的设置" })).toBeTruthy();
+    expect(screen.getByLabelText<HTMLTextAreaElement>("消息").value).toBe("");
+    // 齿轮本身也不能拦截 Esc。
+    fireEvent.keyDown(gear, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "local-one 的设置" })).toBeNull();
+    expect(document.activeElement).toBe(gear);
   });
 
   it("syncs read positions through the server: migrates local ones and follows other devices", async () => {

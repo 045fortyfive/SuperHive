@@ -716,9 +716,21 @@ export function App({
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [currentRoomId, isOwner, local.enabled, local.worktrees]);
+  // 本机进程名单跨房间，访客在当前房间可以带入同名 Agent。按名字查设置、日志或模型前，
+  // 先排除这些访客，避免把两个成员的操作放在一起。
+  const roomLocalAgents = useMemo(() => {
+    const guestNames = new Set(
+      participants
+        .filter((member) => member.roomId === currentRoomId && member.access)
+        .map((member) => member.username.toLocaleLowerCase()),
+    );
+    return guestNames.size
+      ? local.agents.filter((agent) => !guestNames.has(agent.name.toLocaleLowerCase()))
+      : local.agents;
+  }, [currentRoomId, participants, local.agents]);
   const localAgentNames = useMemo(
-    () => new Set(local.agents.map((agent) => agent.name.toLocaleLowerCase())),
-    [local.agents],
+    () => new Set(roomLocalAgents.map((agent) => agent.name.toLocaleLowerCase())),
+    [roomLocalAgents],
   );
   const [settingsAgentId, setSettingsAgentId] = useState<string | undefined>();
   /** 从报错的「查看日志」打开设置：日志先展开 */
@@ -726,10 +738,10 @@ export function App({
   /** 「换个模型重试」正在选模型的那条调用 */
   const [retryModelFor, setRetryModelFor] = useState<Invocation | undefined>();
   const retryModelAgent = retryModelFor ? localAgentFor(retryModelFor.agentName) : undefined;
-  const settingsAgent = local.agents.find((agent) => agent.id === settingsAgentId);
+  const settingsAgent = roomLocalAgents.find((agent) => agent.id === settingsAgentId);
   function localAgentFor(name: string) {
     const key = name.toLocaleLowerCase();
-    return local.agents.find((agent) => agent.name.toLocaleLowerCase() === key);
+    return roomLocalAgents.find((agent) => agent.name.toLocaleLowerCase() === key);
   }
   /**
    * 房主自己用 hive join 接进来的 Agent（别的电脑上的，或服务器上用命令行、systemd 跑的）：不是本机 Agent，
@@ -756,6 +768,7 @@ export function App({
     participants.find(
       (item) =>
         item.type === "agent" &&
+        !item.access &&
         item.roomId === currentRoomId &&
         item.username.toLocaleLowerCase() === settingsAgent.name.toLocaleLowerCase(),
     );
@@ -765,14 +778,11 @@ export function App({
     action: GuestMemberAction;
   }>();
   /** 本机 Agent 名字旁的设置入口（悬停成员行时出现）；写成函数而非组件，避免每次渲染重建按钮 */
-  function agentSettingsButton(name: string) {
-    const agent = localAgentFor(name);
+  function agentSettingsButton(participant: Participant) {
+    if (participant.access) return null;
+    const agent = localAgentFor(participant.username);
     if (!agent) {
-      const key = name.toLocaleLowerCase();
-      const participant = participants.find(
-        (item) => item.username.toLocaleLowerCase() === key && item.status !== "offline",
-      );
-      if (!joinedAgent(participant)) return null;
+      if (participant.status === "offline" || !joinedAgent(participant)) return null;
       return (
         <span className="guest-actions">
           <Tooltip content={t("设置（身份、模型、思考强度）")}>
@@ -3047,7 +3057,10 @@ export function App({
         { label: t("复制名字"), onSelect: () => void copyForMenu(name) },
       ];
     }
-    const agent = participant.type === "agent" ? localAgentFor(participant.username) : undefined;
+    const agent =
+      participant.type === "agent" && !participant.access
+        ? localAgentFor(participant.username)
+        : undefined;
     const lead = isLeadAgent(participant);
     const act = (action: "start" | "stop" | "restart") =>
       void local.act(agent!.id, action).catch((reason: unknown) => {
@@ -3327,7 +3340,7 @@ export function App({
     ...(local.enabled ? { openProxySettings } : {}),
     ...(local.enabled && local.canManage
       ? {
-          local,
+          local: { ...local, agents: roomLocalAgents },
           openRuntimeSettings: (tool: AgentCliTool) => {
             returnToAgentDialogRef.current = false;
             setRuntimesFocus(tool);

@@ -206,7 +206,13 @@ export function useAgentSettingsFocus(onClose: () => void) {
     let active = document.activeElement;
     while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
     const opener = active instanceof HTMLElement ? active : null;
-    // 点齿轮后焦点仍在它上面，第一次 Tab 进入设置，接下来由 trapTab 接管。
+    // 菜单卸载时会把焦点还给成员行。在同一轮 effect 里接过焦点，否则下一次回车会在背景提及它。
+    const dialog = closeRef.current?.closest('[role="dialog"]');
+    const identity = dialog?.querySelector<HTMLTextAreaElement>(
+      ".agent-identity-settings textarea",
+    );
+    (identity ?? closeRef.current)?.focus({ preventScroll: true });
+    // 保存等操作可能移除原来聚焦的按钮，这时 Tab 仍应回到面板。
     const enter = (event: KeyboardEvent) => {
       if (event.key !== "Tab" || event.defaultPrevented) return;
       if (event.target !== opener && event.target !== document.body) return;
