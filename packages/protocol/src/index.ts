@@ -2509,6 +2509,8 @@ export const createLocalAgentRequestSchema = z.object({
   provider: localAgentProviderSchema,
   name: localAgentNameSchema,
   access: localAgentAccessSchema,
+  /** 只改发起接入的房间。重新接入时省略即保留，显式空串恢复默认。 */
+  roomIdentity: updateAgentIdentityRequestSchema.extend({ roomId: roomIdSchema }).optional(),
   /** workspace / full 必填：本机绝对路径 */
   cwd: z.string().trim().min(1).max(4096).optional(),
   model: z.string().trim().min(1).max(200).optional(),

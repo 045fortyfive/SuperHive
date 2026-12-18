@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { watchSupervisor } from "./run.js";
+import { parseRoomPersona, watchSupervisor } from "./run.js";
 
 describe("watchSupervisor", () => {
   afterEach(() => vi.useRealTimers());
@@ -68,5 +68,30 @@ describe("watchSupervisor", () => {
     clock = 7_000;
     await vi.advanceTimersByTimeAsync(100);
     expect(onGone).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("room persona from the setup wizard", () => {
+  const encoded = (text: string) => Buffer.from(text).toString("base64url");
+  it("decodes the chosen room and a single line of UTF-8", () => {
+    expect(parseRoomPersona("test_room-1:" + encoded("  负责测试\n '中文' 🐝 "))).toEqual({
+      roomId: "test_room-1",
+      persona: "负责测试 '中文' 🐝",
+    });
+  });
+  it("rejects an invalid room, encoding, empty or overlong identity", () => {
+    for (const bad of [
+      "",
+      "x:",
+      "x:!",
+      "x:_w",
+      "x:a",
+      "x:y:z",
+      "a b:YWJj",
+      "x:" + encoded(" "),
+      "x:" + encoded("首".repeat(201)),
+    ]) {
+      expect(() => parseRoomPersona(bad)).toThrow("--room-persona");
+    }
   });
 });

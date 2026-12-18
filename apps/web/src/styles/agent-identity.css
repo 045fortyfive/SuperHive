@@ -1,21 +1,49 @@
-/* 「编辑身份」弹窗：一句说明、一个三行的输入框、最后是谁改的 */
-.agent-identity-hint {
-  margin: 0 0 10px;
+/* 接入时与名称标签对齐，设置里与名字同组。 */
+.agent-identity-settings,
+.agent-identity-field {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+}
+
+.agent-identity-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
   color: var(--text-secondary);
-  font-size: var(--text-sm);
-}
-
-.agent-identity-dialog .textarea {
-  width: 100%;
-}
-
-.agent-identity-meta {
-  margin: 6px 0 0;
-  color: var(--text-tertiary);
   font-size: var(--text-xs);
 }
 
-/* 底部按钮占满一行，「恢复默认」靠左，取消、保存靠右 */
-.agent-identity-actions {
-  flex: 1;
+.agent-identity-label label {
+  font-weight: var(--weight-medium);
+}
+
+.agent-settings-dialog .agent-identity-label label {
+  color: var(--text);
+  font-size: var(--text-sm);
+}
+
+.agent-identity-label small {
+  font-size: var(--text-xs);
+}
+
+.agent-identity-count {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-identity-field .textarea {
+  width: 100%;
+  min-width: 0;
+}
+
+.agent-identity-settings .agent-access-footer .agent-save-status {
+  flex-basis: auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.agent-dialog-body > .agent-identity-field {
+  margin-bottom: 12px;
 }

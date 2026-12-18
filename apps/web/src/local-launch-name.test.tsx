@@ -113,6 +113,7 @@ describe("LocalLaunch 一次接入多个", () => {
         access="read-only"
         defaultName="rd-claude"
         takenNames={new Set(["rd-claude2"])}
+        identity={{ roomId: "build", ownerName: "rd", value: "代码审查", onChange: vi.fn() }}
         providerLabel="Claude Code"
       >
         <span />
@@ -123,6 +124,7 @@ describe("LocalLaunch 一次接入多个", () => {
     fireEvent.click(screen.getByRole("button", { name: "增加" }));
     const spin = screen.getByRole("spinbutton", { name: "一次接入几个" });
     expect(spin.getAttribute("aria-valuenow")).toBe("3");
+    expect(screen.getByText("这批 Agent 共用，仅本房间")).toBeTruthy();
     fireEvent.keyDown(spin, { key: "End" });
     expect(spin.getAttribute("aria-valuenow")).toBe("5");
     expect((screen.getByRole("button", { name: "增加" }) as HTMLButtonElement).disabled).toBe(true);
@@ -134,5 +136,34 @@ describe("LocalLaunch 一次接入多个", () => {
     expect(
       (create.mock.calls as unknown as Array<[{ name: string }]>).map(([body]) => body.name),
     ).toEqual(["rd-claude", "rd-claude3", "rd-claude4"]);
+    for (const call of create.mock.calls) {
+      expect(call).toMatchObject([
+        { roomIdentity: { roomId: "build", ownerName: "rd", identity: "代码审查" } },
+      ]);
+    }
+  });
+
+  it.each(["", "已有身份"])("留空或没改过不覆盖旧设置 %s", async (value) => {
+    const { local, create } = makeLocal();
+    render(
+      <LocalLaunch
+        local={local}
+        provider="claude"
+        access="read-only"
+        defaultName="rd-claude"
+        providerLabel="Claude Code"
+        identity={{ roomId: "build", ownerName: "rd", value, onChange: vi.fn() }}
+        {...(value
+          ? { rejoin: { participantId: "original", name: "rd-claude", cwd: null, identity: value } }
+          : {})}
+      >
+        <span />
+      </LocalLaunch>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: value ? "确认重新接入" : "在本机启动" }));
+    await vi.waitFor(() => expect(create).toHaveBeenCalledOnce());
+    expect(create.mock.calls[0]).toEqual([
+      expect.not.objectContaining({ roomIdentity: expect.anything() }),
+    ]);
   });
 });

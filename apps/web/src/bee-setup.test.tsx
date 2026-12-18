@@ -346,14 +346,14 @@ function renderWizard(config: RuntimeConfig) {
         base="http://127.0.0.1:8787"
         chooseAgentAccess={noop}
         closeAgentDialog={noop}
-        commandCopied={false}
+        copiedCommand={undefined}
         copyCommand={async () => undefined}
         copyError={undefined}
         goToAgentStep={setStep}
         local={local}
         meta={undefined}
         openRuntimeSettings={noop}
-        selectedAgentCommand=""
+        roomId="general"
         setAgentConnected={noop}
         setAgentProvider={setProvider}
         setAgentProviderChosen={setChosen}

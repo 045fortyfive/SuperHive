@@ -1,5 +1,5 @@
 import type { MetaResponse, Participant } from "@superhive/protocol";
-import { agentNameFor, type SelectableAgentProvider } from "./agent-name";
+import { agentNameFor, agentNameProblem, type SelectableAgentProvider } from "./agent-name";
 import { localized, t } from "./i18n";
 
 export type AgentAccessMode = "read-only" | "workspace" | "full";
@@ -118,14 +118,32 @@ export function agentCommandFor(
   ownerUsername: string,
   access: AgentAccessMode,
   takenNames?: ReadonlySet<string>,
+  draft?: { name: string; roomId: string; identity: string },
 ): string {
-  const agentName = agentNameFor(ownerUsername, provider, takenNames);
-  return (meta.agentCommand ?? "")
+  const agentName = draft?.name ?? agentNameFor(ownerUsername, provider, takenNames);
+  // 命令会被粘进不同平台的 shell。名字只用合法字符，身份用 UTF-8 的 base64url，避免引号、换行等被执行。
+  if (!meta.agentCommand || agentNameProblem(agentName) || agentName !== agentName.trim())
+    return "";
+  let option = "";
+  const text = draft?.identity.trim().replace(/\s+/g, " ");
+  if (draft && text) {
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(draft.roomId)) return "";
+    const encoded = btoa(String.fromCharCode(...new TextEncoder().encode(text)))
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+    option = ` --room-persona=${draft.roomId}:${encoded}`;
+  }
+  return meta.agentCommand
     .replace(" join ", ` join --provider ${provider} `)
     .replace("--room general ", "")
-    .replace("--name my-agent", `--name ${agentName}`)
+    .replace(
+      "--name my-agent",
+      agentName.startsWith("-") ? `--name=${agentName}` : `--name ${agentName}`,
+    )
     .concat(` --access ${access}${access === "read-only" ? "" : " --cwd ."}`)
-    .concat(provider === "openclaw" ? " --openclaw-configure-mcp" : "");
+    .concat(provider === "openclaw" ? " --openclaw-configure-mcp" : "")
+    .concat(option);
 }
 
 /**

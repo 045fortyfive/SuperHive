@@ -1042,6 +1042,8 @@ describe("App mention autocomplete", () => {
       ...participant(`00000000-0000-4000-8000-00000000000${index + 2}`, name, "agent"),
       status: "offline" as const,
       provider: "claude",
+      persona: "负责桌面端",
+      personaEdited: { by: "Alice", at: "2026-12-08T01:00:00.000Z" },
     }));
     act(() =>
       socket.serverEvent({
@@ -1071,6 +1073,9 @@ describe("App mention autocomplete", () => {
     const name = screen.getByRole("textbox", { name: "Agent 名称" }) as HTMLInputElement;
     expect(name.value).toBe("removed");
     expect(name.readOnly).toBe(true);
+    const identity = screen.getByRole("textbox", { name: "身份" });
+    expect(identity).toHaveProperty("value", "负责桌面端");
+    await user.clear(identity);
     expect(
       within(screen.getByRole("dialog", { name: "重新接入 removed" })).queryByText("Alice-claude"),
     ).toBeNull();
@@ -1103,6 +1108,7 @@ describe("App mention autocomplete", () => {
       access: "full",
       cwd: "/Users/alice/old-project",
       rejoinParticipantId: members[1]!.id,
+      roomIdentity: { roomId: "general", ownerName: "Alice", identity: "" },
     });
   });
 
@@ -1219,6 +1225,7 @@ describe("App mention autocomplete", () => {
     // hive join 接进来的：齿轮打开它的设置（模型、思考强度由 Server 推给它的 Bridge）
     await user.click(within(panel).getByRole("button", { name: "glm 的设置" }));
     let dialog = await screen.findByRole("dialog", { name: "glm 的设置" });
+    expect(within(dialog).getByRole("textbox", { name: "身份" })).toBeTruthy();
     expect(await within(dialog).findByText(/在线 · Oh My Pi · 用 hive join 接入/)).toBeTruthy();
     const picker = await within(dialog).findByRole("combobox", { name: "模型" });
     await waitFor(() => expect(picker.textContent).toContain("按启动命令"));
@@ -1243,6 +1250,25 @@ describe("App mention autocomplete", () => {
     await user.click(screen.getByRole("menuitem", { name: /设置…/ }));
     dialog = await screen.findByRole("dialog", { name: "glm 的设置" });
     expect(screen.queryByText(/不归这台 Server 管/)).toBeNull();
+    await user.keyboard("{Escape}");
+    fireEvent.contextMenu(within(panel).getByText("bob-codex"));
+    await user.click(screen.getByRole("menuitem", { name: "设置…" }));
+    dialog = await screen.findByRole("dialog", { name: "bob-codex 的设置" });
+    expect(within(dialog).getByRole("textbox", { name: "身份" })).toBeTruthy();
+    expect(within(dialog).queryByRole("combobox", { name: "模型" })).toBeNull();
+    expect(localApi.requests.some(({ url }) => url.includes("/remote-agents/bob-codex"))).toBe(
+      false,
+    );
+    await user.keyboard("{Escape}");
+    const gear = within(panel).getByRole("button", { name: "local-one 的设置" });
+    await user.click(gear);
+    dialog = await screen.findByRole("dialog", { name: "local-one 的设置" });
+    const identity = within(dialog).getByRole("textbox", { name: "身份" });
+    await user.type(identity, "写测试{Escape}");
+    expect(identity).toHaveProperty("value", "");
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(gear);
   });
 
   it("does not show host recovery buttons on a remote or unavailable host", async () => {
@@ -1741,12 +1767,16 @@ describe("App mention autocomplete", () => {
       screen.getByRole("heading", { name: "复制命令，到终端运行" }),
     );
     expect(commandText()).toContain("--provider claude");
+    expect(commandText()).not.toContain("--room-persona");
+    await user.type(screen.getByRole("textbox", { name: "身份" }), "测试工程师");
+    expect(commandText()).toContain("--room-persona=general:");
     // 还没启动、也没复制命令：不出现「完成」，免得点了什么也没发生
     expect(screen.queryByRole("button", { name: "完成" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "复制命令" }));
     expect(screen.getByRole("button", { name: "完成" })).toBeTruthy();
     expect(await navigator.clipboard.readText()).toContain("npx --yes superhive@latest join");
     expect(await navigator.clipboard.readText()).toContain("--name Alice-claude");
+    expect(await navigator.clipboard.readText()).toBe(commandText());
     expect(await navigator.clipboard.readText()).toContain("--access full --cwd .");
     expect(screen.getByRole("button", { name: "已复制到剪贴板" })).toBeTruthy();
 
@@ -1776,6 +1806,7 @@ describe("App mention autocomplete", () => {
       "--provider copilot --server http://10.0.0.8:8787",
     );
     expect(await navigator.clipboard.readText()).toContain("--name Alice-copilot");
+    expect(await navigator.clipboard.readText()).not.toContain("--room-persona");
 
     await user.click(screen.getByRole("button", { name: "返回第 1 步：选择 Agent" }));
     const copilotRadio = screen.getByRole("radio", { name: /GitHub Copilot/ });
@@ -2564,10 +2595,10 @@ describe("App mention autocomplete", () => {
         .map((node) => node.closest(".member-row"))
         .find(Boolean)!;
     fireEvent.contextMenu(memberRow(), { clientX: 300, clientY: 200 });
-    // 第一项就是它，后面跟着「编辑身份…」（Agent 身份那条加的，同是房主改设置的项）和 @、复制名字这些老项
+    // 身份、模型等统一从「设置…」进入。
     expect(labels()[0]).toBe("设为本房间的主 Agent");
     expect(labels().slice(1)).toEqual([
-      "编辑身份…",
+      "设置…",
       "@ helper",
       "复制名字",
       "查看 Agent 任务",
@@ -5216,11 +5247,25 @@ describe("App mention autocomplete", () => {
       "Alice-opencode",
     );
 
+    const identity = screen.getByRole("textbox", { name: "身份" });
+    expect(identity).toHaveProperty("value", "");
+    fireEvent.change(identity, { target: { value: " 负责开发\n和测试 " } });
+    await user.click(screen.getByRole("button", { name: "上一步" }));
+    await user.click(screen.getByRole("button", { name: "下一步" }));
+    expect(screen.getByRole("textbox", { name: "身份" })).toHaveProperty(
+      "value",
+      " 负责开发 和测试 ",
+    );
     await user.click(screen.getByRole("button", { name: "在本机启动" }));
     const created = localApi.requests.find((request) => request.method === "POST");
     expect(created).toMatchObject({
       owner: "owner-secret",
-      body: { provider: "opencode", name: "Alice-opencode", access: "read-only" },
+      body: {
+        provider: "opencode",
+        name: "Alice-opencode",
+        access: "read-only",
+        roomIdentity: { roomId: "general", ownerName: "Alice", identity: "负责开发 和测试" },
+      },
     });
     expect(await screen.findByText(/正在启动/)).toBeTruthy();
 

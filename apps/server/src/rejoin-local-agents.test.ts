@@ -23,6 +23,7 @@ describe("removed local agent recovery", () => {
     const databasePath = path.join(directory, "hive.sqlite");
     const db = new HiveDatabase(databasePath);
     db.ensureRoom("general", "Alice");
+    db.upsertParticipant({ roomId: "general", username: "Alice", type: "human" });
     const member = db.upsertParticipant({
       roomId: "general",
       username: "Alice-claude",
@@ -116,6 +117,104 @@ describe("removed local agent recovery", () => {
       });
     return { app, headers, member, spawn, create, databasePath, directory, message, entry };
   }
+
+  const roomIdentity = {
+    roomId: "general",
+    ownerName: "alice",
+    identity: "  负责审查\n  和测试  ",
+  };
+
+  it("sets the identity before the first snapshot, only in the chosen room", async () => {
+    const { app, create, databasePath, spawn } = await setup();
+    const name = "reviewer";
+    const result = await create({ name, rejoinParticipantId: undefined, roomIdentity });
+    expect(result.statusCode).toBe(201);
+    expect(spawn).toHaveBeenCalledOnce();
+    const db = new HiveDatabase(databasePath);
+    const member = db.findParticipant("general", name);
+    db.close();
+    expect(member).toMatchObject({
+      status: "offline",
+      persona: "负责审查 和测试",
+      personaEdited: { by: "Alice" },
+    });
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    const { port } = app.server.address() as { port: number };
+    const join = async (roomId: string) => {
+      const peer = await Peer.connect(`ws://127.0.0.1:${port}/ws`);
+      cleanup.push(() => peer.socket.terminate());
+      peer.send({
+        type: "participant.join",
+        token: "fixture-token",
+        roomId,
+        username: name,
+        participantType: "agent",
+        provider: "claude",
+        persona: "默认说明",
+      });
+      const next = await peer.next((event) => event.type === "room.snapshot");
+      if (next.type !== "room.snapshot") throw new Error("missing snapshot");
+      return next;
+    };
+    const joined = await join("general");
+    expect(joined.self).toMatchObject({
+      id: member!.id,
+      status: "online",
+      persona: "负责审查 和测试",
+      personaEdited: member!.personaEdited,
+    });
+    expect(joined.participants.find((p) => p.id === member!.id)).toEqual(joined.self);
+    expect((await join("other")).self.persona).toBe("默认说明");
+  });
+
+  it.each([
+    ["keeps", undefined, "旧身份", "Bee"],
+    ["changes", roomIdentity, "负责审查 和测试", "Alice"],
+    ["clears", { ...roomIdentity, identity: "" }, undefined, undefined],
+  ] as const)("%s an existing room identity on rejoin", async (_, change, persona, by) => {
+    const { create, databasePath, member } = await setup();
+    const db = new HiveDatabase(databasePath);
+    try {
+      const old = db.setParticipantIdentity(member.id, "旧身份", "Bee");
+      expect((await create({ roomIdentity: change })).statusCode).toBe(201);
+      const current = db.getParticipant(member.id)!;
+      expect(current.persona).toBe(persona);
+      expect(current.personaEdited?.by).toBe(by);
+      if (!change) expect(current.personaEdited).toEqual(old.personaEdited);
+      expect((await create({ roomIdentity })).statusCode).toBe(409);
+      expect(db.getParticipant(member.id)).toEqual(current);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("rejects invalid identities and wrong room or author before creating or spawning", async () => {
+    const { app, create, databasePath, member, spawn } = await setup();
+    for (const [patch, status] of [
+      [{ identity: "x".repeat(201) }, 400],
+      [{ roomId: "other" }, 404],
+      [{ ownerName: member.username }, 403],
+      [{ ownerName: "unknown" }, 403],
+    ] as const) {
+      expect((await create({ roomIdentity: { ...roomIdentity, ...patch } })).statusCode).toBe(
+        status,
+      );
+    }
+    const unauthenticated = await app.inject({
+      method: "POST",
+      url: "/api/local/agents",
+      payload: { name: "helper", provider: "claude", access: "read-only", roomIdentity },
+    });
+    expect(unauthenticated.statusCode).toBe(401);
+    expect(spawn).not.toHaveBeenCalled();
+    const db = new HiveDatabase(databasePath);
+    try {
+      expect(db.listLocalAgents()).toEqual([]);
+      expect(db.getParticipant(member.id)?.personaEdited).toBeUndefined();
+    } finally {
+      db.close();
+    }
+  });
 
   async function setupStoppedAgentWithOpenSocket() {
     const { app, headers, member, create, spawn } = await setup();

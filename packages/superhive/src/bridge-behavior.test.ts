@@ -290,6 +290,7 @@ describe("AgentBridge", () => {
     state?: AgentState,
     invocations?: Invocation[],
     snapshotMessages: ChatMessage[] = [],
+    snapshotSelf: Participant = self,
   ) {
     if (state) await store.save(state);
     bridge = new AgentBridge(
@@ -323,10 +324,10 @@ describe("AgentBridge", () => {
     );
     await bridge.start();
     const snapshot: Snapshot = {
-      self,
+      self: snapshotSelf,
       latestSeq: room.messages.at(-1)?.seq ?? 0,
       messages: snapshotMessages,
-      participants: [self],
+      participants: [snapshotSelf],
       ...(invocations ? { invocations } : {}),
     };
     await room.handlers.onSnapshot(snapshot);
@@ -3496,6 +3497,16 @@ describe("AgentBridge", () => {
     // 主 Agent 被取消
     room.handlers.onRoomsChanged?.({ ...summary });
     expect((await turn("@agent-a 五")).instructions).toContain("本房间没有设主 Agent：");
+  });
+
+  it("uses the identity from the join snapshot on the very first reply even if the roster refresh fails", async () => {
+    await startBridge(undefined, undefined, [], {
+      ...self,
+      persona: "负责桌面端发版",
+      personaEdited: { by: "Alice", at: "2026-12-08T01:00:00.000Z" },
+    });
+    vi.spyOn(room, "fetchParticipants").mockRejectedValueOnce(new Error("offline"));
+    expect((await completePromptTurn()).instructions).toContain("你的角色描述是：负责桌面端发版");
   });
 
   it("uses the identity set in Hive as its own role and resends the rules when it changes", async () => {

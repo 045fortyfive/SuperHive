@@ -644,14 +644,14 @@ describe("agent setup dialog step 1", () => {
         base="http://127.0.0.1:8787"
         chooseAgentAccess={noop}
         closeAgentDialog={noop}
-        commandCopied={false}
+        copiedCommand={undefined}
         copyCommand={async () => undefined}
         copyError={undefined}
         goToAgentStep={noop}
         local={local}
         meta={undefined}
         openRuntimeSettings={openRuntimeSettings}
-        selectedAgentCommand=""
+        roomId="general"
         setAgentConnected={noop}
         setAgentProvider={noop}
         setAgentProviderChosen={noop}

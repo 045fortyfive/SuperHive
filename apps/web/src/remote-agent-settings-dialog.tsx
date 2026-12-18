@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   runtimeReasoningEfforts,
   type AgentCliTool,
@@ -10,9 +10,9 @@ import { t } from "./i18n";
 import { IconButton } from "./button";
 import { EffortPicker, ModelPicker, fitEffort } from "./model-picker";
 import { SaveStatus, useAutoSave } from "./auto-save";
-import { CurrentModelNote } from "./agent-settings-dialog";
+import { CurrentModelNote, useAgentSettingsFocus } from "./agent-settings-dialog";
 import { TOOL_NAMES } from "./agent-clis";
-import { returnFocus } from "./focus-return";
+import { trapTab } from "./app-dialog";
 import type { LocalAgentsState } from "./local-agents";
 import { Pressable } from "./pressable";
 
@@ -34,6 +34,7 @@ const errorMessage = (cause: unknown) => (cause instanceof Error ? cause.message
 export function RemoteAgentSettingsDialog({
   roomId,
   name,
+  identity,
   lastModel,
   local,
   onClose,
@@ -42,10 +43,14 @@ export function RemoteAgentSettingsDialog({
   name: string;
   /** 它在当前房间最近一轮实际用的模型和思考强度 */
   lastModel?: AgentLastModel | undefined;
-  local: Pick<LocalAgentsState, "remoteAgent" | "updateRemoteAgent" | "remoteAgentModels">;
+  identity?: ReactNode;
+  /** 访客的 Agent 或没有本机管理入口时，房主仍能设置房间身份。 */
+  local:
+    Pick<LocalAgentsState, "remoteAgent" | "updateRemoteAgent" | "remoteAgentModels"> | undefined;
   onClose: () => void;
 }) {
-  const [state, setState] = useState<RemoteAgentState | undefined>();
+  const [remoteState, setState] = useState<RemoteAgentState | undefined>();
+  const state = local ? remoteState : undefined;
   const [loadError, setLoadError] = useState<string | undefined>();
   const [models, setModels] = useState<LocalAgentModelsResponse | undefined>();
   const [model, setModel] = useState("");
@@ -55,10 +60,12 @@ export function RemoteAgentSettingsDialog({
     effort: null,
   });
   // App 每次重渲染传进来的 local 都是新对象：effect 不依赖它，用 ref 取最新的函数
+  const canConfigure = Boolean(local);
   const localRef = useRef(local);
   localRef.current = local;
 
   useEffect(() => {
+    if (!canConfigure || !localRef.current) return;
     let cancelled = false;
     localRef.current
       .remoteAgent(roomId, name)
@@ -75,11 +82,12 @@ export function RemoteAgentSettingsDialog({
     return () => {
       cancelled = true;
     };
-  }, [roomId, name]);
+  }, [roomId, name, canConfigure]);
 
   const outdated = state?.supported === false;
   const loadModels = useCallback(
     async (refresh: boolean) => {
+      if (!localRef.current) return;
       if (refresh) setModels(undefined);
       try {
         setModels(await localRef.current.remoteAgentModels(roomId, name, refresh));
@@ -104,24 +112,7 @@ export function RemoteAgentSettingsDialog({
       });
   }, [state, outdated, online, loadModels]);
 
-  // 关上后焦点回到打开它的齿轮（从右键菜单打开的，菜单项已经没了，由菜单自己还给成员行）
-  const [opener] = useState(() =>
-    document.activeElement instanceof HTMLElement ? document.activeElement : null,
-  );
-  useEffect(
-    () => () => {
-      if (opener?.isConnected) returnFocus(opener);
-    },
-    [opener],
-  );
-
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  const closeRef = useAgentSettingsFocus(onClose);
 
   const provider = state?.provider;
   const effortSupported = models
@@ -139,7 +130,7 @@ export function RemoteAgentSettingsDialog({
     setEffort(current.effort ?? "");
   });
   function saveModel(nextModel: string, nextEffort: string) {
-    if (!editable) return;
+    if (!editable || !local) return;
     const withEffort = effortSupported;
     save.save(async () => {
       const current = confirmed.current;
@@ -175,6 +166,9 @@ export function RemoteAgentSettingsDialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby="remote-agent-settings-title"
+        onKeyDown={(event) => {
+          if (event.key === "Tab") trapTab(event, event.currentTarget);
+        }}
       >
         <header className="invite-dialog-header">
           <div>
@@ -192,7 +186,7 @@ export function RemoteAgentSettingsDialog({
                 </span>
               </div>
             )}
-            {!outdated && (
+            {canConfigure && !outdated && (
               <p>
                 {t(
                   "模型和思考强度在这里改，下一次回复起生效，重新接入后照样用。权限、工作目录和 MCP 由启动命令决定。",
@@ -200,18 +194,21 @@ export function RemoteAgentSettingsDialog({
               </p>
             )}
           </div>
-          <IconButton className="dialog-close" label={t("关闭")} onClick={onClose}>
+          <IconButton ref={closeRef} className="dialog-close" label={t("关闭")} onClick={onClose}>
             <CloseGlyph />
           </IconButton>
         </header>
 
         <div className="invite-dialog-body">
-          {loadError && (
+          {identity && <section className="agent-access">{identity}</section>}
+          {canConfigure && loadError && (
             <p className="room-dialog-error" role="alert">
               {loadError}
             </p>
           )}
-          {!state && !loadError && <p className="agent-mcp-hint">{t("正在读取…")}</p>}
+          {canConfigure && !state && !loadError && (
+            <p className="agent-mcp-hint">{t("正在读取…")}</p>
+          )}
           {outdated && (
             <p className="local-agent-notice" role="status">
               {t(

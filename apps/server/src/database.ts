@@ -62,6 +62,7 @@ import {
   type InvocationBlockReason,
   type InvocationStatus,
   type LocalAgentAccess,
+  type CreateLocalAgentRequest,
   type LocalAgentProvider,
   type Participant,
   type AgentProvider,
@@ -4174,6 +4175,34 @@ export class HiveDatabase {
   }
 
   createLocalAgent(
+    input: Omit<LocalAgentConfig, "id" | "createdAt" | "autostart">,
+    roomIdentity?: CreateLocalAgentRequest["roomIdentity"],
+  ): LocalAgentConfig {
+    // 配置和身份一起落库，再启动 Bridge。首次快照直接带上身份，重连仍走原来的覆盖规则。
+    return this.db.transaction(() => {
+      const config = this.insertLocalAgent(input);
+      if (roomIdentity) {
+        const { roomId, identity, ownerName } = roomIdentity;
+        let member = this.findParticipant(roomId, input.name);
+        if (!member) {
+          // 首次接入还没建立连接。事务外只能看到离线成员，真正上线交给 participant.join。
+          member = this.upsertParticipant({
+            roomId,
+            username: input.name,
+            type: "agent",
+            provider: input.provider,
+          });
+          this.setParticipantStatus(member.id, "offline");
+        }
+        if (member.type !== "agent")
+          throw new HiveError("NOT_AN_AGENT", serverText("error.identity.agentOnly"));
+        this.setParticipantIdentity(member.id, identity, ownerName);
+      }
+      return config;
+    })();
+  }
+
+  private insertLocalAgent(
     input: Omit<LocalAgentConfig, "id" | "createdAt" | "autostart">,
   ): LocalAgentConfig {
     const existing = this.db

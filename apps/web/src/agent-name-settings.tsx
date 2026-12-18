@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type { LocalAgent } from "@superhive/protocol";
 import { t } from "./i18n";
 import { SaveStatus, type AutoSaveState } from "./auto-save";
@@ -19,7 +19,9 @@ export function AgentNameSettings({
   local,
   takenNames,
   avatar,
+  identity,
 }: {
+  identity?: ReactNode;
   agent: LocalAgent;
   /** 名字左边的头像按钮；不给就只有名字 */
   avatar?: Omit<AgentAvatarPickerProps, "agent" | "onSaveState"> | undefined;
@@ -139,6 +141,7 @@ export function AgentNameSettings({
           {error}
         </p>
       )}
+      {identity}
     </section>
   );
 }

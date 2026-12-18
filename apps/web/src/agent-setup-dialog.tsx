@@ -4,12 +4,14 @@ import { Icon } from "./app-icons";
 import { DocsLink } from "./docs-link";
 import {
   agentSetupSteps,
+  agentCommandFor,
   agentProviderLabel,
   agentAccessOptions,
   AgentSetupStep,
   type AgentAccessMode,
 } from "./agent-setup";
-import { agentNameFor, type SelectableAgentProvider } from "./agent-name";
+import { AgentIdentityField } from "./agent-identity";
+import { agentNameFor, agentNameProblem, type SelectableAgentProvider } from "./agent-name";
 import { LocalLaunch, providerInfo, type LocalAgentsState } from "./local-agents";
 import { ProviderChoices, providerSelectable } from "./agent-setup-providers";
 import { apiKeyBillingNote } from "./agent-clis";
@@ -19,7 +21,7 @@ import { useCallback, useState, type RefObject, type Dispatch, type SetStateActi
 import { Tooltip } from "./tooltip";
 import { Button, IconButton } from "./button";
 import { AccessSelector } from "./access-selector";
-import { ShareAddressSelect, useShareAddress } from "./share-address";
+import { ShareAddressSelect, useShareAddress, withServerUrl } from "./share-address";
 import { BeeCard, BeeCardShell } from "./bee-card";
 import { Pressable } from "./pressable";
 import { Disclosure } from "./disclosure";
@@ -89,14 +91,14 @@ export function AgentSetupDialog({
   base,
   chooseAgentAccess,
   closeAgentDialog,
-  commandCopied,
+  copiedCommand,
   copyCommand,
   copyError,
   goToAgentStep,
   local,
   meta,
   openRuntimeSettings,
-  selectedAgentCommand,
+  roomId,
   setAgentConnected,
   setAgentProvider,
   setAgentProviderChosen,
@@ -105,7 +107,7 @@ export function AgentSetupDialog({
   lanBlocked,
   rejoin,
 }: {
-  rejoin?: RemovedLocalAgent & { participantId: string };
+  rejoin?: RemovedLocalAgent & { participantId: string; identity: string };
   agentAccess: AgentAccessMode;
   agentConnected: boolean;
   agentDialogCloseRef: RefObject<HTMLButtonElement | null>;
@@ -117,8 +119,8 @@ export function AgentSetupDialog({
   base: string;
   chooseAgentAccess: (access: AgentAccessMode) => void;
   closeAgentDialog: () => void;
-  commandCopied: boolean;
-  copyCommand: () => Promise<void>;
+  copiedCommand: string | undefined;
+  copyCommand: (command: string) => Promise<void>;
   copyError: string | undefined;
   goToAgentStep: (step: AgentSetupStep) => void;
   local: LocalAgentsState;
@@ -128,7 +130,7 @@ export function AgentSetupDialog({
     provider: SelectableAgentProvider | undefined,
     returnFocus?: string,
   ) => void;
-  selectedAgentCommand: string;
+  roomId: string;
   setAgentConnected: Dispatch<SetStateAction<boolean>>;
   setAgentProvider: Dispatch<SetStateAction<SelectableAgentProvider>>;
   setAgentProviderChosen: Dispatch<SetStateAction<boolean>>;
@@ -138,6 +140,28 @@ export function AgentSetupDialog({
   lanBlocked?: { openSettings: () => void } | undefined;
 }) {
   const shareAddress = useShareAddress();
+  // 名字和身份都留在向导里，往返权限步骤不会丢；换运行时后重新建议。
+  const [customName, setCustomName] = useState<string>();
+  const [identity, setIdentity] = useState(rejoin?.identity ?? "");
+  const name = rejoin?.name ?? customName ?? agentNameFor(username, agentProvider, takenAgentNames);
+  const nameProblem = agentNameProblem(name);
+  const selectedAgentCommand = !meta
+    ? t("加载中…")
+    : (nameProblem ??
+      withServerUrl(
+        agentCommandFor(meta, agentProvider, username, agentAccess, takenAgentNames, {
+          name: name.trim(),
+          roomId,
+          identity,
+        }),
+        meta.httpUrl,
+        shareAddress.selected?.url,
+      ));
+  const commandCopied = copiedCommand === selectedAgentCommand;
+  function changeIdentity(next: string) {
+    setIdentity(next);
+    setAgentConnected(false);
+  }
   // 没装、装了跑不起来、版本太旧的不能选：之前选过、后来发现用不了（或重新接入时运行时已经卸了）也当没选，
   // 「下一步」不可用
   const chosen = agentProviderChosen && providerSelectable(local, agentProvider);
@@ -152,10 +176,14 @@ export function AgentSetupDialog({
   const [beeModel, setBeeModel] = useState("");
   const chooseProvider = useCallback(
     (provider: SelectableAgentProvider) => {
+      if (provider !== agentProvider) {
+        setCustomName(undefined);
+        setIdentity(rejoin?.identity ?? "");
+      }
       setAgentProvider(provider);
       setAgentProviderChosen(true);
     },
-    [setAgentProvider, setAgentProviderChosen],
+    [agentProvider, rejoin, setAgentProvider, setAgentProviderChosen],
   );
   const chooseBee = useCallback(() => chooseProvider("bee"), [chooseProvider]);
   // 第 3 步「在本机启动」放进底栏，和前两步的「下一步」在同一个位置
@@ -256,12 +284,8 @@ export function AgentSetupDialog({
             {agentStep === 2 && <p>{t("只在 Agent 所在的电脑上生效，Hive Server 只转发消息。")}</p>}
             {agentStep === 3 && (
               <p>
-                {t("将以")}{" "}
-                <code>
-                  {rejoin?.name ?? agentNameFor(username, agentProvider, takenAgentNames)}
-                </code>{" "}
-                {rejoin && <span>({agentProviderLabel(agentProvider)}) </span>}
-                {t("身份加入 · 权限：")}
+                {local.enabled ? agentProviderLabel(agentProvider) : <code>{name}</code>}
+                {" · "}
                 <strong className={`agent-access-label ${agentAccess}`}>
                   {agentAccessOptions.find((option) => option.id === agentAccess)?.label}
                 </strong>
@@ -382,8 +406,8 @@ export function AgentSetupDialog({
                       variant="primary"
                       size="sm"
                       className="command-copy"
-                      disabled={!meta}
-                      onClick={() => void copyCommand()}
+                      disabled={!meta || !selectedAgentCommand || Boolean(nameProblem)}
+                      onClick={() => void copyCommand(selectedAgentCommand)}
                     >
                       <Icon name={commandCopied ? "check" : "copy"} size={16} />
                       <span>{commandCopied ? t("已复制到剪贴板") : t("复制命令")}</span>
@@ -409,8 +433,7 @@ export function AgentSetupDialog({
                       )}
                     </li>
                     <li>
-                      {t("在消息中输入")}{" "}
-                      <code>@{agentNameFor(username, agentProvider, takenAgentNames)}</code>{" "}
+                      {t("在消息中输入")} <code>@{name.trim()}</code>{" "}
                       {t("即可让它响应；没被 @ 时它只会旁听。")}
                     </li>
                     <li>
@@ -428,17 +451,29 @@ export function AgentSetupDialog({
                     local={local}
                     provider={agentProvider}
                     access={agentAccess}
-                    defaultName={
-                      rejoin?.name ?? agentNameFor(username, agentProvider, takenAgentNames)
-                    }
+                    defaultName={name}
+                    onNameChange={(next) => {
+                      setCustomName(next);
+                      setAgentConnected(false);
+                    }}
+                    identity={{
+                      roomId,
+                      ownerName: username,
+                      value: identity,
+                      onChange: changeIdentity,
+                    }}
                     rejoin={rejoin}
                     takenNames={takenAgentNames}
                     providerLabel={agentProviderLabel(agentProvider)}
                     {...(agentProvider === "bee" && beeModel ? { model: beeModel } : {})}
-                    onLaunched={() => setAgentConnected(true)}
+                    onLaunched={() => {
+                      setAgentConnected(true);
+                      setCustomName(undefined);
+                      setIdentity(rejoin?.identity ?? "");
+                    }}
                     submitSlot={launchSlot}
                   >
-                    {rejoin ? null : commandSection}
+                    {rejoin || !meta?.agentCommand ? null : commandSection}
                   </LocalLaunch>
                 </>
               ) : (
@@ -449,6 +484,11 @@ export function AgentSetupDialog({
                       {t("不能在 Server 所在电脑上一键启动：{0}", { 0: local.reason })}
                     </p>
                   )}
+                  <AgentIdentityField
+                    value={identity}
+                    onChange={changeIdentity}
+                    hint={t("选填，仅本房间")}
+                  />
                   {commandSection}
                 </>
               );

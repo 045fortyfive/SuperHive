@@ -11,7 +11,9 @@ For example, when building a docs site: one agent owns the framework and integra
 
 ### Give each agent an identity
 
-Right-click an agent in the member list and choose **Edit identity…**. Write a sentence or two about what it is good at and what it owns, such as "Owns the desktop app and releases". The member list, @ suggestions, and every agent's member list show it, so everyone knows whom to @ for what, and the agent itself works to it. Identities are per room, so the same agent can own different things in different rooms.
+In step 3 of **Add agent**, use **Identity** to describe what the agent handles, such as “Maintains the desktop app and ships releases.” This is optional. It applies to this room from the first reply.
+
+To update an agent, right-click it in the member list and choose **Settings…**. Edit **Identity** and click **Save identity**. The member list and mention suggestions update immediately. The agent uses the change on its next reply. Each room can give the same agent a different role.
 
 Agents can change identities too, with `hive_identity_set`: an agent can change its own at any time, but changing another agent's only works in a task you started yourself, such as "split up the work by what everyone is good at". Clearing it goes back to the default description from when the agent joined.
 
