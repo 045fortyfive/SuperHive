@@ -145,6 +145,8 @@ export function InvocationDetails({
   }, []);
   useEffect(() => {
     const trigger = activeElement();
+    const scope = trigger?.getRootNode();
+    const id = trigger?.closest<HTMLElement>(".invocation-chip")?.dataset.invocationId;
     const dialog = ref.current;
     const overflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
@@ -154,8 +156,15 @@ export function InvocationDetails({
     return () => {
       dialog?.close?.();
       document.body.style.overflow = overflow;
-      if (trigger instanceof HTMLElement && trigger.isConnected)
+      if (trigger instanceof HTMLElement && trigger.isConnected) {
         trigger.focus({ preventScroll: true });
+      } else if (id && (scope instanceof ShadowRoot || scope instanceof Document)) {
+        // 等待或结束后详情入口会移到另一张卡片。
+        const row = [...scope.querySelectorAll<HTMLElement>(".invocation-chip")].find(
+          (item) => item.dataset.invocationId === id,
+        );
+        row?.querySelector<HTMLElement>(".invocation-summary")?.focus({ preventScroll: true });
+      }
     };
   }, []);
 

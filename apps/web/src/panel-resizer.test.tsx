@@ -33,7 +33,7 @@ describe("panel widths", () => {
   it("never go below the design width, cap at the max, and persist", () => {
     Object.defineProperty(window, "innerWidth", { value: 1600, configurable: true });
     const { result } = renderHook(() => usePanelWidths());
-    expect(result.current.widths).toEqual({ rooms: 260, members: 320, preview: 560 });
+    expect(result.current.widths).toEqual({ rooms: 260, members: 268, preview: 560 });
     act(() => result.current.resize("rooms", 120));
     expect(result.current.widths.rooms).toBe(PANEL_LIMITS.rooms.min);
     act(() => result.current.resize("rooms", 999));
@@ -71,6 +71,7 @@ describe("panel widths", () => {
   });
 
   it("宽窗口里成员栏收起时同样不让位置；没收起时照旧两边一起算", () => {
+    localStorage.setItem(PANEL_LIMITS.members.key, "320");
     Object.defineProperty(window, "innerWidth", { value: 1200, configurable: true });
     const { result, rerender } = renderHook(
       ({ hidden }: { hidden: boolean }) => usePanelWidths({ membersColumnHidden: hidden }),
@@ -90,6 +91,7 @@ describe("panel widths", () => {
   });
 
   it("拖宽后窗口变窄（iPad 转竖屏）：房间栏按现在放得下的宽度显示，记下的宽度不动，转回去还是拖的那个", () => {
+    localStorage.setItem(PANEL_LIMITS.members.key, "320");
     Object.defineProperty(window, "innerWidth", { value: 1024, configurable: true });
     const { result } = renderHook(() => usePanelWidths());
     act(() => result.current.resize("rooms", 480));
@@ -137,7 +139,7 @@ describe("panel widths", () => {
     // 右侧栏往左是变宽
     expect(resized).toEqual([
       ["members", 376],
-      ["members", 320],
+      ["members", 268],
     ]);
   });
 
@@ -462,6 +464,7 @@ describe("拖过头收起（rd-mini #1728）", () => {
 
   it("窄窗口里房间栏显示得比记下的窄：收起时放回的是记下的，不是看到的", () => {
     // 1200 宽、成员栏占着 320：房间栏最多 1200 - 320 - 420 = 460，记着 480
+    localStorage.setItem(PANEL_LIMITS.members.key, "320");
     Object.defineProperty(window, "innerWidth", { value: 1200, configurable: true });
     localStorage.setItem(PANEL_LIMITS.rooms.key, "480");
     const { result } = renderHook(() => usePanelWidths());

@@ -37,19 +37,21 @@ describe("QuestionOptions", () => {
     fireEvent.click(screen.getByRole("button", { name: /先跑测试/ }));
     expect(onSubmit).toHaveBeenLastCalledWith(["B"]);
 
-    // 点「其它」那一行的任意位置（包括提示文字）都能展开输入框
-    fireEvent.click(screen.getByText("都不合适？点这里自己写"));
+    // 点「其它」那一行的任意位置（包括文字）都能展开输入框
+    fireEvent.click(screen.getByText("其它回答"));
     const submit = screen.getByRole("button", { name: "提交" });
     expect(submit).toHaveProperty("disabled", true);
-    fireEvent.change(screen.getByLabelText("其它回答"), { target: { value: "都不要" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "其它回答" }), {
+      target: { value: "都不要" },
+    });
     fireEvent.click(submit);
     expect(onSubmit).toHaveBeenLastCalledWith([], "都不要");
   });
 
   it("其它跟着发送方式：默认 Enter 发送、Shift+Enter 换行，⌘/Ctrl+Enter 总能提交；设成组合键发送后 Enter 换行", () => {
     const onSubmit = renderOptions({ options, multiple: false }, {});
-    fireEvent.click(screen.getByText("都不合适？点这里自己写"));
-    const input = screen.getByLabelText("其它回答");
+    fireEvent.click(screen.getByText("其它回答"));
+    const input = screen.getByRole("textbox", { name: "其它回答" });
     expect(input.tagName).toBe("TEXTAREA");
     fireEvent.change(input, { target: { value: "第一行\n第二行" } });
     // 默认（没改过设置）：Shift+Enter 留着换行，Enter 提交
@@ -82,7 +84,7 @@ describe("QuestionOptions", () => {
       },
       { allowOther: false },
     );
-    expect(screen.queryByText("其它")).toBeNull();
+    expect(screen.queryByText("其它回答")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /允许/ }));
     expect(onSubmit).toHaveBeenLastCalledWith(["A"]);
   });
@@ -94,9 +96,11 @@ describe("QuestionOptions", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: /先跑测试/ }));
     fireEvent.click(screen.getByRole("checkbox", { name: /提交改动/ }));
     expect(onSubmit).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByText("都不合适？点这里自己写"));
+    fireEvent.click(screen.getByText("其它回答"));
     expect(screen.getByRole("checkbox", { name: /^其它/ })).toHaveProperty("checked", true);
-    fireEvent.change(screen.getByLabelText("其它回答"), { target: { value: "顺便推送" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "其它回答" }), {
+      target: { value: "顺便推送" },
+    });
     fireEvent.click(submit);
     // 按题目顺序提交，与点选顺序无关
     expect(onSubmit).toHaveBeenCalledWith(["A", "B"], "顺便推送");

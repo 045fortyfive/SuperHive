@@ -61,6 +61,7 @@ function props(patch: Partial<Props> = {}): Props {
     mobilePanel: undefined,
     fingerTyping: false,
     openActivity: vi.fn(),
+    openGoto: vi.fn(),
     openProgress: vi.fn(),
     openShortcuts: vi.fn(),
     openRoomDialog: vi.fn(),
@@ -173,22 +174,25 @@ describe("sidebar 上的快捷键提示", () => {
     }
   });
 
-  it("房主：新建房间和搜索一行（搜索只剩图标和 ⌘K）；访客的搜索照旧整行", () => {
+  it("搜索与快捷跳转常驻，房间列表标题旁的新建、加入只给房主", () => {
     const restore = setPlatform("MacIntel");
     try {
-      const { rerender } = render(<RoomSidebar {...props()} />);
+      const openGoto = vi.fn();
+      const { rerender } = render(<RoomSidebar {...props({ openGoto })} />);
       const search = screen.getByRole("button", { name: "搜索消息" });
-      const create = screen.getByRole("button", { name: "新建房间" });
-      expect(search.parentElement).toBe(create.parentElement);
-      expect(search.parentElement?.className).toBe("sidebar-action-row");
-      expect(search.textContent).toBe("⌘K");
-
+      const goto = screen.getByRole("button", { name: "跳转到房间、Agent 或任务" });
+      expect(search.parentElement).toBe(goto.parentElement);
+      expect(search.textContent).toBe("搜索消息⌘K");
+      expect(
+        screen.getByRole("button", { name: "新建房间" }).closest(".sidebar-section-label"),
+      ).toBeTruthy();
+      fireEvent.click(goto);
+      expect(openGoto).toHaveBeenCalledOnce();
       rerender(<RoomSidebar {...props({ isOwner: false })} />);
-      // 访客没有「加入别人的房间」（只给房主，见下面那条）
       expect(screen.queryByRole("button", { name: "加入别人的房间" })).toBeNull();
-      const guestSearch = screen.getByRole("button", { name: "搜索消息" });
-      expect(guestSearch.parentElement?.className).toBe("sidebar-actions");
-      expect(guestSearch.textContent).toBe("搜索⌘K");
+      expect(screen.queryByRole("button", { name: "新建房间" })).toBeNull();
+      expect(screen.getByRole("button", { name: "搜索消息" }).textContent).toBe("搜索消息⌘K");
+      expect(screen.getByRole("button", { name: "跳转到房间、Agent 或任务" })).toBeTruthy();
     } finally {
       restore();
     }
@@ -335,7 +339,7 @@ describe("sidebar incident entry", () => {
     const open = vi.fn();
     const { rerender } = render(<RoomSidebar {...props({ incidentEntry: { count: 0, open } })} />);
     const quick = screen.getByRole("navigation", { name: "快捷操作" });
-    const row = quick.querySelector(".sidebar-tools")!;
+    const row = screen.getByRole("navigation", { name: "房间工具" });
     const entry = screen.getByRole("button", { name: "故障" });
     // 排在那一行的第一个（最左边），和旁边几个一样是方形图标按钮
     expect(row.firstElementChild).toBe(entry);
@@ -343,7 +347,7 @@ describe("sidebar incident entry", () => {
     expect(entry.getAttribute("data-entry")).toBe("incidents");
     expect(entry.classList.contains("sidebar-tool")).toBe(true);
     expect(entry.getAttribute("aria-haspopup")).toBe("dialog");
-    // 触屏上图标下面写的短名字（平时 CSS 藏着）
+    // 图标下的常驻短名字
     expect(entry.querySelector(".sidebar-tool-label")?.textContent).toBe("故障");
     expect(iconBadges(entry)).toEqual([]);
     // 悬停提示第一行写名字，第二行平时写点开是什么；读屏不念名字两遍
@@ -384,24 +388,19 @@ describe("sidebar incident entry", () => {
 });
 
 describe("sidebar 加入别人的房间", () => {
-  it("房主：「加入别人的房间」单独一行、名字写全，紧跟在新建房间那一行下面；悬停说明写做什么用", () => {
+  it("房主：加入和新建同一行，短标签保留完整读屏名字和悬停说明", () => {
     render(<RoomSidebar {...props()} />);
     const quick = screen.getByRole("navigation", { name: "快捷操作" });
     const join = screen.getByRole("button", { name: "加入别人的房间" });
     const create = screen.getByRole("button", { name: "新建房间" });
-    // 直接挂在快捷操作下面占一整行，不在新建房间那一行、也不在最后那排图标里
-    expect(join.parentElement).toBe(quick);
-    expect(join.classList.contains("sidebar-tool")).toBe(false);
+    expect(join.parentElement).toBe(create.parentElement);
+    expect(join.closest(".sidebar-section-label")).toBeTruthy();
     expect(join.getAttribute("data-entry")).toBe("join");
-    expect(join.textContent).toBe("加入别人的房间");
+    expect(join.textContent).toBe("加入");
     expect(join.getAttribute("aria-haspopup")).toBe("dialog");
-    // 按看到的顺序：新建房间、搜索，下一个就是它，再往下是提及我
-    const actions: HTMLElement[] = [...quick.querySelectorAll("button")];
-    const search = screen.getByRole("button", { name: "搜索消息" });
-    expect(actions.indexOf(create)).toBe(0);
-    expect(actions.indexOf(search)).toBe(1);
-    expect(actions.indexOf(join)).toBe(2);
-    expect(actions[3]).toBe(screen.getByRole("button", { name: "提及我" }));
+    const actions = [...document.querySelectorAll(".rooms-panel button")];
+    expect(actions.indexOf(join)).toBe(actions.indexOf(create) + 1);
+    expect(quick.contains(join)).toBe(false);
     expect(document.getElementById(join.getAttribute("aria-describedby")!)?.textContent).toBe(
       "粘贴对方发来的邀请链接或接入命令",
     );
@@ -410,7 +409,7 @@ describe("sidebar 加入别人的房间", () => {
   });
 });
 
-describe("sidebar 快捷操作最后一行只留图标", () => {
+describe("sidebar 房间列表底部工具栏", () => {
   it("房主：定时任务、进展、连接 IM、连接器并成一行，各自打开对应的弹窗", () => {
     const openSchedules = vi.fn();
     const openProgress = vi.fn();
@@ -422,9 +421,10 @@ describe("sidebar 快捷操作最后一行只留图标", () => {
       />,
     );
     const quick = screen.getByRole("navigation", { name: "快捷操作" });
-    const row = quick.querySelector(".sidebar-tools")!;
+    const row = screen.getByRole("navigation", { name: "房间工具" });
     // 排在快捷操作最后，Tab 顺序和看到的一样从左到右
-    expect(quick.lastElementChild).toBe(row);
+    expect(quick.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(row.previousElementSibling?.classList.contains("room-archived-toggle")).toBe(true);
     // 不是这台电脑上的房主页面时没有「故障」入口，这一行从定时任务开始
     expect(screen.queryByRole("button", { name: /^故障/ })).toBeNull();
     const tools = [...row.querySelectorAll("button")];
@@ -441,7 +441,7 @@ describe("sidebar 快捷操作最后一行只留图标", () => {
       "connectors",
     ]);
     for (const tool of tools) expect(tool.getAttribute("aria-haspopup")).toBe("dialog");
-    // 触屏上图标下面写的短名字（平时 CSS 藏着）
+    // 图标下的常驻短名字
     expect(tools.map((tool) => tool.querySelector(".sidebar-tool-label")?.textContent)).toEqual([
       "定时任务",
       "进展",
@@ -459,12 +459,10 @@ describe("sidebar 快捷操作最后一行只留图标", () => {
     expect(setConnectorsOpen).toHaveBeenCalledWith(true);
   });
 
-  it("「故障」入口在时排在这一行最左边，Tab 顺序紧跟在「Agent 任务」后面；打开的 trigger 是这个按钮", () => {
+  it("「故障」入口在时排在这一行最左边，Tab 顺序紧跟在归档开关后面；打开的 trigger 是这个按钮", () => {
     const open = vi.fn();
     const { container } = render(<RoomSidebar {...props({ incidentEntry: { count: 2, open } })} />);
-    const row = screen
-      .getByRole("navigation", { name: "快捷操作" })
-      .querySelector(".sidebar-tools")!;
+    const row = screen.getByRole("navigation", { name: "房间工具" });
     const tools = [...row.querySelectorAll("button")];
     expect(tools.map((tool) => tool.getAttribute("data-entry"))).toEqual([
       "incidents",
@@ -473,10 +471,10 @@ describe("sidebar 快捷操作最后一行只留图标", () => {
       "im",
       "connectors",
     ]);
-    const order = [...container.querySelectorAll<HTMLButtonElement>("nav.sidebar-actions button")];
-    const tasks = screen.getByRole("button", { name: /^Agent 任务/ });
+    const order = [...container.querySelectorAll<HTMLButtonElement>(".rooms-panel button")];
+    const archive = screen.getByRole("button", { name: "显示已归档房间" });
     const indexOf = (element: HTMLElement) => order.findIndex((button) => button === element);
-    expect(indexOf(tools[0]!)).toBe(indexOf(tasks) + 1);
+    expect(indexOf(tools[0]!)).toBe(indexOf(archive) + 1);
     fireEvent.click(tools[0]!);
     expect(open).toHaveBeenCalledWith(tools[0]);
   });

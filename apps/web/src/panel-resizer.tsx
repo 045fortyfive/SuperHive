@@ -7,7 +7,7 @@ import { animateLayout } from "./ui-utils";
 /** 侧栏默认宽度就是最小宽度：只能拖宽，不能比设计宽度更窄 */
 export const PANEL_LIMITS = {
   rooms: { min: 260, max: 480, key: "superhive.rooms-width" },
-  members: { min: 320, max: 560, key: "superhive.members-width" },
+  members: { min: 268, max: 560, key: "superhive.members-width" },
   // 停靠在对话旁边的文件预览：默认宽一些，Word、表格才看得清
   preview: { min: 360, max: 1600, default: 560, key: "superhive.preview-width" },
 } as const;
@@ -19,7 +19,7 @@ export type CollapsiblePanel = Exclude<ResizablePanel, "preview">;
 
 /**
  * 已经最窄还往边上拖，再多拖这么多像素就「松手收起」，拖回来就取消（rd-mini #1728）。
- * VS Code 的侧栏是越过最小宽度的一半（170 的一半，约 85px）；我们的最小宽度大（260、320），按一半要多拖 130～160px，
+ * VS Code 的侧栏是越过最小宽度的一半（170 的一半，约 85px）；我们的最小宽度大（260、268），按一半要多拖 130～134px，
  * 太远；推到最窄时手一般会多带出二三十像素，80px 不会误收，又一下就能拖到
  */
 export const COLLAPSE_OVERSHOOT = 80;

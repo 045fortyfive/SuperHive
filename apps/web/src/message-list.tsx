@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
   type Dispatch,
   type MouseEvent as ReactMouseEvent,
   type SetStateAction,
@@ -24,6 +25,7 @@ import type {
 } from "@superhive/protocol";
 import {
   InvocationChips,
+  InvocationInspector,
   canCancelInvocation,
   canRetryInvocation,
   isExtendableBlock,
@@ -33,7 +35,7 @@ import {
   waitingInvocationForQuestion,
 } from "./invocations";
 import { plainPreview } from "./activity";
-import { answerAwaits, attentionTarget, questionOf } from "./attention";
+import { answerAwaits, awaitingAnswerLabel, attentionTarget, questionOf } from "./attention";
 import { ThinkingCard, TraceRecap, cardAttention, showsLiveCard } from "./thinking-card";
 import { isMachineMessage, machinePreview, splitMentions } from "./machine-message";
 import { ShadowContent } from "./shadow-content";
@@ -336,7 +338,7 @@ export function MessageList({
     return byReply;
   }, [invocations, recalledMessageIds]);
   // 「思考中」过程卡挂在触发消息下面（见 cardsUnder）；输入框上方的胶囊用同一份口径跳过来（running-chips.tsx）
-  const { liveCards, processCardOf, cardsUnder, cardHostOf } = useLiveCards(
+  const { processCardOf, cardsUnder, cardHostOf } = useLiveCards(
     invocations,
     messages,
     currentRoomId,
@@ -457,9 +459,95 @@ export function MessageList({
     },
     [messageById, recalledMessageIds, loadedMessageIds, answerStateOf],
   );
-  // 同时超过 3 张在跑的卡片时只展开最新开工的那张，较早的只留一行
-  const workingCards = liveCards.filter((card) => !cardAttention(card.invocation));
-  const latestWorkingId = workingCards.at(-1)?.invocation.id;
+  // 等待中的调用只在对应提问上显示。历史尚未载入、被收回时，保留原消息下的状态与跳转。
+  const { questions, inlineIds, waitingOnQuestion } = useMemo(() => {
+    const rendered = new Set(timeline.map(({ message }) => message.id));
+    const questions = new Map<string, Invocation>();
+    const inlineIds = new Set<string>();
+    const waitingOnQuestion = new Set<string>();
+    for (const item of invocations.values()) {
+      if (
+        item.roomId !== currentRoomId ||
+        item.messageRecalled ||
+        recalledMessageIds.has(item.messageId)
+      )
+        continue;
+      if (item.status === "waiting_human") {
+        const asked = questionOf(item, messages);
+        if (
+          asked &&
+          !asked.withdrawn &&
+          rendered.has(asked.id) &&
+          waitingInvocationForQuestion(asked, [item])
+        ) {
+          questions.set(asked.id, item);
+          waitingOnQuestion.add(item.id);
+          inlineIds.add(item.id);
+          continue;
+        }
+      }
+      // 合批时每条消息自己的详情和跳转仍要能打开。
+      if (showsLiveCard(item) && cardHostOf.get(item.id) === item.messageId) inlineIds.add(item.id);
+    }
+    return { questions, inlineIds, waitingOnQuestion };
+  }, [timeline, invocations, currentRoomId, recalledMessageIds, messages, cardHostOf]);
+  // 任务结束时原来的过程行会卸载，已打开的详情仍跟随同一个调用实时更新。
+  const [inspectedId, inspect] = useState<string>();
+  const inspected = inspectedId ? invocations.get(inspectedId) : undefined;
+  const inspection = {
+    connectionState,
+    participants,
+    isOwner,
+    selfName: username,
+    traces,
+    canJumpTo: (messageId: string) => loadedMessageIds.has(messageId),
+    onJump: (messageId: string, origin?: Invocation) => {
+      jumpToMessage(messageId);
+      if (origin) jump.flashOrigin({ invocationIds: [origin.id] });
+    },
+    onOpenTerminal: isOwner
+      ? (invocation: Invocation) => {
+          const agent = localAgentFor(invocation.agentName);
+          return agent ? () => void openAgentTerminal(agent) : undefined;
+        }
+      : undefined,
+    onViewChanges:
+      canViewWorkspace && currentRoomWorkspace
+        ? (invocation: Invocation) => openWorkspaceFor(invocation.agentName)
+        : undefined,
+  };
+  const renderInvocations = (items: Invocation[], inline = false, recalled = false) =>
+    items.length > 0 && (
+      <InvocationChips
+        {...inspection}
+        recalled={recalled}
+        inline={inline}
+        invocations={items}
+        allInvocations={invocations}
+        onInspect={inspect}
+        onViewProcess={(invocation) => {
+          const card = processCardOf.get(invocation.id);
+          // 卡片就挂在这条消息正下方时不用跳
+          return card && !inline && cardHostOf.get(card) !== invocation.messageId
+            ? () => jump.jumpToProcess(card, { invocationIds: [invocation.id] })
+            : undefined;
+        }}
+        flashedIds={jump.flash.invocationIds}
+        readOnly={readOnly}
+        onRetry={(invocation) => actions.retryInvocation(invocation)}
+        onRetryWithModel={isOwner ? setRetryModelFor : undefined}
+        onOpenProxySettings={
+          isOwner && openProxySettings
+            ? (invocation) => (localAgentFor(invocation.agentName) ? openProxySettings : undefined)
+            : undefined
+        }
+        onCancel={actions.cancelInvocation}
+        onDismiss={(invocation) => actions.dismissInvocations([invocation])}
+        onExtend={actions.extendAgentBudget}
+        onSteer={actions.steerInvocation}
+        onPreempt={actions.preemptInvocation}
+      />
+    );
   /** 一张过程卡：挂在它在处理的那条消息正下方，所以不再引用触发消息 */
   const renderLiveCard = ({
     invocation,
@@ -468,6 +556,7 @@ export function MessageList({
     invocation: Invocation;
     batch: Invocation[];
   }) => {
+    if (waitingOnQuestion.has(invocation.id)) return null;
     const triggers = batch
       .map((item) => messageById.get(item.messageId))
       .filter((message): message is ChatMessage => Boolean(message))
@@ -482,7 +571,8 @@ export function MessageList({
         batchSeqs={triggers.map((message) => message.seq)}
         batchIds={batch.map((item) => item.id)}
         traceAllowed={traceAllowed}
-        // 卡片就挂在触发消息下面，正上方的状态条已经有「停止这一轮」，卡片上不再放第二个；右键菜单里照样能停
+        actions={inlineIds.has(invocation.id) && renderInvocations([invocation], true)}
+        onExpand={scroll.releaseBottomPin}
         onAvatarMenu={(event) =>
           openSenderMenu(event, {
             id: invocation.agentId,
@@ -493,7 +583,9 @@ export function MessageList({
           if (keepsNativeContextMenu(event)) return;
           const live = batch.filter(canCancelInvocation);
           const stoppable =
-            live.length > 0 && (!guest || guestCanStopTurn(invocation, batch, username));
+            !readOnly &&
+            live.length > 0 &&
+            (!guest || guestCanStopTurn(invocation, batch, username));
           event.preventDefault();
           openContextMenu({
             ...contextMenuPoint(event),
@@ -518,7 +610,7 @@ export function MessageList({
             }),
           });
         }}
-        defaultCollapsed={workingCards.length > 3 && latestWorkingId !== invocation.id}
+        defaultCollapsed
         // 从合批里任何一条跳过来（成员列表、状态条、底部胶囊）都闪这张卡
         flashed={batch.some((item) => jump.flash.invocationIds.has(item.id))}
         {...(cardAttention(invocation) === "question"
@@ -552,6 +644,10 @@ export function MessageList({
     { separated = false, withDivider = true }: { separated?: boolean; withDivider?: boolean } = {},
   ) => {
     const grouped = groupedWithPrevious && !separated;
+    const pendingQuestion = questions.get(message.id);
+    const remaining = (invocationsByMessage.get(message.id) ?? []).filter(
+      (item) => !inlineIds.has(item.id),
+    );
     return (
       <Fragment key={message.id}>
         {withDivider && newDay && <DateDivider at={message.createdAt} now={today} />}
@@ -596,7 +692,9 @@ export function MessageList({
             choiceAnswers={choiceAnswers}
             loadedMessageIds={loadedMessageIds}
             processCardOf={processCardOf}
-            cardHostOf={cardHostOf}
+            invocationRow={renderInvocations(remaining, false, Boolean(message.deletedAt))}
+            pendingQuestion={pendingQuestion}
+            questionActions={pendingQuestion && renderInvocations([pendingQuestion], true)}
             replyTarget={replyTargetOf(message)}
             replySource={message.deletedAt ? undefined : invocationByReply.get(message.id)}
             quoteState={quoteStateOf(message)}
@@ -609,7 +707,6 @@ export function MessageList({
             isOwner={isOwner}
             base={base}
             authToken={authToken}
-            connectionState={connectionState}
             participants={participants}
             invocations={invocations}
             traces={traces}
@@ -627,10 +724,6 @@ export function MessageList({
             locateMessageFromMarkdown={locateMessageFromMarkdown}
             onRecordTodo={onRecordTodo}
             dockPreview={dockPreview}
-            setRetryModelFor={setRetryModelFor}
-            localAgentFor={localAgentFor}
-            openAgentTerminal={openAgentTerminal}
-            openProxySettings={openProxySettings}
             canViewWorkspace={canViewWorkspace}
             openWorkspaceFor={openWorkspaceFor}
           />
@@ -653,6 +746,17 @@ export function MessageList({
       aria-live="polite"
       onScroll={handleScroll}
     >
+      {inspected &&
+        inspected.roomId === currentRoomId &&
+        !inspected.messageRecalled &&
+        !recalledMessageIds.has(inspected.messageId) && (
+          <InvocationInspector
+            {...inspection}
+            selected={inspected}
+            others={[...invocations.values()]}
+            onClose={() => inspect(undefined)}
+          />
+        )}
       <ShadowContent host={shadowHost}>
         <div className="message-shadow-inner">
           {!messagesLoaded &&
@@ -834,7 +938,9 @@ function MessageItem({
   choiceAnswers,
   loadedMessageIds,
   processCardOf,
-  cardHostOf,
+  invocationRow,
+  pendingQuestion,
+  questionActions,
   replyTarget,
   replySource,
   quoteState,
@@ -847,7 +953,6 @@ function MessageItem({
   isOwner,
   base,
   authToken,
-  connectionState,
   participants,
   invocations,
   traces,
@@ -865,10 +970,6 @@ function MessageItem({
   locateMessageFromMarkdown,
   onRecordTodo,
   dockPreview,
-  setRetryModelFor,
-  localAgentFor,
-  openAgentTerminal,
-  openProxySettings,
   canViewWorkspace,
   openWorkspaceFor,
 }: {
@@ -880,8 +981,9 @@ function MessageItem({
   choiceAnswers: ReadonlyMap<string, QuestionAnswer>;
   loadedMessageIds: ReadonlySet<string>;
   processCardOf: ReadonlyMap<string, string>;
-  /** 过程卡 → 它挂在哪条消息下面：挂在这条下面的，状态条不再给「查看过程」 */
-  cardHostOf: ReadonlyMap<string, string>;
+  invocationRow: ReactNode;
+  pendingQuestion: Invocation | undefined;
+  questionActions: ReactNode;
   replyTarget: ReplyTarget | undefined;
   /** 产生这条回复的那次调用（有过程记录时右键能「看这一轮过程」） */
   replySource: Invocation | undefined;
@@ -896,7 +998,6 @@ function MessageItem({
   isOwner: boolean;
   base: string;
   authToken: string | undefined;
-  connectionState: "connecting" | "online" | "offline";
   participants: Participant[];
   invocations: ReadonlyMap<string, Invocation>;
   traces: ReadonlyMap<string, TraceStep[]>;
@@ -915,11 +1016,6 @@ function MessageItem({
   locateMessageFromMarkdown: (target: { messageId: string; messageSeq: number }) => void;
   onRecordTodo?: ((message: ChatMessage) => Promise<void>) | undefined;
   dockPreview: DockPreview;
-  setRetryModelFor: Dispatch<SetStateAction<Invocation | undefined>>;
-  localAgentFor: (name: string) => LocalAgent | undefined;
-  openAgentTerminal: (agent: LocalAgent) => Promise<void>;
-  /** 设置 → 这台电脑 → 网络代理：本机 Agent 连不上模型服务时的入口 */
-  openProxySettings?: (() => void) | undefined;
   canViewWorkspace: boolean;
   openWorkspaceFor: (agent: string) => void;
 }) {
@@ -946,13 +1042,21 @@ function MessageItem({
     recallMessage,
     retryInvocation,
     cancelInvocation,
-    dismissInvocations,
-    extendAgentBudget,
-    steerInvocation,
-    preemptInvocation,
     copyPlainText,
   } = actions;
+  const waiting =
+    !message.deletedAt &&
+    !message.withdrawn &&
+    (message.approval ? pendingApprovals.has(message.id) : Boolean(pendingQuestion));
+  const questionLabel = pendingQuestion
+    ? awaitingAnswerLabel(answerAwaits(pendingQuestion, { username, isOwner }))
+    : t("等你回答");
+  const rawQuestion =
+    waiting && message.text?.key === "question.ask" ? message.text.params?.question : undefined;
   const bodyContent = messageBodyContent(message);
+  // 只省略卡片里重复的前缀，复制、引用保留消息原文。
+  const displayContent =
+    typeof rawQuestion === "string" && rawQuestion.trim() ? rawQuestion : bodyContent;
   const self = message.senderName.toLocaleLowerCase() === username.toLocaleLowerCase();
   /** 新邮件提醒：画成邮件卡片（多封的旧提醒拼不出来，照旧显示原文） */
   const mailKind = message.kind === "mail";
@@ -1046,10 +1150,14 @@ function MessageItem({
           : replySource && replySteps?.length
             ? () => revealRecap(replySource.id)
             : cardInvocation
-              ? () =>
-                  void jumpToProcess(processCardOf.get(cardInvocation.id)!, {
-                    invocationIds: [cardInvocation.id],
-                  })
+              ? () => {
+                  if (cardInvocation.status === "waiting_human")
+                    jump.locateAttention(cardInvocation);
+                  else
+                    jumpToProcess(processCardOf.get(cardInvocation.id)!, {
+                      invocationIds: [cardInvocation.id],
+                    });
+                }
               : undefined,
         viewChanges:
           message.senderType === "agent" && canViewWorkspace && currentRoomWorkspace
@@ -1130,7 +1238,7 @@ function MessageItem({
   return (
     <article
       className={`message ${message.senderType} ${
-        // 新邮件提醒以房主名义发出，但不是他说的话：不放进右边自己的气泡，放左边画成邮件卡片
+        // 新邮件提醒以房主名义发出，保留专用身份。
         message.senderType === "human" &&
         !mailKind &&
         message.senderName.toLocaleLowerCase() === username.toLocaleLowerCase()
@@ -1141,11 +1249,14 @@ function MessageItem({
       } ${selectedMessageIds.has(message.id) ? "selected" : ""} ${
         message.deletedAt ? "deleted" : ""
       } ${highlightedMessageId === message.id || flash.messageIds.has(message.id) ? "highlighted" : ""} ${
-        message.kind === "question" ? `question${message.withdrawn ? " withdrawn" : ""}` : ""
+        message.kind === "question"
+          ? `question${message.withdrawn ? " withdrawn" : ""}${waiting ? " awaiting" : ""}`
+          : ""
       } ${message.kind === "progress" ? "progress-update" : ""} ${isMachine(message) ? "machine" : ""} ${
         textSelect.selecting ? "text-selecting" : ""
       }`}
       data-message-id={message.id}
+      data-activity-id={waiting ? pendingQuestion?.id : undefined}
       style={message.senderType === "human" ? avatarHueStyle(message.senderName) : undefined}
       onClick={
         shareMode && !message.deletedAt ? () => toggleMessageSelected(message.id) : undefined
@@ -1217,7 +1328,11 @@ function MessageItem({
                 {message.senderName}
               </strong>
             )}
-            {message.senderType === "agent" && <b>Agent</b>}
+            {message.senderType === "agent" && <span className="sr-only">Agent</span>}
+            {self && !mailKind && message.senderType === "human" && <b>{t("你")}</b>}
+            {waiting && !pendingAnswers.has(message.id) && !choiceAnswers.has(message.id) && (
+              <span className="question-state">{questionLabel}</span>
+            )}
             {message.kind === "progress" && (
               <Tooltip content={t("Agent 执行中途发来的进度，最终结论在它之后的回复里")}>
                 <span className="message-progress-tag">{t("进度")}</span>
@@ -1274,6 +1389,7 @@ function MessageItem({
               </Pressable>
             </Tooltip>
             {replyLink}
+            {questionActions}
           </header>
         )}
         {grouped && replyLink && <div className="message-reply-to-row">{replyLink}</div>}
@@ -1362,9 +1478,9 @@ function MessageItem({
                   <p className="message-plain">{mailPlainText(bodyContent)}</p>
                 )
               ) : (
-                (quoteState?.body ?? bodyContent) && (
+                (quoteState?.body ?? displayContent) && (
                   <CollapsibleMessage
-                    content={quoteState?.body ?? bodyContent}
+                    content={quoteState?.body ?? displayContent}
                     // 代发邮件的申请要看完全文才能批：不折叠
                     enabled={
                       message.senderType === "agent" && message.approval?.tool !== "hive_mail_send"
@@ -1378,11 +1494,13 @@ function MessageItem({
                   >
                     <Suspense
                       fallback={
-                        <p className="message-body-fallback">{quoteState?.body ?? bodyContent}</p>
+                        <p className="message-body-fallback">
+                          {quoteState?.body ?? displayContent}
+                        </p>
                       }
                     >
                       <MessageMarkdown
-                        content={quoteState?.body ?? bodyContent}
+                        content={quoteState?.body ?? displayContent}
                         onLocateMessage={locateMessageFromMarkdown}
                       />
                     </Suspense>
@@ -1408,12 +1526,8 @@ function MessageItem({
         {message.question && !message.deletedAt && (
           <QuestionOptions
             spec={message.question}
-            waiting={
-              message.approval
-                ? pendingApprovals.has(message.id)
-                : !message.withdrawn &&
-                  Boolean(waitingInvocationForQuestion(message, invocations.values()))
-            }
+            waiting={waiting}
+            labelInHeader
             {...(message.withdrawn ? { withdrawn: message.withdrawn } : {})}
             allowOther={!message.approval}
             readOnly={readOnly}
@@ -1426,74 +1540,19 @@ function MessageItem({
           !message.question &&
           message.withdrawn &&
           !message.deletedAt && <QuestionWithdrawnNote withdrawal={message.withdrawn} />}
-        {!shareMode &&
-          !readOnly &&
-          !message.question &&
-          !message.withdrawn &&
-          waitingInvocationForQuestion(message, invocations.values()) && (
-            <Pressable
-              className="question-answer"
-              aria-label={t("回答 {0} 的提问", { 0: message.senderName })}
-              onClick={(event) => {
-                event.stopPropagation();
-                answerQuestion(message);
-              }}
-            >
-              {answering?.id === message.id ? t("正在回答…") : t("回答")}
-            </Pressable>
-          )}
-        {invocationsByMessage.has(message.id) && (
-          <InvocationChips
-            recalled={Boolean(message.deletedAt)}
-            connectionState={connectionState}
-            invocations={invocationsByMessage.get(message.id) ?? []}
-            allInvocations={invocations}
-            participants={participants}
-            canJumpTo={(messageId) => loadedMessageIds.has(messageId)}
-            onJump={(messageId, origin) => {
-              jumpToMessage(messageId);
-              if (origin) flashOrigin({ invocationIds: [origin.id] });
+        {!shareMode && !readOnly && !message.question && !message.withdrawn && pendingQuestion && (
+          <Pressable
+            className="question-answer"
+            aria-label={t("回答 {0} 的提问", { 0: message.senderName })}
+            onClick={(event) => {
+              event.stopPropagation();
+              answerQuestion(message);
             }}
-            onViewProcess={(invocation) => {
-              const card = processCardOf.get(invocation.id);
-              // 卡片就挂在这条消息正下方时不用跳
-              return card && cardHostOf.get(card) !== message.id
-                ? () => jumpToProcess(card, { invocationIds: [invocation.id] })
-                : undefined;
-            }}
-            flashedIds={flash.invocationIds}
-            readOnly={readOnly}
-            onRetry={(invocation) => retryInvocation(invocation)}
-            onRetryWithModel={isOwner ? setRetryModelFor : undefined}
-            onOpenProxySettings={
-              isOwner && openProxySettings
-                ? (invocation) =>
-                    localAgentFor(invocation.agentName) ? openProxySettings : undefined
-                : undefined
-            }
-            onCancel={cancelInvocation}
-            onDismiss={(invocation) => dismissInvocations([invocation])}
-            onExtend={extendAgentBudget}
-            onSteer={steerInvocation}
-            onPreempt={preemptInvocation}
-            onOpenTerminal={
-              isOwner
-                ? (invocation) => {
-                    const agent = localAgentFor(invocation.agentName);
-                    return agent ? () => void openAgentTerminal(agent) : undefined;
-                  }
-                : undefined
-            }
-            onViewChanges={
-              canViewWorkspace && currentRoomWorkspace
-                ? (invocation) => openWorkspaceFor(invocation.agentName)
-                : undefined
-            }
-            isOwner={isOwner}
-            selfName={username}
-            traces={traces}
-          />
+          >
+            {answering?.id === message.id ? t("正在回答…") : t("回答")}
+          </Pressable>
         )}
+        {invocationRow}
         {(invocationsByMessage.get(message.id) ?? [])
           .filter(
             (invocation) =>
@@ -1647,6 +1706,7 @@ function MessageItem({
             // 右键菜单的键盘 / 触屏入口：和右键是同一份菜单
             <IconButton
               size="sm"
+              className="message-more"
               label={t("更多操作")}
               tooltip={t("更多（也可以右键消息）")}
               aria-haspopup="menu"
@@ -1720,10 +1780,18 @@ function PendingMessageItem({
       aria-busy={item.state === "sending"}
       style={avatarHueStyle(username)}
     >
+      {grouped ? (
+        <GroupedTime at={item.createdAt} options={timeOptions} />
+      ) : (
+        <span className="avatar human" aria-hidden="true">
+          <AvatarGlyph type="human" name={username} />
+        </span>
+      )}
       <div className="message-content">
         {!grouped && (
           <header>
             <strong className="message-sender">{username}</strong>
+            <b>{t("你")}</b>
             <MessageTime at={item.createdAt} options={timeOptions} />
             <span className="message-seq message-seq-placeholder" aria-hidden="true">
               #{predictedSeq}

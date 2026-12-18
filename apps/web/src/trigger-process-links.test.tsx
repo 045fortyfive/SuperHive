@@ -1,6 +1,14 @@
 // @vitest-environment jsdom
 import type { ComponentProps, ReactNode } from "react";
-import { cleanup, fireEvent, render, renderHook, act, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  act,
+  screen,
+  within,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage, Invocation } from "@superhive/protocol";
 import { MessageList } from "./message-list";
@@ -158,10 +166,27 @@ function setup(
       />
     </>,
   );
-  return { view, jump };
+  return { view, jump, props };
 }
 
 describe("原消息 → 过程卡", () => {
+  it("查看中的调用结束后详情继续更新，关闭后焦点跟随原消息的新入口", () => {
+    const { view, props } = setup([question], [running]);
+    const trigger = screen.getByRole("button", { name: /查看调用详情/ });
+    trigger.focus();
+    fireEvent.click(trigger);
+    const dialog = screen.getByRole("dialog", { name: "调用详情" });
+    const done: Invocation = { ...running, status: "completed", finishedAt: at };
+    view.rerender(
+      <>
+        <MessageList {...props} invocations={new Map([[running.id, done]])} />
+      </>,
+    );
+    expect(screen.getByRole("dialog", { name: "调用详情" })).toBe(dialog);
+    expect(within(dialog).getByText("已完成")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "关闭调用详情" }));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: /查看调用详情/ }));
+  });
   it("过程卡就挂在触发消息正下方：进行中、等你回答的状态条不用再给「查看过程」", () => {
     const later: ChatMessage = { ...question, id: "later", seq: 6380, content: "后来又聊了别的" };
     for (const status of ["running", "waiting_human"] as const) {
@@ -235,8 +260,8 @@ describe("原消息 → 过程卡", () => {
     const { view } = setup([question], [running], { invocationIds: ["task"] });
     const flashed = view.container.querySelectorAll(".jump-flash");
     expect([...flashed].map((element) => element.className.split(" ")[0])).toEqual([
-      "invocation-chip",
       "thinking-card",
+      "invocation-chip",
     ]);
   });
 });
@@ -418,16 +443,29 @@ describe("底部「等你回答」卡片 → 具体那条提问", () => {
     parentMessageId: question.id,
   };
 
-  it("提问已载入：按钮写明提问序号，点了按提问定位并让卡片一起闪", () => {
-    const { jump } = setup(
+  it("提问已载入：在提问处保留详情和回答，不再另画过程卡和状态条", () => {
+    const { view } = setup(
       [question, asked],
       [{ ...waiting, questionMessageId: asked.id, questionSeq: asked.seq }],
     );
-    const button = screen.getByRole("button", { name: "跳到 worker 的提问 #6410" });
-    expect(button.textContent).toBe("看提问 #6410");
-    fireEvent.click(button);
-    expect(jump.locateAttention).toHaveBeenCalledWith(expect.objectContaining({ id: "task" }));
-    expect(jump.flashOrigin).toHaveBeenCalledWith({ invocationIds: ["task"] });
+    const card = view.container.querySelector<HTMLElement>('[data-message-id="asked"]')!;
+    expect(within(card).getByRole("button", { name: "回答 worker 的提问" })).toBeTruthy();
+    expect(within(card).getByRole("button", { name: /查看调用详情/ })).toBeTruthy();
+    expect(card.dataset.activityId).toBe("task");
+    expect(view.container.querySelector(".thinking-card")).toBeNull();
+    expect(view.container.querySelector('[data-message-id="question"] .invocation-row')).toBeNull();
+  });
+
+  it("同一次调用多次提问时只让对应的那一条可回答", () => {
+    const previous = { ...asked, id: "previous", seq: asked.seq - 1 };
+    const { view } = setup(
+      [question, previous, asked],
+      [{ ...waiting, questionMessageId: asked.id }],
+    );
+    const cards = view.container.querySelectorAll("article.awaiting");
+    expect(cards).toHaveLength(1);
+    expect(cards[0]?.getAttribute("data-message-id")).toBe(asked.id);
+    expect(screen.getAllByRole("button", { name: "回答 worker 的提问" })).toHaveLength(1);
   });
 
   it("提问没载入：按调用上记下的序号显示，点了交给 locateAttention 补拉再跳", () => {
@@ -442,7 +480,7 @@ describe("底部「等你回答」卡片 → 具体那条提问", () => {
 
   it("旧调用没有记下提问：已载入的按父消息找到，没载入时只写「看提问」，照样能点", () => {
     const first = setup([question, asked], [waiting]);
-    expect(screen.getByRole("button", { name: "跳到 worker 的提问 #6410" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "回答 worker 的提问" })).toBeTruthy();
     first.view.unmount();
     const { jump } = setup([question], [waiting]);
     const button = screen.getByRole("button", { name: "跳到 worker 的提问" });
@@ -522,8 +560,9 @@ describe("访客、成员看到别人的提问：写明在等谁", () => {
     const card = screen.getByRole("article", { name: "worker 在等 Alice 回答" });
     expect(card.querySelector(".thinking-card-state")?.textContent).toBe("等 Alice 回答");
     const chips = screen.getByRole("list", { name: "Agent 调用状态" });
-    expect(chips.textContent).toContain("等 Alice 回答");
+    expect(within(chips).getByRole("button", { name: /等 Alice 回答.*查看调用详情/ })).toBeTruthy();
     expect(chips.textContent).not.toContain("等你回答");
+    expect(within(chips).queryByRole("button", { name: "停止 @worker" })).toBeNull();
   });
 });
 

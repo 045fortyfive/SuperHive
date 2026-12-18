@@ -691,3 +691,57 @@ button.invocation-summary:focus-visible {
     box-shadow: 0 0 0 2px var(--accent-soft);
   }
 }
+
+/* 卡片已有状态和耗时。详情、停止沿用原调用的权限与合批逻辑。 */
+.invocation-row.inline {
+  margin: 0;
+  align-items: center;
+}
+
+.invocation-row.inline .invocation-chip {
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+
+.invocation-row.inline .invocation-summary {
+  min-height: 28px;
+  padding-inline: 6px;
+}
+
+.invocation-row.inline .invocation-summary:hover {
+  background: var(--bg-hover);
+}
+
+.invocation-row.inline .invocation-details-affordance {
+  margin-left: 0;
+}
+
+.invocation-row.inline .invocation-chip .btn {
+  --btn-height: 28px;
+}
+
+@media (hover: none) {
+  .invocation-row.inline .invocation-summary {
+    min-height: 36px;
+  }
+
+  .invocation-row.inline .invocation-chip .btn,
+  .thinking-card-controls .btn.btn {
+    --btn-height: 36px;
+  }
+}
+
+.message.question .message-content > header {
+  align-items: center;
+}
+
+.message.question .invocation-row.inline {
+  margin: 0 0 0 auto;
+}
+
+@media (max-width: 720px) {
+  .message.awaiting .invocation-row.inline {
+    margin-left: 0;
+  }
+}

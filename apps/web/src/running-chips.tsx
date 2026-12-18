@@ -7,6 +7,7 @@ import {
   awaitingAnswerTitle,
   type AnswerAwaits,
 } from "./attention";
+import { Icon } from "./app-icons";
 import { AvatarGlyph } from "./avatar";
 import { ContextMenu, type ContextMenuState } from "./context-menu";
 import { t } from "./i18n";
@@ -86,14 +87,18 @@ function ChipBody({ row, awaits }: { row: AgentActivityRow; awaits?: AnswerAwait
   const name = row.participant.username;
   return (
     <>
-      <span className="mention-avatar agent" aria-hidden="true">
-        <AvatarGlyph
-          type="agent"
-          name={name}
-          provider={row.participant.provider}
-          avatar={row.participant.avatar}
-        />
-      </span>
+      {row.state === "waiting" ? (
+        <Icon name="arrow-up" size={14} />
+      ) : (
+        <span className="mention-avatar agent" aria-hidden="true">
+          <AvatarGlyph
+            type="agent"
+            name={name}
+            provider={row.participant.provider}
+            avatar={row.participant.avatar}
+          />
+        </span>
+      )}
       <strong>{name}</strong>
       {row.state === "waiting" && (
         <span className="typing-agent-state">{awaitingAnswerLabel(awaits)}</span>
@@ -103,12 +108,68 @@ function ChipBody({ row, awaits }: { row: AgentActivityRow; awaits?: AnswerAwait
   );
 }
 
-/**
- * 输入框正上方的一排小胶囊：谁在处理、谁在等你回答 / 等你决定。不在消息列表里，翻到哪里都看得见、随时能点；
- * 点一下跳到它的过程卡（挂在触发消息下面）、提问或带「继续」的状态条。
- * 只占一行：放不下的收进末尾的「+N」，点开列出其余的；等你回答、等你决定的排最前，不收进去
- */
+/** 只观察正在显示的任务卡和提问。窗口之外或还没载入的始终保留跳转入口。 */
+function useVisibleActivity(root: HTMLElement | null | undefined) {
+  const [visible, setVisible] = useState<ReadonlySet<string>>(() => new Set());
+  const targets = useRef(new Map<Element, string>());
+  const observer = useRef<IntersectionObserver | null>(null);
+  useEffect(() => {
+    setVisible((previous) => (previous.size ? new Set() : previous));
+    if (!root || typeof IntersectionObserver === "undefined") return;
+    const current = new IntersectionObserver(
+      (entries) => {
+        setVisible((previous) => {
+          const next = new Set(previous);
+          for (const entry of entries) {
+            const id = targets.current.get(entry.target);
+            if (!id) continue;
+            if (entry.isIntersecting) next.add(id);
+            else next.delete(id);
+          }
+          return previous.size === next.size && [...previous].every((id) => next.has(id))
+            ? previous
+            : next;
+        });
+      },
+      { root },
+    );
+    observer.current = current;
+    return () => {
+      current.disconnect();
+      observer.current = null;
+      targets.current.clear();
+    };
+  }, [root]);
+
+  // 渲染窗口、房间或任务状态变化后，节点可能被替换（包括同一个调用切换到提问）。
+  useEffect(() => {
+    const current = observer.current;
+    if (!current || !root) return;
+    const next = new Map<Element, string>();
+    for (const node of (root.shadowRoot ?? root).querySelectorAll<HTMLElement>(
+      "[data-activity-id]",
+    )) {
+      next.set(node, node.dataset.activityId!);
+    }
+    const removed = new Set<string>();
+    for (const [node, id] of targets.current) {
+      if (next.get(node) === id) continue;
+      current.unobserve(node);
+      removed.add(id);
+    }
+    for (const [node, id] of next) {
+      if (targets.current.get(node) !== id) current.observe(node);
+    }
+    targets.current = next;
+    if (removed.size)
+      setVisible((previous) => new Set([...previous].filter((id) => !removed.has(id))));
+  });
+  return visible;
+}
+
+/** 输入框上方只提示屏幕外的任务。看得到的问题直接在原处回答。 */
 export function RunningChips({
+  messageList,
   participants,
   invocations,
   messages,
@@ -117,6 +178,7 @@ export function RunningChips({
   isOwner,
   jump,
 }: {
+  messageList?: HTMLElement | null;
   participants: readonly Participant[];
   invocations: ReadonlyMap<string, Invocation>;
   messages: readonly ChatMessage[];
@@ -126,9 +188,20 @@ export function RunningChips({
   jump: Jump;
 }) {
   const { processCardOf, cardHostOf } = useLiveCards(invocations, messages, roomId);
+  const watching =
+    processCardOf.size > 0 ||
+    [...invocations.values()].some(
+      (item) => item.roomId === roomId && item.status === "waiting_human",
+    );
+  const visibleIds = useVisibleActivity(watching ? messageList : null);
   const rows = useMemo(
-    () => agentActivity(participants, invocations.values(), roomId, { decide: isOwner }),
-    [participants, invocations, roomId, isOwner],
+    () =>
+      agentActivity(participants, invocations.values(), roomId, {
+        decide: isOwner,
+        visible: (item) =>
+          item.status !== "queued" && visibleIds.has(processCardOf.get(item.id) ?? item.id),
+      }),
+    [participants, invocations, roomId, isOwner, visibleIds, processCardOf],
   );
   const working = rows.some((row) => !needsYou(row));
   const pinned = rows.filter(needsYou).length;

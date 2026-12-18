@@ -53,6 +53,8 @@ import { getLocale, t } from "./i18n";
 import { TodoPanel } from "./todos";
 import { todoApi, todoFromMessage } from "./todo-api";
 import { useMessageActions } from "./use-message-actions";
+import { splitMentions } from "./machine-message";
+import { plainPreview } from "./activity";
 import { agentTaskAttention, agentTasks, isRunningTask, nextAgentTaskIndex } from "./agent-tasks";
 import { answerAwaits, attentionLabels, awaitingAnswerLabel } from "./attention";
 import { ArtifactsPanel, useArtifactCount } from "./artifacts";
@@ -439,6 +441,7 @@ export function useRoomWorkspace({
   });
   pendingRef.current = pendingMessages;
   const composer = useComposer({
+    currentRoomName,
     username,
     currentRoomId,
     participants,
@@ -613,9 +616,32 @@ export function useRoomWorkspace({
     if (!tasks) return undefined;
     const first = tasks[0]!;
     const attention = agentTaskAttention(first, { username, isOwner });
+    const trigger =
+      messages.find((message) => message.id === first.messageId) ??
+      invocationMessages.get(first.messageId);
+    // 一条消息分派给多个人时，优先展示这个名字之后的文字。
+    const parts =
+      trigger && !trigger.deletedAt && !first.messageRecalled
+        ? splitMentions(trigger.content.slice(0, 300))
+        : [];
+    const index = parts.findIndex(
+      (part) => part.mention && part.text.slice(1).toLocaleLowerCase() === name.toLocaleLowerCase(),
+    );
+    const next = index >= 0 ? parts[index + 1] : undefined;
+    const brief =
+      next && !next.mention && next.text.trim()
+        ? next.text
+        : parts.find((part) => !part.mention && part.text.trim())?.text;
     return {
       count: tasks.length,
-      seq: taskMessageSeq(first),
+      seq: trigger?.seq,
+      preview: brief ? plainPreview(brief).trim() : undefined,
+      status:
+        first.status === "queued"
+          ? t("排队中")
+          : first.status === "cancelling"
+            ? t("停止中")
+            : t("执行中"),
       // 停下在等人：悬停提示写明是等你回答、等你放行还是等你决定（访客看别人的提问写「等 Bob 回答」）
       ...(attention
         ? {
@@ -1205,6 +1231,7 @@ export function RoomWorkspace({
                 onOpenSendSettings={openSendSettings}
                 status={
                   <RunningChips
+                    messageList={scroll.shadowHost}
                     participants={participants}
                     invocations={invocations}
                     messages={messages}

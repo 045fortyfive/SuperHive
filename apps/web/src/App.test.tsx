@@ -830,7 +830,7 @@ describe("App mention autocomplete", () => {
     );
     expect(screen.getByText("Updated while plugins are enabled")).toBeTruthy();
 
-    const composer = screen.getByPlaceholderText("发送消息，输入 @ 选择成员…");
+    const composer = screen.getByPlaceholderText("发消息到 #general，输入 @ 提及成员…");
     const sentBefore = socket.sent.length;
     fireEvent.change(composer, { target: { value: "/roll 2d6" } });
     fireEvent.keyDown(composer, { key: "Enter", code: "Enter", ctrlKey: true });
@@ -918,7 +918,7 @@ describe("App mention autocomplete", () => {
     await waitFor(() => expect(document.activeElement?.tagName).toBe("TEXTAREA"));
   });
 
-  it("keeps members ordered by last activity across snapshots and presence updates", async () => {
+  it("keeps busy members first and orders each group by last activity across presence updates", async () => {
     localStorage.setItem("superhive.username", "Alice");
     render(<App />);
     await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
@@ -961,7 +961,14 @@ describe("App mention autocomplete", () => {
       );
 
     act(() => snapshot([busy, self, recent, offline, offlineRecent]));
-    expect(memberNames()).toEqual(["zulu", "Alice", "alpha", "offline-new", "offline-old"]);
+    expect(memberNames()).toEqual(["alpha", "zulu", "Alice", "offline-new", "offline-old"]);
+    const details = screen.getByRole("button", { name: "显示详情" });
+    fireEvent.click(details);
+    expect(details.getAttribute("aria-expanded")).toBe("true");
+    expect(document.querySelector(".member-list")?.getAttribute("data-details")).toBe("true");
+    fireEvent.click(details);
+    expect(details.getAttribute("aria-expanded")).toBe("false");
+    expect(document.querySelector(".member-list")?.hasAttribute("data-details")).toBe(false);
 
     const activeSelf = { ...self, lastSeenAt: "2026-11-17T10:00:03.500Z" };
     const message: ChatMessage = {
@@ -982,7 +989,7 @@ describe("App mention autocomplete", () => {
       socket.serverEvent({ type: "message.created", message });
       socket.serverEvent({ type: "presence.changed", participant: activeSelf });
     });
-    expect(memberNames()).toEqual(["Alice", "zulu", "alpha", "offline-new", "offline-old"]);
+    expect(memberNames()).toEqual(["alpha", "Alice", "zulu", "offline-new", "offline-old"]);
 
     const active = { ...busy, lastSeenAt: "2026-11-17T10:00:04.000Z" };
     act(() => socket.serverEvent({ type: "presence.changed", participant: active }));
@@ -1532,7 +1539,7 @@ describe("App mention autocomplete", () => {
     expect(membersPanel.classList.contains("mobile-open")).toBe(false);
     expect(document.activeElement).toBe(membersTrigger);
 
-    const composer = screen.getByPlaceholderText("发送消息，输入 @ 选择成员…");
+    const composer = screen.getByPlaceholderText("发消息到 #general，输入 @ 提及成员…");
     expect((composer as HTMLTextAreaElement).style.height).toBe("54px");
 
     const sentBeforeComposition = socket.sent.length;
@@ -1992,7 +1999,27 @@ describe("App mention autocomplete", () => {
     expect(within(dialog).queryByText("清理选中（0）")).toBeNull();
   });
 
-  it("shows the workspace's git branch under the room name and keeps it updated", async () => {
+  it("再次选择当前房间时也关闭手机房间列表，并把焦点还给入口", async () => {
+    localStorage.setItem("superhive.username", "Alice");
+    render(<App />);
+    const trigger = await screen.findByRole("button", { name: "打开房间列表" });
+    fireEvent.click(trigger);
+    const panel = screen.getByLabelText("房间列表");
+    expect(panel.classList.contains("mobile-open")).toBe(true);
+    const go = within(panel).getByRole("button", { name: "跳转到房间、Agent 或任务" });
+    go.focus();
+    fireEvent.click(go);
+    const input = await screen.findByRole("combobox", { name: "跳转到房间、Agent 或任务" });
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByRole("combobox", { name: "跳转到房间、Agent 或任务" })).toBeNull();
+    expect(panel.classList.contains("mobile-open")).toBe(true);
+    expect(document.activeElement).toBe(go);
+    fireEvent.click(await within(panel).findByText("# general"));
+    expect(panel.classList.contains("mobile-open")).toBe(false);
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
+  it("shows the latest workspace branch and online count in the room tooltip", async () => {
     localStorage.setItem("superhive.username", "Alice");
     render(<App />);
     await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
@@ -2016,15 +2043,19 @@ describe("App mention autocomplete", () => {
         room: { ...roomSummary("frontend"), workspace: "/repo/web", branch: "feat/sidebar" },
       }),
     );
-    expect(within(roomsPanel).getByText("feat/sidebar")).toBeTruthy();
+    const room = within(roomsPanel).getByText("# frontend").closest("button")!;
+    const description = () =>
+      document.getElementById(room.getAttribute("aria-describedby")!)?.textContent;
+    expect(description()).toContain("feat/sidebar");
+    expect(description()).toContain("0 在线");
     act(() =>
       socket.serverEvent({
         type: "rooms.changed",
         room: { ...roomSummary("frontend"), workspace: "/repo/web", branch: "main" },
       }),
     );
-    expect(within(roomsPanel).queryByText("feat/sidebar")).toBeNull();
-    expect(within(roomsPanel).getByText("main")).toBeTruthy();
+    expect(description()).not.toContain("feat/sidebar");
+    expect(description()).toContain("main");
   });
 
   it("房主看自己的房间：把工作区清空了、Agent 还没换过去照常挂「工作区待生效」，跟上了就不挂（mac-book #1782）", async () => {
@@ -2087,7 +2118,7 @@ describe("App mention autocomplete", () => {
     expect(screen.queryByText("主")).toBeNull();
     expect(screen.queryByText("目录")).toBeNull();
     expect(document.querySelector(".member-badge")).toBeNull();
-    expect(screen.getByPlaceholderText("发送消息，输入 @ 选择成员…")).toBeTruthy();
+    expect(screen.getByPlaceholderText("发消息到 #general，输入 @ 提及成员…")).toBeTruthy();
     act(() =>
       socket.serverEvent({
         type: "rooms.changed",
@@ -2097,7 +2128,9 @@ describe("App mention autocomplete", () => {
     await waitFor(() => expect(screen.getByText("主")).toBeTruthy());
     // 「主」弱化成灰字，不是标签
     expect(screen.getByText("主").className).toBe("member-lead-mark");
-    expect(screen.getByPlaceholderText("发送消息，不 @ 时交给主 Agent helper…")).toBeTruthy();
+    expect(
+      screen.getByPlaceholderText("发消息到 #general，不 @ 时交给主 Agent helper…"),
+    ).toBeTruthy();
   });
 
   it("opens right-click menus on rooms and members with common actions", async () => {
@@ -2559,8 +2592,8 @@ describe("App mention autocomplete", () => {
     );
     await waitFor(
       () =>
-        expect((screen.getByPlaceholderText(/发送消息/) as HTMLTextAreaElement).placeholder).toBe(
-          "发送消息，不 @ 时交给主 Agent helper…",
+        expect((screen.getByPlaceholderText(/发消息到/) as HTMLTextAreaElement).placeholder).toBe(
+          "发消息到 #general，不 @ 时交给主 Agent helper…",
         ),
       { timeout: 3000 },
     );
@@ -2568,7 +2601,7 @@ describe("App mention autocomplete", () => {
     expect(labels()[0]).toBe("取消主 Agent");
     // 关掉后焦点回到打开前的地方：这里页面一打开聚焦的是输入框
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
-    expect(document.activeElement).toBe(screen.getByPlaceholderText(/发送消息/));
+    expect(document.activeElement).toBe(screen.getByPlaceholderText(/发消息到/));
     // 打开前什么都没聚焦（鼠标右击不会聚焦成员行）：关掉后焦点落到那一行里能聚焦的元素上
     (document.activeElement as HTMLElement).blur();
     fireEvent.contextMenu(memberRow(), { clientX: 300, clientY: 200 });
@@ -2654,7 +2687,7 @@ describe("App mention autocomplete", () => {
     await user.click(within(dialog).getByRole("button", { name: "确认续期" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "给 carol 续期" })).toBeNull());
     // 关上后焦点回到打开菜单前的地方（页面一打开聚焦的是输入框），和菜单里别的项一样
-    expect(document.activeElement).toBe(screen.getByPlaceholderText(/发送消息/));
+    expect(document.activeElement).toBe(screen.getByPlaceholderText(/发消息到/));
     expect(guestApi.requests).toEqual([
       {
         url: "http://localhost:8787/api/guests/00000000-0000-4000-8000-0000000000c1/renew",
@@ -4979,18 +5012,20 @@ describe("App mention autocomplete", () => {
     const shadow = () =>
       document.querySelector(".message-list")!.shadowRoot as unknown as HTMLElement;
     const list = () => within(shadow());
-    await waitFor(() => expect(list().getByRole("list", { name: "Agent 调用状态" })).toBeTruthy());
-
-    const chips = list().getByRole("list", { name: "Agent 调用状态" });
-    expect(within(chips).getAllByRole("listitem")).toHaveLength(3);
-    expect(within(chips).getByText("执行命令：pnpm test")).toBeTruthy();
-    expect(within(chips).getByText("2分钟")).toBeTruthy();
+    await waitFor(() =>
+      expect(list().getAllByRole("list", { name: "Agent 调用状态" })).toHaveLength(2),
+    );
+    const card = list().getByRole("article", { name: "backend-agent 正在处理" });
+    const chips = shadow().querySelector<HTMLElement>(".message .invocation-row")!;
+    expect(within(chips).getAllByRole("listitem")).toHaveLength(2);
+    expect(within(card).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(card).getByText("执行命令：pnpm test")).toBeTruthy();
+    expect(within(card).getByText(/共 2 分/)).toBeTruthy();
     expect(within(chips).getByText("第2次")).toBeTruthy();
     expect(within(chips).getByText("Agent 之间已连续对话 8 轮")).toBeTruthy();
-    // 只有触发了调用的消息才有状态行
-    expect(list().getAllByRole("list", { name: "Agent 调用状态" })).toHaveLength(1);
+    expect(shadow().querySelectorAll(".message .invocation-row")).toHaveLength(1);
 
-    await user.click(within(chips).getByRole("button", { name: /^@backend-agent.*查看调用详情$/ }));
+    await user.click(within(card).getByRole("button", { name: /^@backend-agent.*查看调用详情$/ }));
     const runtimeDialog = screen.getByRole("dialog", { name: "调用详情" });
     act(() =>
       socket.serverEvent({
@@ -5012,7 +5047,7 @@ describe("App mention autocomplete", () => {
     expect(within(runtimeDialog).getByText("部分事件可见")).toBeTruthy();
     await user.click(within(runtimeDialog).getByRole("button", { name: "关闭调用详情" }));
 
-    await user.click(within(chips).getByRole("button", { name: "停止 @backend-agent" }));
+    await user.click(within(card).getByRole("button", { name: "停止 @backend-agent" }));
     expect(JSON.parse(socket.sent.at(-1)!)).toEqual({
       type: "invocation.cancel",
       invocationId: running.id,
@@ -5955,6 +5990,9 @@ describe("App mention autocomplete", () => {
       within(document.querySelector(".message-list")!.shadowRoot as unknown as HTMLElement);
     // 对话流里出现「思考中」卡片：顶部是当前这一步，主体是中途说的话，命令收成一行
     const card = await waitFor(() => list().getByRole("article", { name: "helper 正在处理" }));
+    expect(card.querySelector(".thinking-card-narrative")).toBeNull();
+    expect(within(card).getByText("先看一下改动")).toBeTruthy();
+    await userEvent.setup().click(within(card).getByRole("button", { name: "查看过程" }));
     expect(within(card).getByText("运行 git status")).toBeTruthy();
     await waitFor(() => expect(within(card).getByText("先看一下改动")).toBeTruthy());
     // 步骤收成一行汇总，点了看完整时间线
@@ -6512,15 +6550,15 @@ describe("App mention autocomplete", () => {
     expect(workspace.classList.contains("rooms-collapsed")).toBe(false);
     expect(workspace.style.getPropertyValue("--sidebar-width")).toBe("300px");
 
-    // 成员栏在左边缘，往右拖是变窄：从 400 拖到 320，没多拖够 80px 只停在最窄
-    drag("调整成员栏宽度", [900, 980, 1059]);
+    // 成员栏在左边缘，往右拖是变窄：从 400 拖到 268，没多拖够 80px 只停在最窄
+    drag("调整成员栏宽度", [900, 1032, 1111]);
     expect(workspace.classList.contains("members-collapsed")).toBe(false);
-    expect(localStorage.getItem("superhive.members-width")).toBe("320");
-    // 再拖一次过头：收起，记下的还是这次拖之前的 320
+    expect(localStorage.getItem("superhive.members-width")).toBe("268");
+    // 再拖一次过头：收起，记下的还是这次拖之前的 268
     drag("调整成员栏宽度", [900, 980]);
     expect(workspace.classList.contains("members-collapsed")).toBe(true);
     expect(localStorage.getItem("superhive.members-collapsed")).toBe("true");
-    expect(localStorage.getItem("superhive.members-width")).toBe("320");
+    expect(localStorage.getItem("superhive.members-width")).toBe("268");
   });
 
   it("reorders pinned rooms by dragging and with Alt+arrow keys, and keeps the order on the server", async () => {

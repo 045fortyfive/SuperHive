@@ -491,6 +491,8 @@ export function isNetworkFailure(invocation: Invocation): boolean {
 }
 
 export function InvocationChips({
+  inline = false,
+  onInspect,
   invocations,
   participants,
   canJumpTo,
@@ -516,6 +518,10 @@ export function InvocationChips({
   readOnly = false,
   recalled = false,
 }: {
+  /** 已在过程卡或待答卡写明状态，只保留详情和可用操作。 */
+  inline?: boolean;
+  /** 同一调用会在过程卡、提问、原消息之间移动。聊天流把弹窗放在这些行之外。 */
+  onInspect?: (id: string) => void;
   recalled?: boolean;
   /**
    * 「查看过程」：进行中、等你回答、排队时跳到对话流里那张过程卡。
@@ -612,7 +618,11 @@ export function InvocationChips({
   }
   return (
     <>
-      <div className="invocation-row" role="list" aria-label={t("Agent 调用状态")}>
+      <div
+        className={inline ? "invocation-row inline" : "invocation-row"}
+        role="list"
+        aria-label={t("Agent 调用状态")}
+      >
         {invocations.map((invocation) => {
           const agentOnline = participants.some(
             (participant) =>
@@ -727,9 +737,9 @@ export function InvocationChips({
                   className="invocation-summary"
                   aria-label={t("{0}，查看调用详情", { 0: ariaSummary })}
                   aria-haspopup="dialog"
-                  onClick={() => setSelectedId(invocation.id)}
+                  onClick={() => (onInspect ?? setSelectedId)(invocation.id)}
                 >
-                  {summary}
+                  {!inline && summary}
                   <span className="invocation-details-affordance" aria-hidden="true">
                     {t("详情 ›")}
                   </span>
@@ -909,6 +919,13 @@ export function InvocationChips({
                     const all = allInvocations?.values() ?? invocations;
                     const siblings = turnSiblings(invocation, all);
                     if (siblings.length === 0) {
+                      // 访客只能停下自己发起的任务，与过程卡右键菜单一致。
+                      if (
+                        !isOwner &&
+                        selfName !== undefined &&
+                        !guestCanStopTurn(invocation, [], selfName)
+                      )
+                        return null;
                       return (
                         <Button
                           size="sm"
@@ -972,41 +989,85 @@ export function InvocationChips({
         })}
       </div>
       {selected && (
-        <InvocationDetails
-          invocation={selected}
-          steps={traces?.get(selected.id)}
-          label={invocationStatusLabel(
-            selected,
-            participants.some((p) => p.id === selected.agentId && p.status !== "offline"),
-            awaitsOf(selected),
-          )}
-          agentOnline={participants.some(
-            (p) => p.id === selected.agentId && p.status !== "offline",
-          )}
-          provider={participants.find((p) => p.id === selected.agentId)?.provider}
-          connectionState={connectionState}
-          delegation={delegationLines(selected, allInvocations?.values() ?? invocations, awaitsOf)}
+        <InvocationInspector
+          selected={selected}
           others={[...(allInvocations?.values() ?? invocations)]}
+          participants={participants}
+          isOwner={isOwner}
+          selfName={selfName}
+          traces={traces}
           onClose={() => setSelectedId(undefined)}
-          {...(onOpenTerminal?.(selected) ? { onOpenTerminal: onOpenTerminal(selected)! } : {})}
-          {...(onViewChanges
-            ? {
-                onViewChanges: () => {
-                  setSelectedId(undefined);
-                  onViewChanges(selected);
-                },
-              }
-            : {})}
-          {...(selected.replyMessageId && canJumpTo(selected.replyMessageId)
-            ? {
-                onJump: () => {
-                  setSelectedId(undefined);
-                  onJump(selected.replyMessageId!, selected);
-                },
-              }
-            : {})}
+          connectionState={connectionState}
+          onJump={onJump}
+          canJumpTo={canJumpTo}
+          onOpenTerminal={onOpenTerminal}
+          onViewChanges={onViewChanges}
         />
       )}
     </>
+  );
+}
+
+export function InvocationInspector({
+  selected,
+  others,
+  participants,
+  traces,
+  connectionState,
+  isOwner,
+  selfName,
+  canJumpTo,
+  onJump,
+  onClose,
+  onOpenTerminal,
+  onViewChanges,
+}: {
+  selected: Invocation;
+  others: Invocation[];
+  participants: Participant[];
+  traces: ReadonlyMap<string, TraceStep[]> | undefined;
+  connectionState: "online" | "connecting" | "offline" | undefined;
+  isOwner: boolean;
+  selfName: string | undefined;
+  canJumpTo: (messageId: string) => boolean;
+  onJump: (messageId: string, origin?: Invocation) => void;
+  onClose: () => void;
+  onOpenTerminal?: ((invocation: Invocation) => (() => void) | undefined) | undefined;
+  onViewChanges?: ((invocation: Invocation) => void) | undefined;
+}) {
+  const participant = participants.find((p) => p.id === selected.agentId);
+  const agentOnline = Boolean(participant && participant.status !== "offline");
+  const awaitsOf = (invocation: Invocation) =>
+    selfName === undefined ? undefined : answerAwaits(invocation, { username: selfName, isOwner });
+  const openTerminal = onOpenTerminal?.(selected);
+  return (
+    <InvocationDetails
+      invocation={selected}
+      steps={traces?.get(selected.id)}
+      label={invocationStatusLabel(selected, agentOnline, awaitsOf(selected))}
+      agentOnline={agentOnline}
+      provider={participant?.provider}
+      connectionState={connectionState}
+      delegation={delegationLines(selected, others, awaitsOf)}
+      others={others}
+      onClose={onClose}
+      {...(openTerminal ? { onOpenTerminal: openTerminal } : {})}
+      {...(onViewChanges
+        ? {
+            onViewChanges: () => {
+              onClose();
+              onViewChanges(selected);
+            },
+          }
+        : {})}
+      {...(selected.replyMessageId && canJumpTo(selected.replyMessageId)
+        ? {
+            onJump: () => {
+              onClose();
+              onJump(selected.replyMessageId!, selected);
+            },
+          }
+        : {})}
+    />
   );
 }

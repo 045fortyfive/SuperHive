@@ -100,6 +100,71 @@ beforeEach(() => stubLayout());
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+it("对话里的提问和任务只在屏幕外提示，同一人的另一条提问仍能跳到", () => {
+  const host = document.createElement("div");
+  const root = host.attachShadow({ mode: "open" });
+  const worker = task("Bee");
+  const waiting = task("Codex", "waiting_human");
+  const older = {
+    ...waiting,
+    id: "older",
+    updatedAt: "2026-12-04T00:00:00Z",
+    messageId: "earlier",
+  };
+  const tasks = [worker, waiting, older];
+  const [runningCard, question] = [worker, waiting].map(({ id }) => {
+    const card = document.createElement("article");
+    card.dataset.activityId = id;
+    root.append(card);
+    return card;
+  }) as [HTMLElement, HTMLElement];
+  const observe = vi.fn();
+  const disconnect = vi.fn();
+  let notify: (entries: Partial<IntersectionObserverEntry>[]) => void;
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(callback: typeof notify, options: IntersectionObserverInit) {
+        expect(options.root).toBe(host);
+        notify = callback;
+      }
+      observe = observe;
+      disconnect = disconnect;
+      unobserve = vi.fn();
+    },
+  );
+  const jump = {
+    jumpToMessage: vi.fn(),
+    jumpToProcess: vi.fn(),
+    locateAttention: vi.fn(),
+    flashOrigin: vi.fn(),
+  };
+  const view = render(
+    <RunningChips
+      messageList={host}
+      participants={[agent("Bee"), agent("Codex")]}
+      invocations={new Map(tasks.map((item) => [item.id, item]))}
+      messages={[]}
+      roomId="general"
+      username="rd"
+      isOwner
+      jump={jump}
+    />,
+  );
+  expect(observe).toHaveBeenCalledWith(runningCard);
+  expect(observe).toHaveBeenCalledWith(question);
+  act(() => notify([runningCard, question].map((target) => ({ target, isIntersecting: true }))));
+  expect(screen.queryByRole("button", { name: "Bee" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Codex 等你回答" }));
+  expect(jump.locateAttention).toHaveBeenCalledWith(older);
+  act(() => notify([{ target: question, isIntersecting: false }]));
+  fireEvent.click(screen.getByRole("button", { name: "Codex 等你回答" }));
+  expect(jump.locateAttention).toHaveBeenLastCalledWith(waiting);
+  view.unmount();
+  expect(disconnect).toHaveBeenCalled();
 });
 
 describe("fitChips", () => {

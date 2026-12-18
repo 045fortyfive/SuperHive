@@ -1,3 +1,4 @@
+import { plainPreview } from "./activity";
 import {
   memo,
   useDeferredValue,
@@ -347,6 +348,8 @@ export function ThinkingCard({
   avatar,
   traceAllowed = true,
   defaultCollapsed = false,
+  actions,
+  onExpand,
   batchSeqs = [],
   batchIds = [],
   trigger,
@@ -389,7 +392,10 @@ export function ThinkingCard({
   avatar: ReactNode;
   /** 当前用户能不能看执行过程（房主，或邀请时开了「看执行过程」的访客） */
   traceAllowed?: boolean;
-  /** 同时有多张卡片时，较早的默认只留一行，只展开最新的；用户手动选过以后以用户为准 */
+  /** 聊天流中复用调用的详情和停止入口。展开过程时，先解除贴底，保持阅读位置。 */
+  actions?: ReactNode;
+  onExpand?: () => void;
+  /** 默认只展示摘要，展开后可在最近和完整时间线之间切换。 */
   defaultCollapsed?: boolean;
 }) {
   // 触屏长按卡片打开和右击一样的菜单（停止、跳到触发消息等）
@@ -413,6 +419,8 @@ export function ThinkingCard({
   const unobservable =
     !observable && (!traceAllowed || invocation.runtime?.observability === "heartbeat");
   const narrative = narrativeSteps(list);
+  const summary = defaultCollapsed && !attention && detail === "line";
+  const latestText = summary ? narrative.at(-1)?.text?.slice(0, 500).trim() : undefined;
   const tools = list.filter((step) => step.kind !== "text");
   const toolSummary = traceSummary(tools, now);
   const currentText =
@@ -429,6 +437,7 @@ export function ThinkingCard({
     <article
       className={`thinking-card ${detail}${attention ? ` attention ${attention}` : ""}${flashed ? " jump-flash" : ""}`}
       data-invocation-id={invocation.id}
+      data-activity-id={attention ? undefined : invocation.id}
       data-batch-ids={batchIds.length > 1 ? batchIds.join(" ") : undefined}
       {...(onContextMenu || onAvatarMenu ? longPress : {})}
       onContextMenu={onContextMenu}
@@ -484,70 +493,100 @@ export function ThinkingCard({
               </Pressable>
             </Tooltip>
           )}
-          {/* 看不到过程时说明原因；平时是当前这一步，被截断了才出全文 */}
-          <Tooltip
-            content={
-              unobservable
-                ? t("这种 Agent 不上报执行过程，或你没有查看执行过程的权限")
-                : currentText
-            }
-            overflowOnly={!unobservable}
-          >
-            <span className="thinking-card-current">{currentText}</span>
-          </Tooltip>
-          {/* 整个任务的耗时，不是当前这一步的；等人处理时不再计时：这一轮已经停下 */}
-          {live && <span className="thinking-card-elapsed">{t("共 {0}", { 0: elapsed })}</span>}
-          {live && onStop && (
-            // 停止中时按钮还在但点不了，停完卡片照常收起
-            <Tooltip content={t("只停这一轮，不停 Agent")}>
-              <Button
-                size="sm"
-                aria-label={t("停止 @{0} 这一轮", { 0: invocation.agentName })}
-                disabled={invocation.status === "cancelling"}
-                onClick={onStop}
-              >
-                {invocation.status === "cancelling" ? t("停止中…") : t("停止")}
-              </Button>
-            </Tooltip>
-          )}
-          {attention === "question" && onJumpToQuestion && (
+          {!summary && (
             <Tooltip
               content={
-                question?.preview ? t("提问：{0}", { 0: question.preview }) : t("跳到 Agent 的提问")
+                unobservable
+                  ? t("这种 Agent 不上报执行过程，或你没有查看执行过程的权限")
+                  : currentText
               }
+              overflowOnly={!unobservable}
             >
-              <Button
-                size="sm"
-                variant="primary"
-                className="thinking-card-question"
-                aria-label={
-                  question?.seq
-                    ? t("跳到 {0} 的提问 #{1}", { 0: invocation.agentName, 1: question.seq })
-                    : t("跳到 {0} 的提问", { 0: invocation.agentName })
-                }
-                onClick={onJumpToQuestion}
-              >
-                {question?.seq ? t("看提问 #{0}", { 0: question.seq }) : t("看提问")}
-              </Button>
+              <span className="thinking-card-current">{currentText}</span>
             </Tooltip>
           )}
-          {attention === "decide" && onJumpToTrigger && (
-            <Button size="sm" variant="primary" onClick={onJumpToTrigger}>
-              {t("去处理")}
-            </Button>
+          {/* 整个任务的耗时，不是当前这一步的；等人处理时不再计时：这一轮已经停下 */}
+          {live && <span className="thinking-card-elapsed">{t("共 {0}", { 0: elapsed })}</span>}
+          <div className="thinking-card-controls">
+            {observable && defaultCollapsed && (
+              <Button
+                className="thinking-card-toggle"
+                size="sm"
+                variant="secondary"
+                aria-expanded={detail !== "line"}
+                onClick={() => {
+                  if (detail === "line") onExpand?.();
+                  setUserDetail(detail === "line" ? "recent" : "line");
+                }}
+              >
+                {detail === "line" ? t("查看过程") : t("收起过程")}
+              </Button>
+            )}
+            {actions}
+            {live && onStop && (
+              // 停止中时按钮还在但点不了，停完卡片照常收起
+              <Tooltip content={t("只停这一轮，不停 Agent")}>
+                <Button
+                  size="sm"
+                  aria-label={t("停止 @{0} 这一轮", { 0: invocation.agentName })}
+                  disabled={invocation.status === "cancelling"}
+                  onClick={onStop}
+                >
+                  {invocation.status === "cancelling" ? t("停止中…") : t("停止")}
+                </Button>
+              </Tooltip>
+            )}
+            {attention === "question" && onJumpToQuestion && (
+              <Tooltip
+                content={
+                  question?.preview
+                    ? t("提问：{0}", { 0: question.preview })
+                    : t("跳到 Agent 的提问")
+                }
+              >
+                <Button
+                  size="sm"
+                  variant="primary"
+                  className="thinking-card-question"
+                  aria-label={
+                    question?.seq
+                      ? t("跳到 {0} 的提问 #{1}", { 0: invocation.agentName, 1: question.seq })
+                      : t("跳到 {0} 的提问", { 0: invocation.agentName })
+                  }
+                  onClick={onJumpToQuestion}
+                >
+                  {question?.seq ? t("看提问 #{0}", { 0: question.seq }) : t("看提问")}
+                </Button>
+              </Tooltip>
+            )}
+            {attention === "decide" && onJumpToTrigger && (
+              <Button size="sm" variant="primary" onClick={onJumpToTrigger}>
+                {t("去处理")}
+              </Button>
+            )}
+          </div>
+          {summary && (latestText || invocation.progress || currentText) && (
+            <span className="thinking-card-summary">
+              {latestText ? plainPreview(latestText) : invocation.progress || currentText}
+            </span>
           )}
-          {observable && (
+          {observable && (!defaultCollapsed || detail !== "line") && (
             <span className="thinking-card-detail" role="group" aria-label={t("显示多少")}>
-              {detailOptions().map((option) => (
-                <Tooltip key={option.id} content={option.title}>
-                  <Pressable
-                    aria-pressed={detail === option.id}
-                    onClick={() => setUserDetail(option.id)}
-                  >
-                    {option.label}
-                  </Pressable>
-                </Tooltip>
-              ))}
+              {detailOptions()
+                .filter((option) => !defaultCollapsed || option.id !== "line")
+                .map((option) => (
+                  <Tooltip key={option.id} content={option.title}>
+                    <Pressable
+                      aria-pressed={detail === option.id}
+                      onClick={() => {
+                        onExpand?.();
+                        setUserDetail(option.id);
+                      }}
+                    >
+                      {option.label}
+                    </Pressable>
+                  </Tooltip>
+                ))}
             </span>
           )}
         </header>
@@ -581,7 +620,13 @@ export function ThinkingCard({
             )}
             {(tools.length > 0 || narrative.length > 2) && (
               // 步骤只留一行汇总，点了看完整时间线
-              <Pressable className="thinking-card-expand" onClick={() => setUserDetail("full")}>
+              <Pressable
+                className="thinking-card-expand"
+                onClick={() => {
+                  onExpand?.();
+                  setUserDetail("full");
+                }}
+              >
                 {[
                   narrative.length > 2
                     ? t("前面还有 {0} 段话", { 0: narrative.length - 2 })

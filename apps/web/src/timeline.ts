@@ -22,6 +22,9 @@ export function buildTimeline(messages: ChatMessage[]): TimelineEntry[] {
       // 房间提示、新邮件提醒以成员名义发出，但不是它的发言：前后的消息都不和它合成一组
       previous.kind !== "notice" &&
       message.kind !== "notice" &&
+      // 待答卡片独占一行，前后消息都要能看出发言人。
+      previous.kind !== "question" &&
+      message.kind !== "question" &&
       previous.kind !== "mail" &&
       message.kind !== "mail" &&
       new Date(message.createdAt).getTime() - new Date(previous.createdAt).getTime() <

@@ -1,10 +1,10 @@
-/* 对话流：居中单栏、无卡片；自己的消息为右侧气泡，其他人与 Agent 左对齐（参考 ChatGPT 对话视图） */
+/* 对话流：头像、作者与正文沿同一列排列，待答问题才使用醒目的底色。 */
 .message-list {
   position: relative;
   min-height: 0;
   flex: 1;
   overflow-y: auto;
-  padding: 8px 20px 24px;
+  padding: 6px 26px 20px;
   scroll-behavior: smooth;
   /* 两侧都留出滚动条的位置：消息多到出现滚动条时，居中的对话栏不会左移 */
   scrollbar-gutter: stable both-edges;
@@ -12,6 +12,7 @@
 
 /* shadow root 内的内容容器 */
 .message-shadow-inner {
+  color: var(--text);
   position: relative;
   min-height: 100%;
   display: flex;
@@ -175,9 +176,9 @@
 .message {
   position: relative;
   display: grid;
-  grid-template-columns: 30px minmax(0, 1fr);
-  column-gap: 12px;
-  margin: 18px -10px 0;
+  grid-template-columns: 33px minmax(0, 1fr);
+  column-gap: 13px;
+  margin: 26px -10px 0;
   padding: 2px 10px;
   border-radius: var(--radius-lg);
 }
@@ -187,8 +188,8 @@
 }
 
 .message > .avatar {
-  width: 30px;
-  height: 30px;
+  width: 33px;
+  height: 33px;
   margin-top: 1px;
 }
 
@@ -252,10 +253,10 @@
 .message-content > header b {
   flex: 0 0 auto;
   padding: 0 5px;
-  border: 1px solid var(--border);
   border-radius: var(--radius-xs);
+  background: var(--bg-subtle);
   color: var(--text-secondary);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: var(--weight-medium);
   line-height: 15px;
   letter-spacing: 0.02em;
@@ -297,67 +298,13 @@
   font-style: italic;
 }
 
-/* 别人发的消息：左对齐、收缩到内容宽度的气泡，和自己的消息镜像。
-   收缩是为了让操作条能贴住气泡左上角，而不是停在正文列的右端；
-   长回复随消息区宽度变宽，但右侧留出约 12% 的空白，不和自己消息的右边对齐成一堵墙
-   （与自己的消息左侧留白呼应），一眼能分出谁说的 */
-.message:not(.own) > .message-content {
-  justify-self: start;
-  max-width: 88%;
-}
-
 /* 「铺满」时一行字太长不好读：只限制段落、列表、引用、标题的行宽（约 50 个汉字 / 100 个英文字符），
    表格、代码块、图片不受限，照样用满整列 */
 :root[data-thread-width="full"] .message-body :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6) {
   max-width: 52em;
 }
 
-.message:not(.own) .message-body {
-  margin-top: 4px;
-  padding: 9px 16px;
-  border-radius: 20px;
-  background: var(--bg-subtle);
-}
-
-/* 自己发的消息：右对齐的灰色气泡，不重复显示头像和名字 */
-.message.own {
-  grid-template-columns: minmax(0, 1fr);
-  justify-items: end;
-}
-
-.message.own > .avatar,
-.message.own > .hover-time,
-.message.own .message-content > header strong {
-  display: none;
-}
-
-.message.own .message-content {
-  max-width: 80%;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-}
-
-.message.own .message-content > header {
-  margin-bottom: 4px;
-}
-
-.message.own .message-body,
-.message.own .message-recalled {
-  margin: 0;
-  padding: 9px 16px;
-  border-radius: 20px;
-  background: var(--bg-bubble);
-}
-
-.message.own .message-recalled {
-  background: transparent;
-  padding: 0;
-}
-
 /* ---------- 自己刚发、还没确认的消息 ---------- */
-/* 和正式的自己的消息同一个气泡，确认后原地换掉。「发送中」放在气泡左边、不占行高，
-   等 0.6 秒才淡出来：快的时候还没看见就已经换成正式消息，不闪 */
 /* 先显示的消息给「#序号」占位：和正式消息的表头一样宽一样高，确认后时间不挪 */
 .message-seq-placeholder {
   display: inline-block;
@@ -369,9 +316,7 @@
 }
 
 .message-pending-tag {
-  position: absolute;
-  right: calc(100% + 8px);
-  bottom: 9px;
+  display: inline-block;
   color: var(--text-tertiary);
   font-size: var(--text-xs);
   white-space: nowrap;
@@ -391,7 +336,6 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: flex-end;
   gap: 2px 4px;
   margin-top: 4px;
   color: var(--text-secondary);
@@ -413,15 +357,14 @@
 }
 
 /* ---------- 悬浮操作条 ---------- */
-/* 绝对定位的 grid 子项若指定了 grid placement，包含块就是那个 grid area 而不是整行。
-   借此把 left/right 的基准收敛到正文列，操作条才能贴住气泡边缘——
-   整行边缘到气泡可能隔着几百像素的空档 */
 .message-actions {
   position: absolute;
   z-index: 2;
   grid-column: 2 / 3;
-  top: -14px;
-  left: 0;
+  top: -8px;
+  right: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 1px;
@@ -438,18 +381,6 @@
 .message:focus-within .message-actions {
   opacity: 1;
   pointer-events: auto;
-}
-
-/* 非合并消息的气泡上方有名字和时间，操作条再抬一截免得盖住 */
-.message:not(.grouped) .message-actions {
-  top: -30px;
-}
-
-/* 自己的消息是整行单列、右对齐，气泡右边缘就是列右边缘 */
-.message.own .message-actions {
-  grid-column: 1 / 2;
-  right: 0;
-  left: auto;
 }
 
 /* 序号按钮里的「#123」：等宽数字，和正文里的 #seq 引用一致 */
@@ -495,7 +426,7 @@
 
 /* ---------- 正文排版（Markdown） ---------- */
 .message-body {
-  margin-top: 2px;
+  margin-top: 5px;
   color: var(--text);
   font-size: var(--text-message);
   line-height: 1.65;
@@ -507,11 +438,13 @@
   white-space: pre-wrap;
 }
 
-.message-body > :first-child {
+.message-body > :first-child,
+.message-collapsible-content > :first-child {
   margin-top: 0;
 }
 
-.message-body > :last-child {
+.message-body > :last-child,
+.message-collapsible-content > :last-child {
   margin-bottom: 0;
 }
 
@@ -587,10 +520,6 @@
   border-radius: var(--radius-xs);
   background: var(--bg-subtle);
   font-size: 0.86em;
-}
-
-.message.own .message-body :not(pre) > code {
-  background: var(--bg-active);
 }
 
 .message-body a,
@@ -672,6 +601,7 @@
   display: block;
   max-width: 100%;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   border-collapse: collapse;
   font-size: 0.92em;
 }
@@ -679,6 +609,9 @@
 .message-body th,
 .message-body td {
   padding: 6px 12px;
+  /* 正文允许在任意位置断开长串。表格保留单词的最小宽度，超长表只在表内滚动。 */
+  overflow-wrap: normal;
+  word-break: normal;
   border-bottom: 1px solid var(--border);
   text-align: left;
 }
@@ -882,10 +815,11 @@
 
 @media (max-width: 720px) {
   .message-list {
-    padding: 4px 12px 16px;
+    padding: 4px 14px 14px;
   }
 
   .message {
+    margin-top: 20px;
     column-gap: 10px;
     grid-template-columns: 28px minmax(0, 1fr);
   }
@@ -895,8 +829,8 @@
     height: 28px;
   }
 
-  .message.own .message-content {
-    max-width: 88%;
+  .message-body :is(th, td) {
+    padding-inline: 4px;
   }
 
   .message-seq {
@@ -913,32 +847,34 @@
   }
 }
 
-/* 触屏没有悬停：操作条以低调形态常驻在消息下方 */
+/* 触屏的「更多」菜单包含引用、复制、提及和撤回等操作。给正文留足宽度。 */
 @media (hover: none) {
+  .message-content > header,
+  .message.grouped > .message-content {
+    padding-right: 34px;
+  }
+
   .message-actions {
-    position: static;
-    grid-column: 2;
-    justify-self: start;
-    margin: 2px 0 0 -6px;
+    opacity: 1;
+    pointer-events: auto;
     padding: 0;
     background: transparent;
     box-shadow: none;
-    opacity: 0.6;
-    pointer-events: auto;
+    top: -4px;
   }
 
-  .message-actions:focus-within {
-    opacity: 1;
+  .message-actions > .btn:not(.message-more) {
+    display: none;
   }
 
-  /* 触屏上操作条里的按钮放大一档，好点 */
+  .message-actions:has(.message-recall-confirm) {
+    position: relative;
+    top: auto;
+    margin-top: 6px;
+  }
+
   .message-actions .btn.btn {
     --btn-height: 32px;
-  }
-
-  .message.own .message-actions {
-    grid-column: 1;
-    justify-self: end;
   }
 
   .hover-time {
@@ -987,15 +923,71 @@
   text-decoration: underline;
 }
 
-/* Agent 的提问：左侧蓝线标出，等回答时附「回答」按钮 */
-.message.question .message-body {
-  padding-left: 10px;
-  border-left: 2px solid var(--accent);
+/* 待答时把问题、选项及操作放在一起，已回答和收回的回到普通对话。 */
+@media (hover: hover) {
+  .message.awaiting .message-actions {
+    top: -25px;
+  }
 }
 
-/* 提问的 Agent 收回了：蓝线换成灰线，不再像在等人 */
-.message.question.withdrawn .message-body {
-  border-left-color: var(--border-heavy);
+.message.awaiting > .message-content {
+  padding: 12px 16px 14px;
+  background: var(--chat-question);
+  box-shadow: inset 0 0 0 1px var(--chat-question-line);
+  border-left: 3px solid var(--chat-marker);
+  border-radius: var(--radius-lg);
+}
+
+.question-state {
+  color: var(--chat-amber);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.message.awaiting .message-body {
+  font-weight: var(--weight-medium);
+  font-size: max(var(--text-base), var(--text-message) - 1px);
+}
+
+.message.question:not(.awaiting) .message-body {
+  padding-left: 10px;
+  border-left: 2px solid var(--border-heavy);
+}
+
+@media (max-width: 720px) {
+  .message.awaiting {
+    margin-inline: 0;
+    padding: 12px;
+    background: var(--chat-question);
+    box-shadow: inset 0 0 0 1px var(--chat-question-line);
+    border-left: 3px solid var(--chat-marker);
+  }
+
+  .message.awaiting > .message-content {
+    grid-column: 1 / -1;
+    padding: 0;
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+  }
+
+  .message.awaiting > .avatar {
+    position: absolute;
+    top: 11px;
+    left: 12px;
+  }
+
+  .message.awaiting header {
+    padding-left: 36px;
+    min-height: 28px;
+    align-items: center;
+  }
+
+  .message.awaiting .message-actions {
+    top: 8px;
+    right: 6px;
+  }
 }
 
 .question-withdrawn {
@@ -1023,14 +1015,58 @@
 /* 提问的选项：单选是一排可点的按钮，多选是复选框；最后一行固定是「其它」 */
 .question-options {
   display: grid;
-  gap: 4px;
-  max-width: 520px;
-  margin-top: 8px;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.question-options.single {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.question-options .question-option {
+  max-width: 100%;
+  min-height: 36px;
+  border-radius: var(--radius-md);
+}
+
+.awaiting .question-option:not(.picked) {
+  border-color: var(--chat-question-line);
+  background: var(--chat-paper);
+}
+
+.awaiting .question-option b {
+  color: var(--chat-amber);
+}
+
+.question-option.other.open,
+.question-options-note {
+  flex-basis: 100%;
+}
+
+.question-options .question-option.other:not(.open) {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-secondary);
+}
+
+@media (max-width: 720px) {
+  .question-options.single {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+}
+
+@media (hover: none) {
+  .question-options .question-option {
+    min-height: 44px;
+  }
 }
 
 .question-options-mode,
-.question-options-note,
-.question-other-hint {
+.question-options-note {
   color: var(--text-tertiary);
   font-size: var(--text-xs);
 }
@@ -1110,6 +1146,9 @@ label.question-option:hover {
 
 /* 等你处理的多到一行放不下时才换行 */
 .typing-agents.wrap {
+  max-height: 20vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   flex-wrap: wrap;
   row-gap: 4px;
 }
@@ -1182,23 +1221,31 @@ label.question-option:hover {
   background: var(--bg-hover);
 }
 
-/* 在等你回答的：蓝色描边加一句「等你回答」，点了跳到提问；等你决定的用警示色 */
-.typing-agent.waiting {
-  border-color: var(--accent);
+/* 提问滚出对话区才出现的跳转入口 */
+.typing-agent:is(.waiting, .decide) {
+  border-color: var(--chat-question-line);
+  border-radius: var(--radius-md);
+  background: var(--chat-question);
+  color: var(--chat-amber);
 }
 
-.typing-agent.decide {
-  border-color: color-mix(in srgb, var(--warning) 60%, transparent);
+.typing-agent.waiting {
+  min-height: 32px;
+  padding-inline: 8px;
 }
 
 .typing-agent-state {
   flex: none;
-  color: var(--accent);
+  color: var(--chat-amber);
   font-weight: var(--weight-medium);
 }
 
-.typing-agent.decide .typing-agent-state {
-  color: var(--warning);
+.typing-agent.waiting strong {
+  color: inherit;
+}
+
+.typing-agent:is(.waiting, .decide):hover:not(:disabled) {
+  background: var(--chat-selected);
 }
 
 /* 「其它」收起时整行都能点开，不用对准那两个字 */

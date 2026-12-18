@@ -1,7 +1,8 @@
-/* 输入区：居中悬浮的胶囊输入框（参考 ChatGPT composer），以及 @ 提及菜单与回到底部按钮 */
+/* 输入框、提及菜单与回到底部按钮 */
 .composer {
   position: relative;
-  width: min(100% - 32px, var(--thread-width));
+  width: min(100% - 48px, var(--thread-width));
+  --radius-composer: var(--radius-xl);
   flex: 0 0 auto;
   margin: 0 auto;
   padding-bottom: max(16px, env(safe-area-inset-bottom));
@@ -12,7 +13,9 @@
   flex-direction: column;
   border-radius: var(--radius-composer);
   background: var(--bg-main);
-  box-shadow: var(--shadow-composer);
+  box-shadow:
+    0 0 0 1px var(--chat-line),
+    0 3px 12px rgb(0 0 0 / 0.06);
   transition: box-shadow var(--duration);
 }
 
@@ -22,8 +25,8 @@
 
 .composer-box:focus-within {
   box-shadow:
-    var(--shadow-composer),
-    0 0 0 1px var(--border-heavy);
+    0 0 0 1px var(--border-heavy),
+    0 3px 12px rgb(0 0 0 / 0.08);
 }
 
 /* 输入框本身无法给局部文字上色：文字画在背后的高亮层上，textarea 只保留光标与选区 */
@@ -354,10 +357,6 @@
     padding-bottom: max(10px, env(safe-area-inset-bottom));
   }
 
-  .composer-box {
-    border-radius: 24px;
-  }
-
   .composer-highlight,
   .composer textarea {
     padding: 15px 16px 0;
@@ -559,10 +558,17 @@
   color: var(--accent);
 }
 
+.rich-composer .rich-composer-content p.is-editor-empty:first-child {
+  position: relative;
+}
+
 .rich-composer .rich-composer-content p.is-editor-empty:first-child::before {
   content: attr(data-placeholder);
-  float: left;
-  height: 0;
+  position: absolute;
+  inset-inline: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--text-tertiary);
   pointer-events: none;
 }
@@ -576,11 +582,8 @@
 }
 
 @media (max-width: 720px) {
-  .rich-composer {
-    padding: 15px 16px 0;
-  }
-
   .rich-composer .rich-composer-content {
+    padding: 15px 16px 3px;
     font-size: 16px;
   }
 }

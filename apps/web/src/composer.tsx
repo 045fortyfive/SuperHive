@@ -84,8 +84,9 @@ export function Composer({
     updateMentionContext,
     handleComposerKey,
     chooseMention,
-    composerPlaceholder,
   } = composer;
+  const composerPlaceholder =
+    fingerTyping && !composer.leadAgent ? composer.shortPlaceholder : composer.composerPlaceholder;
   const plainComposerInput = (
     <>
       <div

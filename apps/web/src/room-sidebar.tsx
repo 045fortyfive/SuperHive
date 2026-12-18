@@ -1,4 +1,4 @@
-import { t } from "./i18n";
+import { getLocale, t } from "./i18n";
 import { PanelResizer, type CollapsiblePanel, type ResizablePanel } from "./panel-resizer";
 import { DragDotsGlyph, HiveLogo, Icon, PinGlyph, ThemeSwitcher, type IconName } from "./app-icons";
 import {
@@ -93,6 +93,7 @@ export function RoomSidebar({
   isOwner,
   mobilePanel,
   openActivity,
+  openGoto,
   openProgress,
   openOwnerDevices,
   openRoomDialog,
@@ -155,6 +156,7 @@ export function RoomSidebar({
   fingerTyping: boolean;
   isOwner: boolean;
   mobilePanel: MobilePanel | undefined;
+  openGoto: () => void;
   openActivity: (view: ActivityView, trigger?: HTMLElement | null) => void;
   /** 打开（开着时关上）「进展」大面板；trigger 是关上后焦点要回去的地方 */
   openProgress: (trigger: HTMLElement) => void;
@@ -349,37 +351,7 @@ export function RoomSidebar({
         </IconButton>
       </div>
       <nav className="sidebar-actions" aria-label={t("快捷操作")}>
-        {/* 新建房间和搜索放一行：搜索只留图标和常显的 ⌘K，悬停提示照旧带 ⌘P（rd 在 gmail-connector #4698 要的聚合） */}
-        {isOwner ? (
-          <div className="sidebar-action-row">
-            <Pressable
-              className="sidebar-action room-create"
-              aria-label={t("新建房间")}
-              aria-haspopup="dialog"
-              onClick={(event) => openRoomDialog({ mode: "create" }, event.currentTarget)}
-            >
-              <Icon name="plus" size={16} />
-              <span>{t("新建房间")}</span>
-            </Pressable>
-            <Tooltip
-              content={t(search.label)}
-              shortcut={search.keys}
-              hints={[{ label: t(goto.label), keys: goto.keys }]}
-            >
-              <Pressable
-                className="sidebar-action sidebar-icon-action"
-                aria-label={t("搜索消息")}
-                aria-haspopup="dialog"
-                onClick={(event) => openActivity("search", event.currentTarget)}
-              >
-                <Icon name="search" size={16} />
-                {!fingerTyping && (
-                  <KeyCombo keys={search.keys} className="sidebar-shortcut quiet" />
-                )}
-              </Pressable>
-            </Tooltip>
-          </div>
-        ) : (
+        <div className="sidebar-action-row sidebar-search">
           <Tooltip
             content={t(search.label)}
             shortcut={search.keys}
@@ -392,27 +364,22 @@ export function RoomSidebar({
               onClick={(event) => openActivity("search", event.currentTarget)}
             >
               <Icon name="search" size={16} />
-              <span>{t("搜索")}</span>
+              <span>{getLocale() === "en" ? t("搜索") : t("搜索消息")}</span>
               {!fingerTyping && <KeyCombo keys={search.keys} className="sidebar-shortcut quiet" />}
             </Pressable>
           </Tooltip>
-        )}
-        {/* 「加入别人的房间」单独一行，紧跟在新建房间下面，名字写全（rd #313：原来是最后一行里的一个图标，不好找）。
-            和原来一样只给房主 */}
-        {isOwner && (
-          <Tooltip content={t("粘贴对方发来的邀请链接或接入命令")}>
+          <Tooltip content={t(goto.label)} shortcut={goto.keys}>
             <Pressable
-              className="sidebar-action"
-              data-entry="join"
-              aria-label={t("加入别人的房间")}
+              className="sidebar-action sidebar-goto"
+              aria-label={t(goto.label)}
               aria-haspopup="dialog"
-              onClick={() => openJoinDialog()}
+              onClick={openGoto}
             >
-              <Icon name="login" size={16} />
-              <span>{t("加入别人的房间")}</span>
+              <span>{t("跳转")}</span>
+              <Icon name="arrow-right" size={14} />
             </Pressable>
           </Tooltip>
-        )}
+        </div>
         <Pressable
           className="sidebar-action"
           aria-label={
@@ -434,40 +401,6 @@ export function RoomSidebar({
         <TaskEntry counts={taskCounts} onOpen={(trigger) => openActivity("tasks", trigger)} />
         {/* 访客没有并进最后一行的那几个入口：定时任务照旧整行带字，不留一个孤零零的图标 */}
         {!isOwner && <ScheduleEntry counts={scheduleCounts} onOpen={openSchedules} />}
-        {/* 房主的故障、定时任务、所有房间的进展和接外部的两个入口（连接 IM、连接器）并成最后一行，只留图标：悬停、键盘聚焦出提示，
-            触屏上图标下面写短名字（rd #10717、rongding #10820）。「故障」只给这台电脑上的房主（没传 incidentEntry 就不出），
-            排在最左边（rd #11555）。「加入别人的房间」原来也在这一行，挪到了新建房间下面（rd #313） */}
-        {isOwner && (
-          <div className="sidebar-action-row sidebar-tools">
-            {incidentEntry && <IncidentsEntry entry={incidentEntry} />}
-            <ScheduleEntry compact counts={scheduleCounts} onOpen={openSchedules} />
-            <ProgressEntry counts={progressCounts} onOpen={openProgress} />
-            <SidebarTool
-              entry="im"
-              icon="message"
-              label={t("连接 IM")}
-              detail={t("扫码接入飞书或微信，在手机上给房间发消息")}
-              onClick={() => setImDialogOpen(true)}
-            />
-            <SidebarTool
-              entry="connectors"
-              icon="plug"
-              label={t("连接器")}
-              name={
-                connectorIssues > 0
-                  ? t("连接器，{0} 个需要处理", { 0: connectorIssues })
-                  : undefined
-              }
-              detail={
-                connectorIssues > 0
-                  ? t("{0} 个邮箱的授权码失效了，点开更新", { 0: connectorIssues })
-                  : t("把邮箱等外部服务接到房间，让 Agent 能用")
-              }
-              count={connectorIssues}
-              onClick={() => setConnectorsOpen(true)}
-            />
-          </div>
-        )}
       </nav>
       {attentionGroup && (
         <AttentionRoomGroup
@@ -485,6 +418,33 @@ export function RoomSidebar({
             贴着被筛的数字；不放「Agent 任务」那行，它的数字和弹窗不按 Agent 筛 */}
         {!attentionGroup && attentionFilter && <AttentionFilterChip filter={attentionFilter} />}
         <span className="panel-meta">{listedCount}</span>
+        {isOwner && (
+          <div className="room-actions">
+            <Tooltip content={t("新建房间")}>
+              <Pressable
+                className="sidebar-action room-create"
+                aria-label={t("新建房间")}
+                aria-haspopup="dialog"
+                onClick={(event) => openRoomDialog({ mode: "create" }, event.currentTarget)}
+              >
+                <Icon name="plus" size={14} />
+                <span>{t("新建")}</span>
+              </Pressable>
+            </Tooltip>
+            <Tooltip content={t("粘贴对方发来的邀请链接或接入命令")}>
+              <Pressable
+                className="sidebar-action"
+                data-entry="join"
+                aria-label={t("加入别人的房间")}
+                aria-haspopup="dialog"
+                onClick={() => openJoinDialog()}
+              >
+                <Icon name="login" size={14} />
+                <span>{t("加入")}</span>
+              </Pressable>
+            </Tooltip>
+          </div>
+        )}
       </div>
       {/* 置顶区和其余房间一起滚动：置顶多了也不会把下面挤得只剩一小块 */}
       <div className="room-scroll" ref={roomReorder.scrollRef}>
@@ -520,6 +480,35 @@ export function RoomSidebar({
       >
         {showArchivedRooms ? t("隐藏已归档房间") : t("显示已归档房间")}
       </Button>
+      {isOwner && (
+        <nav className="sidebar-action-row sidebar-tools" aria-label={t("房间工具")}>
+          {incidentEntry && <IncidentsEntry entry={incidentEntry} />}
+          <ScheduleEntry compact counts={scheduleCounts} onOpen={openSchedules} />
+          <ProgressEntry counts={progressCounts} onOpen={openProgress} />
+          <SidebarTool
+            entry="im"
+            icon="message"
+            label={t("连接 IM")}
+            detail={t("扫码接入飞书或微信，在手机上给房间发消息")}
+            onClick={() => setImDialogOpen(true)}
+          />
+          <SidebarTool
+            entry="connectors"
+            icon="plug"
+            label={t("连接器")}
+            name={
+              connectorIssues > 0 ? t("连接器，{0} 个需要处理", { 0: connectorIssues }) : undefined
+            }
+            detail={
+              connectorIssues > 0
+                ? t("{0} 个邮箱的授权码失效了，点开更新", { 0: connectorIssues })
+                : t("把邮箱等外部服务接到房间，让 Agent 能用")
+            }
+            count={connectorIssues}
+            onClick={() => setConnectorsOpen(true)}
+          />
+        </nav>
+      )}
       <DesktopUpdateEntry />
       <div className="sidebar-user" ref={userMenuRef}>
         {userMenuOpen && (
@@ -650,7 +639,6 @@ export function RoomSidebar({
             </span>
             <span className="identity-copy">
               <strong>{username}</strong>
-              <small>{t("当前身份")}</small>
             </span>
           </Pressable>
           {openFeedback && (
@@ -926,9 +914,9 @@ function badgeCount(count: number): string | number {
 }
 
 /**
- * 只留图标的入口（左侧快捷操作最后一行）：名字放进悬停提示的第一行，第二行是说明或计数；
+ * 房间列表下方的工具栏：名字放进悬停提示的第一行，第二行是说明或计数；
  * 要人处理的个数挂在图标右上角，一个图标最多一个（rd #782：原来定时任务挂两个，并成一条读着像「51」）。
- * 不用人管的数（待执行、进行中）只写在悬停提示和读屏名字里。触屏上没有悬停，图标下面写一个短名字（CSS 只在 hover: none 时显示）
+ * 不用人管的数（待执行、进行中）只写在悬停提示和读屏名字里。图标下面常驻短名字
  */
 function SidebarTool({
   entry,
@@ -945,7 +933,7 @@ function SidebarTool({
   icon: IconName;
   /** 入口的名字：悬停提示的第一行 */
   label: string;
-  /** 触屏上图标下面的短名字，默认同 label */
+  /** 图标下面的短名字，默认同 label */
   caption?: string;
   /** 读屏念的名字，带上计数；默认同 label */
   name?: string | undefined;
@@ -1032,7 +1020,7 @@ function ProgressEntry({
 
 /**
  * 「定时任务」：上次打开面板后才失败、错过的（没正常完成）是要人看的，用黄色标；待执行是正常状态。
- * 房主的在最后一行只留图标（compact）：图标上只挂黄色那个数，待执行数写在悬停提示和读屏名字里（rd #782）。
+ * 房主的在底部工具栏（compact）：图标上只挂黄色那个数，待执行数写在悬停提示和读屏名字里（rd #782）。
  * 访客那一行没有别的入口，照旧整行带字，地方够：待执行（灰）、没正常完成（黄）两个数并排在名字后面
  */
 function ScheduleEntry({

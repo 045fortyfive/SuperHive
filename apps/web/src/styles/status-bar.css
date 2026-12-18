@@ -1,4 +1,4 @@
-/* 窗口底部的状态栏：左边是状态，右边是常用的快捷设置；低调、不抢主界面（参考 VS Code / Orca，高 24px） */
+/* 窗口底部的状态栏：左边是状态，右边是常用的快捷设置；低调、不抢主界面（参考 VS Code / Orca，高 26px） */
 .status-bar {
   container: status-bar / inline-size;
   flex: 0 0 auto;
@@ -6,14 +6,14 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  height: 24px;
-  min-height: 24px;
+  height: 26px;
+  min-height: 26px;
   padding: 0 8px;
   overflow: hidden;
   border-top: 1px solid var(--border-light);
   background: var(--bg-sidebar);
   color: var(--text-tertiary);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   line-height: 1;
   white-space: nowrap;
   user-select: none;
@@ -108,9 +108,8 @@
 
 .status-item-meta {
   color: var(--text-tertiary);
-  opacity: 0.8;
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
 }
 
 .status-item-meta::before {

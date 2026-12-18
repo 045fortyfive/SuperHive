@@ -138,9 +138,9 @@ describe("thinking card", () => {
     expect(screen.getByText("先看看")).toBeTruthy();
     expect(screen.getByRole("button", { name: "最近" }).getAttribute("aria-pressed")).toBe("true");
     rerender(<ThinkingCard invocation={invocation()} steps={steps} avatar="AI" defaultCollapsed />);
-    expect(screen.queryByText("先看看")).toBeNull();
+    expect(screen.getByText("先看看").className).toBe("thinking-card-summary");
     expect(screen.getByRole("article").className).toContain("line");
-    fireEvent.click(screen.getByRole("button", { name: "最近" }));
+    fireEvent.click(screen.getByRole("button", { name: "查看过程" }));
     rerender(<ThinkingCard invocation={invocation()} steps={steps} avatar="AI" defaultCollapsed />);
     expect(screen.getByText("先看看")).toBeTruthy();
     cleanup();
@@ -455,7 +455,7 @@ describe("thinking card", () => {
     expect(screen.getByRole("button", { name: /^helper 的过程/ }).textContent).toContain("已停止");
   });
 
-  it("较早的卡片默认只留一行，点「最近」再看", () => {
+  it("摘要可以展开查看最近的步骤，再收起", () => {
     render(
       <ThinkingCard
         invocation={invocation()}
@@ -464,9 +464,14 @@ describe("thinking card", () => {
         defaultCollapsed
       />,
     );
-    expect(screen.queryByText("先看看")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "最近" }));
+    expect(screen.getByText("先看看").className).toBe("thinking-card-summary");
+    fireEvent.click(screen.getByRole("button", { name: "查看过程" }));
+    expect(screen.getByRole("button", { name: "最近" }).getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByText("先看看")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "收起过程" }));
+    expect(screen.getByRole("button", { name: "查看过程" }).getAttribute("aria-expanded")).toBe(
+      "false",
+    );
   });
 
   it("思考和中途的话按 Markdown 渲染：列表、代码块、加粗照常；链接不可点、图片不加载、HTML 不渲染", () => {
@@ -571,8 +576,9 @@ describe("groupLiveCards", () => {
       description: "回应 #1899：为什么不能每 5 分钟定时一次",
     });
     fireEvent.click(chip);
-    expect(screen.queryByText("先看看")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "最近" }));
+    expect(screen.getByText("先看看").className).toBe("thinking-card-summary");
+    fireEvent.click(screen.getByRole("button", { name: "查看过程" }));
+    expect(screen.getByRole("button", { name: "最近" }).getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(
       screen.getByRole("button", { name: /回应 #1899.*为什么不能每 5 分钟定时一次/ }),
     );

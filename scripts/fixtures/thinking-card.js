@@ -143,10 +143,19 @@
       const card = this.find(".thinking-card").find((item) =>
         item.querySelector(".message-sender")?.textContent?.includes(agent),
       );
+      const toggle = card?.querySelector(".thinking-card-toggle");
       const english = { 一行: "Line", 最近: "Recent", 全部: "All" }[label];
-      [...(card?.querySelectorAll(".thinking-card-detail button") ?? [])]
-        .find((button) => [label, english].includes(button.textContent?.trim()))
-        ?.click();
+      const choose = () => {
+        [...(card?.querySelectorAll(".thinking-card-detail button") ?? [])]
+          .find((button) => [label, english].includes(button.textContent?.trim()))
+          ?.click();
+      };
+      if (toggle && label === "一行") {
+        if (toggle.getAttribute("aria-expanded") === "true") toggle.click();
+      } else if (toggle?.getAttribute("aria-expanded") === "false") {
+        toggle.click();
+        window.requestAnimationFrame(choose);
+      } else choose();
     },
   };
 

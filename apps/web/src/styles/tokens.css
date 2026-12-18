@@ -4,6 +4,19 @@
  */
 :root {
   color-scheme: light;
+  /* 主界面和聊天流共用，金色标当前房间与待答问题，蓝色标执行和链接 */
+  --chat-ink: #20242b;
+  --chat-meta: #566273;
+  --chat-muted: #f1f3f5;
+  --chat-paper: #ffffff;
+  --chat-line: #dce1e6;
+  --chat-blue: #095cb8;
+  --chat-danger: #b72d2a;
+  --chat-amber: #8a4300;
+  --chat-selected: #ffefc8;
+  --chat-question: #fffbf0;
+  --chat-question-line: #f7cc72;
+  --chat-marker: #ffad12;
   --font-sans:
     -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI",
     "Microsoft YaHei", system-ui, sans-serif;
@@ -81,7 +94,7 @@
   --weight-semibold: 590;
 
   --sidebar-width: 260px;
-  --panel-width: 320px;
+  --panel-width: 268px;
   /* 消息区宽度：设置 → 外观里三档，默认「宽」；各处都用 min(100% - 边距, 它) 居中 */
   --thread-width: 1040px;
   /* 弹窗尺寸统一三档：表单类（房间、邀请、接入 Agent）、宽内容（IM 连接、设置）；高度跟窗口走，上限防止大屏上过高 */
@@ -101,6 +114,19 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
+  /* 主界面和聊天流共用，金色标当前房间与待答问题，蓝色标执行和链接 */
+  --chat-ink: #f0f2f5;
+  --chat-meta: #b1bbc7;
+  --chat-muted: #292d31;
+  --chat-paper: #191b1e;
+  --chat-line: #393f47;
+  --chat-blue: #86c5ff;
+  --chat-danger: #ff958d;
+  --chat-amber: #ffcd71;
+  --chat-selected: #44331c;
+  --chat-question: #2b251b;
+  --chat-question-line: #785c2b;
+  --chat-marker: #ffca59;
   --bg-sidebar: #181818;
   --bg-main: #212121;
   --bg-elevated: #2f2f2f;
@@ -171,4 +197,32 @@
 /* 铺满：随窗口变宽，两侧边距由各处的 min(100% - 32px, …) 留出，上限 1600px */
 :root[data-thread-width="full"] {
   --thread-width: 1600px;
+}
+
+/* 只在主界面使用较深的小字。标题栏、设置和独立弹窗沿用各自主题。 */
+:where(
+  .sidebar-actions,
+  .sidebar-section-label,
+  .sidebar-tools,
+  .room-scroll,
+  .sidebar-user,
+  .attention-group,
+  .chat-header,
+  .member-list,
+  .side-panel-heading,
+  .member-invite,
+  .message-shadow-inner,
+  .composer,
+  .typing,
+  .status-bar
+) {
+  --text: var(--chat-ink);
+  --text-secondary: var(--chat-meta);
+  --text-tertiary: var(--chat-meta);
+  --danger: var(--chat-danger);
+  --warning: var(--chat-amber);
+  --warning-soft: var(--chat-selected);
+  --accent: var(--chat-blue);
+  --border-light: var(--chat-line);
+  --bg-subtle: var(--chat-muted);
 }

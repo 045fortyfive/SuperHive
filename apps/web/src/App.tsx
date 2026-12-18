@@ -8,7 +8,6 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import { confirmAction } from "./confirm-dialog";
-import { BranchGlyph } from "./worktree-switcher";
 import { useDesktopTerminal } from "./terminal-dock";
 import { useSlowOps } from "./slow-ops";
 import { incidentAttentionForAgent, incidentsAvailable, useIncidents } from "./incidents-panel";
@@ -1147,7 +1146,8 @@ export function App({
       if (mobilePanel === "rooms") roomsCloseRef.current?.focus();
     });
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      // 内层弹窗处理完按键时可能已经卸载，只查 DOM 会把下面的抽屉也关掉。
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
       // 从抽屉里打开的弹窗盖在上面时，Esc 先交给弹窗关：抽屉这时收起会让弹窗重渲染、
       // 它自己的 Esc 监听在这次按键里被换掉，弹窗就关不上了
       if (
@@ -2401,7 +2401,17 @@ export function App({
             <DragDotsGlyph />
           </span>
         )}
-        <Tooltip content={pinned ? t("已置顶，拖动可调整顺序（Alt + ↑/↓ 也可以）") : undefined}>
+        <Tooltip
+          title={room.name}
+          content={[
+            !room.archivedAt && t("{0} 在线", { 0: room.onlineCount }),
+            room.branch &&
+              t("工作区 {0} 当前分支：{1}", { 0: room.workspace ?? "", 1: room.branch }),
+            pinned && t("已置顶，拖动可调整顺序（Alt + ↑/↓ 也可以）"),
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        >
           <Pressable
             className="room-item-main"
             aria-current={room.id === viewingRoomId}
@@ -2412,6 +2422,8 @@ export function App({
                 openUnseenDone([room.id]);
                 return;
               }
+              // 再选当前房间时不会触发切房，抽屉也要关上并还回焦点。
+              if (mobilePanel === "rooms") closeMobilePanel();
               switchRoom(room.id);
             }}
           >
@@ -2420,24 +2432,9 @@ export function App({
                 <span className="room-item-name"># {room.name}</span>
                 {room.imGroups && <RoomFeishuTag count={room.imGroups} />}
               </span>
-              {room.branch && (
-                <Tooltip
-                  content={t("工作区 {0} 当前分支：{1}", {
-                    0: room.workspace ?? "",
-                    1: room.branch,
-                  })}
-                >
-                  <span className="room-item-branch">
-                    <BranchGlyph />
-                    <span>{room.branch}</span>
-                  </span>
-                </Tooltip>
-              )}
             </span>
             {pinned && <PinGlyph />}
-            <span className="room-item-meta">
-              {room.archivedAt ? t("已归档") : t("{0} 在线", { 0: room.onlineCount })}
-            </span>
+            {room.archivedAt && <span className="room-item-meta">{t("已归档")}</span>}
             {(() => {
               const tasks = { inFlight: status.running, attention: status.attention };
               const unseenDone = status.unseenDone;
@@ -2546,6 +2543,7 @@ export function App({
       items: [
         {
           label: t("打开"),
+          hint: t("{0} 在线", { 0: room.onlineCount }),
           disabled: room.id === currentRoomId,
           onSelect: () => switchRoom(room.id),
         },
@@ -3445,6 +3443,10 @@ export function App({
           progressCounts={progressCounts}
           openSchedules={openSchedules}
           openActivity={openActivity}
+          openGoto={() => {
+            setActivityView(undefined);
+            setGotoOpen(true);
+          }}
           openProgress={toggleProgress}
           openRoomDialog={openRoomDialog}
           openRoomGroupMenu={openRoomGroupMenu}
@@ -3889,6 +3891,7 @@ export function App({
               ),
           })}
           onSelect={(item) => {
+            closeMobilePanel(mobilePanel === "rooms" && item.kind === "room");
             if (item.kind === "room") switchRoom(item.room.id);
             else if (item.kind === "task") attention.open(item.invocation);
             else if (item.task) attention.open(item.task);

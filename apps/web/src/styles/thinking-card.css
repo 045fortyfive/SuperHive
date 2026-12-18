@@ -1,15 +1,15 @@
 /* 对话流里的「思考中」卡片：和消息同一套网格，看起来像一条正在写的回复 */
 .thinking-card {
   display: grid;
-  grid-template-columns: 30px minmax(0, 1fr);
-  column-gap: 12px;
-  margin: 18px -10px 0;
+  grid-template-columns: 33px minmax(0, 1fr);
+  column-gap: 13px;
+  margin: 22px -10px 0;
   padding: 2px 10px;
 }
 
 .thinking-card > .avatar {
-  width: 30px;
-  height: 30px;
+  width: 33px;
+  height: 33px;
   margin-top: 1px;
 }
 
@@ -18,41 +18,38 @@
   cursor: pointer;
 }
 
-/* 和 Agent 的回复气泡一样右侧留白（最宽 88%），回复完成换成气泡时宽度不跳 */
 .thinking-card-content {
   min-width: 0;
-  max-width: 88%;
-  padding: 8px 12px 10px;
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius-lg);
-  background: var(--bg-subtle);
 }
 
-.thinking-card.line .thinking-card-content {
-  padding-bottom: 8px;
+.thinking-card-controls:empty {
+  display: none;
 }
 
-/* 等你处理的卡片置顶，左边一道醒目色：等你回答用强调色，等你决定用警示色 */
-.thinking-card.attention .thinking-card-content {
-  border-left: 3px solid var(--accent);
-  background: var(--bg-elevated);
+.thinking-card-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  margin-left: auto;
 }
 
-.thinking-card.attention.decide .thinking-card-content {
-  border-left-color: var(--warning);
+.thinking-card-summary {
+  flex: 1 0 100%;
+  min-width: 0;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--text-secondary);
+  font-size: var(--text-base);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
 }
 
 .thinking-card.attention .thinking-card-state {
-  padding: 0 7px;
-  border-radius: var(--radius-pill);
-  background: var(--accent-soft);
+  color: var(--chat-amber);
   font-weight: var(--weight-semibold);
-  line-height: 18px;
-}
-
-.thinking-card.attention.decide .thinking-card-state {
-  background: var(--warning-soft);
-  color: var(--warning);
 }
 
 /* 停下在等人：圆点不再闪 */
@@ -71,7 +68,9 @@
 }
 
 .thinking-card header strong {
-  flex: 0 0 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--text-base);
   font-weight: var(--weight-semibold);
 }
 
@@ -215,12 +214,6 @@
   color: var(--text-tertiary);
 }
 
-/* 卡片标题行只有 22px 高：里面的规范小按钮压一档，不把标题行撑高 */
-.thinking-card header .btn {
-  --btn-height: 22px;
-  --btn-pad: 8px;
-}
-
 /* 叙述区右下角浮着的「↓ 最新」 */
 .thinking-card .btn.thinking-card-latest {
   position: absolute;
@@ -309,7 +302,7 @@
 
 /* 结束后的一行回顾：挂在回复上方，点开看这一轮的过程 */
 .trace-recap {
-  margin: 10px 0 -8px 42px;
+  margin: 14px 0 -12px 46px;
   color: var(--text-tertiary);
   font-size: var(--text-xs);
 }
@@ -411,6 +404,23 @@
 }
 
 @media (max-width: 720px) {
+  .thinking-card {
+    grid-template-columns: 28px minmax(0, 1fr);
+    column-gap: 10px;
+    margin-top: 16px;
+  }
+
+  .thinking-card > .avatar {
+    width: 28px;
+    height: 28px;
+  }
+
+  .thinking-card-controls {
+    order: 2;
+    margin: 4px 0 0;
+    flex-basis: 100%;
+  }
+
   .thinking-card-narrative {
     max-height: calc(1.6em * 6 + 4px);
   }
@@ -431,7 +441,7 @@
 
 /* 几条消息合在一轮里处理：标出是哪几条 */
 .thinking-card-batch {
-  flex: 0 0 auto;
+  overflow-wrap: anywhere;
   color: var(--text-tertiary);
   font-size: var(--text-xs);
 }

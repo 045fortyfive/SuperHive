@@ -25,10 +25,12 @@ export function QuestionOptions({
   answer,
   withdrawn,
   allowOther = true,
+  labelInHeader = false,
   onSubmit,
 }: {
   /** 权限申请只能选「允许 / 拒绝」，不提供「其它」 */
   allowOther?: boolean;
+  labelInHeader?: boolean;
   spec: QuestionSpec;
   /** 提问对应的调用仍在等人回答 */
   waiting: boolean;
@@ -63,12 +65,12 @@ export function QuestionOptions({
 
   return (
     <div
-      className={`question-options ${editable ? "" : "locked"}`}
+      className={`question-options ${spec.multiple ? "multiple" : "single"} ${editable ? "" : "locked"}`}
       role="group"
       aria-label={spec.multiple ? t("多选题") : t("单选题")}
       onClick={(event) => event.stopPropagation()}
     >
-      <span className="question-options-mode">{spec.multiple ? t("可多选") : t("单选")}</span>
+      {spec.multiple && <span className="question-options-mode">{t("可多选")}</span>}
       {spec.options.map((option) => {
         const picked = answer ? chosen.has(option.key) : checked.has(option.key);
         return spec.multiple ? (
@@ -102,10 +104,7 @@ export function QuestionOptions({
             {spec.multiple ? (
               <label>
                 <Checkbox checked={otherOpen} onChange={() => setOtherOpen((open) => !open)} />
-                <b>{t("其它")}</b>
-                {!otherOpen && (
-                  <span className="question-other-hint">{t("都不合适？点这里自己写")}</span>
-                )}
+                <span>{t("其它回答")}</span>
               </label>
             ) : (
               <Pressable
@@ -113,10 +112,7 @@ export function QuestionOptions({
                 aria-expanded={otherOpen}
                 onClick={() => setOtherOpen((open) => !open)}
               >
-                <b>{t("其它")}</b>
-                {!otherOpen && (
-                  <span className="question-other-hint">{t("都不合适？点这里自己写")}</span>
-                )}
+                <span>{t("其它回答")}</span>
               </Pressable>
             )}
             {otherOpen && (
@@ -177,7 +173,7 @@ export function QuestionOptions({
       )}
       {pending && <span className="question-options-note">{t("正在提交…")}</span>}
       {withdrawn && !answer && !pending && <QuestionWithdrawnNote withdrawal={withdrawn} />}
-      {waiting && !withdrawn && !answer && !pending && (
+      {!labelInHeader && waiting && !withdrawn && !answer && !pending && (
         <span className="question-options-note">{t("等你回答")}</span>
       )}
       {!waiting && !withdrawn && !answer && !pending && (

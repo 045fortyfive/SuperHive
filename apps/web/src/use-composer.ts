@@ -36,6 +36,7 @@ import type { PendingMessages, PendingPayload } from "./pending-messages";
 export function useComposer({
   username,
   currentRoomId,
+  currentRoomName = currentRoomId,
   participants,
   messages,
   invocations,
@@ -52,6 +53,7 @@ export function useComposer({
 }: {
   username: string;
   currentRoomId: string;
+  currentRoomName?: string;
   participants: Participant[];
   messages: ChatMessage[];
   invocations: ReadonlyMap<string, Invocation>;
@@ -494,8 +496,8 @@ export function useComposer({
   }
 
   const composerPlaceholder = currentLeadAgent
-    ? t("发送消息，不 @ 时交给主 Agent {0}…", { 0: currentLeadAgent })
-    : t("发送消息，输入 @ 选择成员…");
+    ? t("发消息到 #{0}，不 @ 时交给主 Agent {1}…", { 0: currentRoomName, 1: currentLeadAgent })
+    : t("发消息到 #{0}，输入 @ 提及成员…", { 0: currentRoomName });
 
   return {
     answering,
@@ -540,6 +542,7 @@ export function useComposer({
     chooseMention,
     appendMention,
     composerPlaceholder,
+    shortPlaceholder: t("发消息到 #{0}…", { 0: currentRoomName }),
   };
 }
 
