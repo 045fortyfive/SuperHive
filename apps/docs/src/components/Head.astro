@@ -160,9 +160,9 @@ const schema = {
 }
 
 <script>
-  // 滚动入场：只给首屏以下的内容加，首屏直接显示；没有 JS 或减少动态效果时什么都不做
+  // Starlight 会把带锚点的小标题包在 .sl-heading-wrapper 里。观察外层，保留原有的锚点位置。
   const SELECTOR = [
-    ".sl-markdown-content > :is(h2, h3, p, ul, ol, table, blockquote, figure, aside, .expressive-code)",
+    ".sl-markdown-content > :is(.sl-heading-wrapper, h2, h3, p, ul, ol, table, blockquote, figure, aside, .expressive-code)",
     ".pagination-links > a",
   ].join(", ");
   const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");

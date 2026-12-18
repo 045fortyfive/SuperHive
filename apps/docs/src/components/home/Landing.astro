@@ -34,6 +34,8 @@ const logoSvg = (runtime: (typeof runtimes)[number], suffix: string) =>
   runtime.svg.replaceAll(`hl-${runtime.id}-`, `hl-${runtime.id}-${suffix}-`);
 // 六边形沿阅读顺序排成 3、4、5、4、3 格，中间留给站点标识。
 const cells = [...runtimes.slice(0, 9), null, ...runtimes.slice(9)];
+// 从中心出发，内外两圈各顺时针拼合。只调整动效顺序，阅读顺序仍按行。
+const assembly = [9, 4, 5, 10, 14, 13, 8, 0, 1, 2, 6, 11, 15, 18, 17, 16, 12, 7, 3];
 const link = (key: string) =>
   projectLinks.find((item) =>
     key === "npm" ? item.href.includes("npmjs") : item.href.endsWith(`/${key}`),
@@ -246,9 +248,10 @@ let wordIndex = 0;
         <div class="hl-scout hl-scout-out" aria-hidden="true"><Courier left /></div>
         <ul class="hl-comb" aria-label={s.agents.label} translate="no">
           {
-            cells.map((runtime) => (
+            cells.map((runtime, index) => (
               <li
                 class:list={["hl-cell", { "hl-core": !runtime }]}
+                style={`--order:${assembly.indexOf(index)}`}
                 aria-hidden={!runtime || undefined}
               >
                 <svg class="hl-hex" aria-hidden="true" viewBox="0 0 100 116">

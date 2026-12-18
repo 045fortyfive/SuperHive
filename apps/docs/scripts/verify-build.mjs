@@ -182,6 +182,19 @@ for (const [url, { filepath, dom }] of documents) {
 
     // 蜂巢的两圈固定为 6 + 12 格，增减运行时时也要重新检查两种语言的排布。
     const cells = dom("#agents .hl-cell");
+    const order = cells.toArray().map((cell) =>
+      Number(
+        dom(cell)
+          .attr("style")
+          ?.match(/--order:\s*(\d+)/)?.[1],
+      ),
+    );
+    check(
+      order[9] === 0 &&
+        [4, 5, 8, 10, 13, 14].every((i) => order[i] >= 1 && order[i] <= 6) &&
+        order.toSorted((a, b) => a - b).every((value, index) => value === index),
+      `${label}: expected hero hive assembly from center to inner and outer rings`,
+    );
     const names = cells.not(".hl-core").find(".hl-name").clone();
     names.find(".hl-short").remove();
     const distinct = new Set(names.toArray().map((element) => dom(element).text().trim()));

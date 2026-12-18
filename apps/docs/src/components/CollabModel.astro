@@ -279,6 +279,7 @@ if (solo) wires.push({ point: user, machine: -1 });
   }
 
   const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const canObserve = "IntersectionObserver" in window;
   for (const figure of document.querySelectorAll<HTMLElement>(".cm")) {
     const steps: Pick<Scene["steps"][number], "from" | "to" | "status">[] = JSON.parse(
       figure.dataset.steps!,
@@ -298,8 +299,9 @@ if (solo) wires.push({ point: user, machine: -1 });
     const chart = figure.querySelector<HTMLElement>(".cm-map")!;
     const chat = figure.querySelector<HTMLElement>(".cm-chat")!;
     let step = 0;
-    let paused = reduce.matches;
-    let visible = false;
+    // 无法检测可见区域时只由用户启动播放，两段演示都保留手动操作。
+    let paused = reduce.matches || !canObserve;
+    let visible = !canObserve;
     let timer = 0;
     let alternate = false;
 
@@ -411,6 +413,7 @@ if (solo) wires.push({ point: user, machine: -1 });
     });
     show(0);
     figure.dataset.cmReady = "1";
+    if (!canObserve) continue;
     new IntersectionObserver(
       ([entry]) => {
         visible = entry.isIntersecting && entry.intersectionRatio >= 0.25;
