@@ -265,6 +265,19 @@ if (solo) wires.push({ point: user, machine: -1 });
 <script>
   import type { Scene, Status } from "./collab-scenes";
 
+  function focusControl(control: HTMLElement, keyboard = true) {
+    control.focus({ preventScroll: true });
+    if (!keyboard) return;
+    // 键盘回焦时避开固定顶栏，已看得见的按钮留在原位。
+    const { top, bottom } = control.getBoundingClientRect();
+    const margin = parseFloat(getComputedStyle(control).scrollMarginBlockStart);
+    const headerBottom =
+      document.querySelector("header.header")?.getBoundingClientRect().bottom ?? 0;
+    if (top - margin < headerBottom || bottom + margin > window.innerHeight) {
+      control.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+    }
+  }
+
   const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
   for (const figure of document.querySelectorAll<HTMLElement>(".cm")) {
     const steps: Pick<Scene["steps"][number], "from" | "to" | "status">[] = JSON.parse(
@@ -349,14 +362,15 @@ if (solo) wires.push({ point: user, machine: -1 });
         if (!offset) return;
         event.preventDefault();
         select((index + offset + steps.length) % steps.length);
-        buttons[step].focus({ preventScroll: true });
+        focusControl(buttons[step]);
       });
     });
     for (const answer of all("[data-answer]")) {
-      answer.addEventListener("click", () => {
+      answer.addEventListener("click", (event) => {
         alternate = answer.dataset.answer === "1";
         select(step + 1);
-        buttons[step].focus({ preventScroll: true });
+        // 键盘激活按钮时点击次数为零，鼠标和触屏答题时保留当前阅读位置。
+        focusControl(buttons[step], event.detail === 0);
       });
       const pauseQuestion = () => {
         paused = true;
@@ -385,7 +399,7 @@ if (solo) wires.push({ point: user, machine: -1 });
     figure.addEventListener("keydown", (event) => {
       if (event.key === "Escape" && !tasks.hidden) {
         setTasks(false);
-        view.focus({ preventScroll: true });
+        focusControl(view);
       }
     });
     document.addEventListener("visibilitychange", schedule);
@@ -445,6 +459,8 @@ if (solo) wires.push({ point: user, machine: -1 });
     white-space: nowrap;
   }
   .cm :is(.cm-toggle, .cm-step) {
+    /* 滚到视口边缘时给焦点框留出空间。 */
+    scroll-margin-block: 6px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
