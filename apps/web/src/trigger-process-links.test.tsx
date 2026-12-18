@@ -460,17 +460,20 @@ describe("底部「等你回答」卡片 → 具体那条提问", () => {
     expect(view.container.querySelector('[data-message-id="question"] .invocation-row')).toBeNull();
   });
 
+  const choice: ChatMessage = {
+    ...asked,
+    id: "choice",
+    seq: asked.seq - 1,
+    question: {
+      options: [
+        { key: "A", label: "迁移" },
+        { key: "B", label: "跳过" },
+      ],
+      multiple: false,
+    },
+  };
+
   it("只撤回派活后，提问仍可选答，但不再暴露原调用详情", () => {
-    const choice = {
-      ...asked,
-      question: {
-        options: [
-          { key: "A", label: "迁移" },
-          { key: "B", label: "跳过" },
-        ],
-        multiple: false,
-      },
-    };
     const { view, props } = setup(
       [{ ...question, deletedAt: at, content: "" }, choice],
       [{ ...waiting, questionMessageId: choice.id }],
@@ -496,16 +499,62 @@ describe("底部「等你回答」卡片 → 具体那条提问", () => {
     expect(screen.queryByRole("button", { name: "回答 worker 的提问" })).toBeNull();
   });
 
-  it("同一次调用多次提问时只让对应的那一条可回答", () => {
+  it("同一次调用的两条提问都能回答，只有跳转目标显示调用操作并标记可见性", () => {
     const previous = { ...asked, id: "previous", seq: asked.seq - 1 };
-    const { view } = setup(
+    const { view, props } = setup(
       [question, previous, asked],
       [{ ...waiting, questionMessageId: asked.id }],
     );
-    const cards = view.container.querySelectorAll("article.awaiting");
-    expect(cards).toHaveLength(1);
-    expect(cards[0]?.getAttribute("data-message-id")).toBe(asked.id);
-    expect(screen.getAllByRole("button", { name: "回答 worker 的提问" })).toHaveLength(1);
+    const cards = view.container.querySelectorAll<HTMLElement>("article.awaiting");
+    expect(cards).toHaveLength(2);
+    expect(cards[0]!.dataset.activityId).toBeUndefined();
+    expect(cards[1]!.dataset.activityId).toBe(waiting.id);
+    expect(screen.getAllByRole("button", { name: /查看调用详情/ })).toEqual([
+      within(cards[1]!).getByRole("button", { name: /查看调用详情/ }),
+    ]);
+    const answers = screen.getAllByRole("button", { name: "回答 worker 的提问" });
+    expect(answers).toHaveLength(2);
+    fireEvent.click(answers[0]!);
+    expect(props.composer.answerQuestion).toHaveBeenCalledWith(previous);
+  });
+
+  it("只撤回派活并重连后，先问的选择题和后问的文字题仍能作答", () => {
+    const { props } = setup(
+      [choice, asked],
+      [{ ...waiting, messageRecalled: true, finishedAt: at, questionMessageId: asked.id }],
+    );
+    expect(screen.queryByRole("button", { name: /查看调用详情/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "回答 worker 的提问" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /迁移/ }));
+    expect(props.actions.submitChoice).toHaveBeenCalledWith(choice, ["A"], undefined);
+  });
+
+  it("最新提问尚未载入时，前一问可答且不替代跳转目标", () => {
+    const { props, view, jump } = setup(
+      [question, choice],
+      [{ ...waiting, questionMessageId: asked.id, questionSeq: asked.seq }],
+    );
+    expect(view.container.querySelector("article.awaiting[data-activity-id]")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "跳到 worker 的提问 #6410" }));
+    expect(jump.locateAttention).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: /迁移/ }));
+    expect(props.actions.submitChoice).toHaveBeenCalledWith(choice, ["A"], undefined);
+  });
+
+  it("收回末问后只有前一问可答，等待结束后两问都关闭", () => {
+    const messages = [question, choice, { ...asked, withdrawn: { at, reason: "已解决" } }];
+    const { view, props } = setup(messages, [{ ...waiting, questionMessageId: choice.id }]);
+    expect(screen.queryByRole("button", { name: "回答 worker 的提问" })).toBeNull();
+    expect(view.container.querySelector<HTMLElement>("article.awaiting")?.dataset.activityId).toBe(
+      waiting.id,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /迁移/ }));
+    expect(props.actions.submitChoice).toHaveBeenCalledWith(choice, ["A"], undefined);
+    view.unmount();
+    const ended = setup([question, choice, asked], [{ ...waiting, status: "completed" }]);
+    expect(ended.view.container.querySelector("article.awaiting")).toBeNull();
+    expect(screen.queryByRole("button", { name: "回答 worker 的提问" })).toBeNull();
+    expect(screen.getByRole("button", { name: /迁移/ }).hasAttribute("disabled")).toBe(true);
   });
 
   it("提问没载入：按调用上记下的序号显示，点了交给 locateAttention 补拉再跳", () => {

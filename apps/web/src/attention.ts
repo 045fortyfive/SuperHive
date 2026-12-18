@@ -243,8 +243,22 @@ export function collectAttention(
   );
 }
 
+/** 同一轮可以有多条待答提问。重试前的旧问题、单独走审批流程的申请都不在其中。 */
+export function isInvocationQuestion(question: ChatMessage, invocation: Invocation): boolean {
+  return (
+    question.kind === "question" &&
+    !question.deletedAt &&
+    !question.withdrawn &&
+    !question.approval &&
+    question.roomId === invocation.roomId &&
+    question.parentMessageId === invocation.messageId &&
+    question.senderId === invocation.agentId &&
+    (!invocation.startedAt || question.createdAt >= invocation.startedAt)
+  );
+}
+
 /**
- * 这次等人回答对应的提问。新服务端在调用上记下了提问（questionMessageId）：载入了就用它，
+ * 默认跳转的提问。新服务端在调用上记下了提问（questionMessageId）：载入了就用它，
  * 撤回了或没载入返回 undefined（没载入时 attentionTarget 照样按记下的 seq 跳）；
  * 旧数据没有这项，退回在已载入的消息里找同一 Agent 挂在触发消息下的最近一条提问。
  */
@@ -257,17 +271,10 @@ export function questionOf(
       (message) =>
         message.roomId === invocation.roomId && message.id === invocation.questionMessageId,
     );
-    return recorded && !recorded.deletedAt ? recorded : undefined;
+    return recorded && isInvocationQuestion(recorded, invocation) ? recorded : undefined;
   }
   return messages.reduce<ChatMessage | undefined>((latest, message) => {
-    if (
-      message.roomId !== invocation.roomId ||
-      message.kind !== "question" ||
-      message.deletedAt ||
-      message.senderId !== invocation.agentId ||
-      message.parentMessageId !== invocation.messageId
-    )
-      return latest;
+    if (!isInvocationQuestion(message, invocation)) return latest;
     return !latest || message.seq > latest.seq ? message : latest;
   }, undefined);
 }

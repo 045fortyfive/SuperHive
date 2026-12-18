@@ -13,6 +13,7 @@ import { localized, t } from "./i18n";
 import {
   answerAwaits,
   awaitingAnswerLabel,
+  isInvocationQuestion,
   isUpstreamInterrupted,
   needsDecision,
   retryConsequence,
@@ -191,15 +192,8 @@ export function waitingInvocationForQuestion(
   question: ChatMessage,
   invocations: Iterable<Invocation>,
 ): Invocation | undefined {
-  if (question.kind !== "question" || !question.parentMessageId || question.deletedAt) {
-    return undefined;
-  }
   for (const invocation of invocations) {
-    if (
-      invocation.status === "waiting_human" &&
-      invocation.messageId === question.parentMessageId &&
-      invocation.agentId === question.senderId
-    ) {
+    if (invocation.status === "waiting_human" && isInvocationQuestion(question, invocation)) {
       return invocation;
     }
   }
@@ -730,7 +724,7 @@ export function InvocationChips({
               <div
                 role="listitem"
                 data-invocation-id={invocation.id}
-                className={`invocation-chip ${invocation.status}${invocation.resolution ? " resolved" : ""}${consequence ? " has-consequence" : ""}${flashedIds?.has(invocation.id) ? " jump-flash" : ""}`}
+                className={`invocation-chip ${invocation.status}${invocation.resolution ? " resolved" : ""}${consequence ? " has-consequence" : ""}${viewProcess ? " has-process" : ""}${flashedIds?.has(invocation.id) ? " jump-flash" : ""}`}
                 onClick={(event) => event.stopPropagation()}
               >
                 <Pressable

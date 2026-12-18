@@ -126,6 +126,19 @@ describe("waiting for a human answer", () => {
     senderId: "agent-1",
   } as ChatMessage;
 
+  it("不重新打开重试前的提问、已收回的提问或独立审批", () => {
+    const current = { ...waiting, startedAt: now, attempts: 2 };
+    const asked = { ...question, createdAt: now };
+    expect(waitingInvocationForQuestion(asked, [current])).toBe(current);
+    for (const other of [
+      { ...asked, createdAt: "2020-01-01T00:00:00.000Z" },
+      { ...asked, withdrawn: { at: now, reason: "已解决" } },
+      { ...asked, approval: { requestId: "request", tool: "Bash" } },
+    ]) {
+      expect(waitingInvocationForQuestion(other, [current])).toBeUndefined();
+    }
+  });
+
   it("找到提问对应的等待中调用，回答后或别人发的消息都不匹配", () => {
     expect(waitingInvocationForQuestion(question, [waiting])?.id).toBe("w1");
     expect(

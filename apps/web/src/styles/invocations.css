@@ -354,6 +354,29 @@ button.invocation-summary:focus-visible {
   }
 }
 
+/* 合批任务的过程卡挂在另一条消息下。窄屏把跳转和停止放到第二行，给耗时和详情留足位置。 */
+@media (max-width: 480px) {
+  .invocation-chip.has-process {
+    flex-wrap: wrap;
+    row-gap: 0;
+    padding: 0 8px 4px;
+    border-radius: var(--radius-md);
+  }
+
+  .invocation-chip.has-process .invocation-summary {
+    flex: 1 0 100%;
+    min-height: 36px;
+  }
+
+  .invocation-chip.has-process .invocation-details-affordance {
+    margin-left: auto;
+  }
+
+  .invocation-chip.has-process .btn {
+    --btn-height: 36px;
+  }
+}
+
 /* 已忽略或已被后续处理取代：不再是待办，退回中性底色，只留记录 */
 .invocation-chip.resolved {
   background: var(--bg-subtle);

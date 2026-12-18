@@ -459,10 +459,10 @@ export function MessageList({
     },
     [messageById, recalledMessageIds, loadedMessageIds, answerStateOf],
   );
-  // 等待中的调用只在对应提问上显示。历史尚未载入、被收回时，保留原消息下的状态与跳转。
-  const { questions, inlineIds, waitingOnQuestion } = useMemo(() => {
+  // 同轮的详情、停止和可见性标记只跟随默认跳转目标。每条提问能否回答由消息本身判断。
+  const { questionTargets, inlineIds, waitingOnQuestion } = useMemo(() => {
     const rendered = new Set(timeline.map(({ message }) => message.id));
-    const questions = new Map<string, Invocation>();
+    const questionTargets = new Map<string, Invocation>();
     const inlineIds = new Set<string>();
     const waitingOnQuestion = new Set<string>();
     for (const item of invocations.values()) {
@@ -470,14 +470,9 @@ export function MessageList({
       const recalled = item.messageRecalled || recalledMessageIds.has(item.messageId);
       if (item.status === "waiting_human") {
         const asked = questionOf(item, messages);
-        if (
-          asked &&
-          !asked.withdrawn &&
-          rendered.has(asked.id) &&
-          waitingInvocationForQuestion(asked, [item])
-        ) {
+        if (asked && rendered.has(asked.id)) {
           // 「只撤回」派活消息不收回提问。仍可答题，但原调用只在撤回处显示精简状态。
-          questions.set(asked.id, item);
+          questionTargets.set(asked.id, item);
           if (recalled) continue;
           waitingOnQuestion.add(item.id);
           inlineIds.add(item.id);
@@ -488,7 +483,7 @@ export function MessageList({
       if (!recalled && showsLiveCard(item) && cardHostOf.get(item.id) === item.messageId)
         inlineIds.add(item.id);
     }
-    return { questions, inlineIds, waitingOnQuestion };
+    return { questionTargets, inlineIds, waitingOnQuestion };
   }, [timeline, invocations, currentRoomId, recalledMessageIds, messages, cardHostOf]);
   // 任务结束时原来的过程行会卸载，已打开的详情仍跟随同一个调用实时更新。
   const [inspectedId, inspect] = useState<string>();
@@ -645,7 +640,7 @@ export function MessageList({
     { separated = false, withDivider = true }: { separated?: boolean; withDivider?: boolean } = {},
   ) => {
     const grouped = groupedWithPrevious && !separated;
-    const pendingQuestion = questions.get(message.id);
+    const target = questionTargets.get(message.id);
     const remaining = (invocationsByMessage.get(message.id) ?? []).filter(
       (item) => !inlineIds.has(item.id),
     );
@@ -694,11 +689,9 @@ export function MessageList({
             loadedMessageIds={loadedMessageIds}
             processCardOf={processCardOf}
             invocationRow={renderInvocations(remaining, false, Boolean(message.deletedAt))}
-            pendingQuestion={pendingQuestion}
+            questionActivityId={target?.id}
             questionActions={
-              pendingQuestion &&
-              waitingOnQuestion.has(pendingQuestion.id) &&
-              renderInvocations([pendingQuestion], true)
+              target && waitingOnQuestion.has(target.id) && renderInvocations([target], true)
             }
             replyTarget={replyTargetOf(message)}
             replySource={message.deletedAt ? undefined : invocationByReply.get(message.id)}
@@ -944,7 +937,7 @@ function MessageItem({
   loadedMessageIds,
   processCardOf,
   invocationRow,
-  pendingQuestion,
+  questionActivityId,
   questionActions,
   replyTarget,
   replySource,
@@ -987,7 +980,7 @@ function MessageItem({
   loadedMessageIds: ReadonlySet<string>;
   processCardOf: ReadonlyMap<string, string>;
   invocationRow: ReactNode;
-  pendingQuestion: Invocation | undefined;
+  questionActivityId: string | undefined;
   questionActions: ReactNode;
   replyTarget: ReplyTarget | undefined;
   /** 产生这条回复的那次调用（有过程记录时右键能「看这一轮过程」） */
@@ -1049,6 +1042,13 @@ function MessageItem({
     cancelInvocation,
     copyPlainText,
   } = actions;
+  const pendingQuestion =
+    message.kind === "question" && message.parentMessageId
+      ? waitingInvocationForQuestion(
+          message,
+          invocationsByMessage.get(message.parentMessageId) ?? [],
+        )
+      : undefined;
   const waiting =
     !message.deletedAt &&
     !message.withdrawn &&
@@ -1261,7 +1261,7 @@ function MessageItem({
         textSelect.selecting ? "text-selecting" : ""
       }`}
       data-message-id={message.id}
-      data-activity-id={waiting ? pendingQuestion?.id : undefined}
+      data-activity-id={waiting ? questionActivityId : undefined}
       style={message.senderType === "human" ? avatarHueStyle(message.senderName) : undefined}
       onClick={
         shareMode && !message.deletedAt ? () => toggleMessageSelected(message.id) : undefined

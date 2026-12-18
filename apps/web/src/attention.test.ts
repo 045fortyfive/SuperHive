@@ -50,6 +50,8 @@ describe("attention targets", () => {
     const latest = question(20);
     const messages = [
       latest,
+      question(25, { withdrawn: { at: invocation.updatedAt, reason: "已解决" } }),
+      question(26, { approval: { requestId: "request", tool: "Bash" } }),
       question(30, { deletedAt: "now" }),
       question(40, { senderId: "other" }),
       question(50, { roomId: "other" }),
