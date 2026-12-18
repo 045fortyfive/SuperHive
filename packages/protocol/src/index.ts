@@ -498,6 +498,8 @@ export const participantJoinEventSchema = z.object({
    * Server 只给声明了的 Bridge 推对应的消息，网页据此说清「这个 Agent 的 Bridge 是旧版」
    */
   features: z.array(z.string().max(40)).max(20).optional().catch(undefined),
+  /** Bridge 重连时核对上次已发出、但没收到确认的额度查询。 */
+  pendingQuotaRequestId: z.string().uuid().optional().catch(undefined),
   /**
    * 别的 Hive 替你连着的后台连接（见 remote-rooms.ts）：只认人。认这个标记的 Server（能力清单里有
    * presence.background）不把它算进在线和在线人数、不推 presence.changed，也不当成正在看这个房间。
@@ -1417,6 +1419,8 @@ export const clientEventSchema = z.discriminatedUnion("type", [
 
 export const roomSnapshotEventSchema = z.object({
   type: z.literal("room.snapshot"),
+  /** 仅当重连的房主 Agent 给出的请求编号与最后采用的额度相符时回传。 */
+  acceptedQuotaRequestId: z.string().uuid().optional(),
   self: participantSchema,
   participants: z.array(participantSchema),
   messages: z.array(chatMessageSchema),

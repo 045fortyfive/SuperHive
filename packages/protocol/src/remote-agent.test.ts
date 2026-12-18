@@ -59,6 +59,39 @@ describe("remote agent settings wire compatibility", () => {
     expect(clientEventSchema.safeParse({ ...result, quota: [window, window] }).success).toBe(false);
   });
 
+  it("重连只凭请求编号核对额度，旧 Bridge 和旧快照仍可用", () => {
+    const requestId = "00000000-0000-4000-8000-000000000001";
+    const rejoin = (pendingQuotaRequestId: string) =>
+      clientEventSchema.parse({ ...join, pendingQuotaRequestId });
+    expect(rejoin(requestId)).toMatchObject({ pendingQuotaRequestId: requestId });
+    expect(rejoin("bad")).toEqual(clientEventSchema.parse(join));
+    const at = new Date().toISOString();
+    const snapshot = {
+      type: "room.snapshot",
+      self: {
+        id: requestId,
+        username: join.username,
+        roomId: "general",
+        type: "agent",
+        status: "online",
+        joinedAt: at,
+        lastSeenAt: at,
+      },
+      participants: [],
+      messages: [],
+      latestSeq: 0,
+    };
+    expect(serverEventSchema.parse(snapshot)).not.toHaveProperty("acceptedQuotaRequestId");
+    expect(
+      serverEventSchema.parse({ ...snapshot, acceptedQuotaRequestId: requestId }),
+    ).toMatchObject({
+      acceptedQuotaRequestId: requestId,
+    });
+    expect(
+      serverEventSchema.safeParse({ ...snapshot, acceptedQuotaRequestId: "bad" }).success,
+    ).toBe(false);
+  });
+
   it("上报额度必须有百分比或状态，去掉账号等无关字段，拒绝异常、重复窗口", () => {
     const parse = (...quota: unknown[]) =>
       clientEventSchema.safeParse({ type: "agent.quota", quota });

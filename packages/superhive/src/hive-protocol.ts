@@ -13,6 +13,8 @@ export type QuotaWindow = {
   at: string;
 };
 export type AgentQuotaEvent = { type: "agent.quota"; quota: QuotaWindow[] };
+/** participant.join 中可选的额度查询确认。 */
+export type QuotaJoinFields = { pendingQuotaRequestId?: string };
 export type QuotaRefreshEvent = { type: "quota.refresh"; agentId: string };
 export type AgentQuotaResultEvent = {
   type: "agent.quota.result";
@@ -271,6 +273,7 @@ export type InvocationReport = {
 export type ServerEvent =
   | {
       type: "room.snapshot";
+      acceptedQuotaRequestId?: string;
       self: Participant;
       participants: Participant[];
       messages: ChatMessage[];

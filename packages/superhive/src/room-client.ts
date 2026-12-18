@@ -7,6 +7,7 @@ import type {
   InvocationReport,
   MessagesResponse,
   Participant,
+  QuotaJoinFields,
   RoomSummary,
   ServerEvent,
   TraceStep,
@@ -147,7 +148,7 @@ export class RoomClient {
   private serverAcceptsTools = false;
   private serverAcceptsQuota = false;
   private quota?: AgentQuotaEvent;
-  /** 只保留当前连接上最近一次查询。服务端确认之前不能用它覆盖重连缓存。 */
+  /** 只保留最近一次查询，收到服务端确认后才能用于补报。 */
   private quotaRequest: AgentQuotaResultEvent | undefined;
   /** 换新会话已生效、还没告诉服务端（发出去时没连上） */
   private newSessionAppliedUnsent = false;
@@ -283,6 +284,14 @@ export class RoomClient {
     if (!this.sendRaw(result) || !result.quota) this.quotaRequest = undefined;
   }
 
+  private acceptQuota(requestId: string) {
+    const result = this.quotaRequest;
+    if (result?.quota && result.requestId === requestId) {
+      this.quota = { type: "agent.quota", quota: result.quota };
+      this.quotaRequest = undefined;
+    }
+  }
+
   trace(messageId: string, steps: TraceStep[]): void {
     if (!this.serverAcceptsTrace || steps.length === 0) return;
     this.sendRaw({ type: "invocation.trace", messageId, steps });
@@ -412,9 +421,13 @@ export class RoomClient {
     const socket = new WebSocket(wsUrl);
     this.socket = socket;
     socket.on("open", () => {
+      const quota: QuotaJoinFields = this.quotaRequest?.quota
+        ? { pendingQuotaRequestId: this.quotaRequest.requestId }
+        : {};
       socket.send(
         JSON.stringify({
           type: "participant.join",
+          ...quota,
           username: this.options.username,
           participantType: "agent",
           roomId: this.options.roomId,
@@ -433,7 +446,8 @@ export class RoomClient {
     socket.on("close", () => {
       const wasJoined = this.joined;
       this.joined = false;
-      this.quotaRequest = undefined;
+      // 尚未返回的查询只属于旧连接。结果已发出的，重连时凭编号核对，避免确认丢失后补报旧值。
+      if (!this.quotaRequest?.quota) this.quotaRequest = undefined;
       if (wasJoined) this.handlers.onConnectionChange?.(false);
       if (this.stopped) return;
       for (const [clientMessageId, pending] of this.pending) {
@@ -455,7 +469,11 @@ export class RoomClient {
     if (event.type === "room.snapshot") {
       this.retry = 0;
       this.paused = false;
-      if (!this.joined) this.handlers.onConnectionChange?.(true);
+      if (!this.joined) {
+        if (event.acceptedQuotaRequestId) this.acceptQuota(event.acceptedQuotaRequestId);
+        this.quotaRequest = undefined;
+        this.handlers.onConnectionChange?.(true);
+      }
       this.joined = true;
       this.serverTracksInvocations = Array.isArray(event.invocations);
       this.serverAcceptsTrace = event.features?.includes("trace") === true;
@@ -547,11 +565,7 @@ export class RoomClient {
       return;
     }
     if (event.type === "agent.quota.accepted") {
-      const result = this.quotaRequest;
-      if (result?.quota && result.requestId === event.requestId) {
-        this.quota = { type: "agent.quota", quota: result.quota };
-        this.quotaRequest = undefined;
-      }
+      if (this.joined) this.acceptQuota(event.requestId);
       return;
     }
     if (event.type === "agent.new-session") {

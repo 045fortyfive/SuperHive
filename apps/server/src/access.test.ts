@@ -47,7 +47,7 @@ describe("限时邀请与访客会话", () => {
       participantType: "human" | "agent",
       token = "test-token",
       roomId = "general",
-      agentOptions: { provider?: string; features?: string[] } = {},
+      agentOptions: { provider?: string; features?: string[]; pendingQuotaRequestId?: string } = {},
     ) => {
       const peer = await Peer.connect(`ws://127.0.0.1:${port}/ws`);
       peers.push(peer);
@@ -303,6 +303,66 @@ describe("限时邀请与访客会话", () => {
     expect(updated).toMatchObject({ provider: "claude" });
     expect(updated?.lastQuota).toBeUndefined();
     expect(updated?.quotaRefresh).toBeUndefined();
+  });
+
+  it("刷新确认丢失，重连只确认本成员最后采用的请求，正常上报让旧确认失效", async () => {
+    const { join } = await start();
+    const owner = await join("rd", "human");
+    const connect = async (pendingQuotaRequestId?: string) => {
+      const peer = await join("worker", "agent", "test-token", "general", {
+        provider: "codex",
+        features: ["quota-refresh"],
+        ...(pendingQuotaRequestId ? { pendingQuotaRequestId } : {}),
+      });
+      const snapshot = await peer.next((e) => e.type === "room.snapshot");
+      if (snapshot.type !== "room.snapshot") throw new Error("snapshot");
+      return { peer, snapshot };
+    };
+    const { peer, snapshot } = await connect();
+    const agentId = snapshot.self.id;
+    const at = new Date().toISOString();
+    const reading = (remaining: number) => [{ kind: "primary", remaining, at }];
+    const offline = () =>
+      owner.next(
+        (e) =>
+          e.type === "presence.changed" &&
+          e.participant.id === agentId &&
+          e.participant.status === "offline",
+      );
+    peer.send({ type: "agent.quota", quota: reading(67) });
+    await owner.next(
+      (e) => e.type === "presence.changed" && e.participant.quota?.[0]?.remaining === 67,
+    );
+    owner.send({ type: "quota.refresh", agentId });
+    const request = await peer.next((e) => e.type === "agent.quota.refresh");
+    if (request.type !== "agent.quota.refresh") throw new Error("request");
+    const { requestId } = request;
+    // 暂停接收确认，等房主已看到新值再断线。仅等发送完成不能保证服务端已收到结果。
+    peer.socket.pause();
+    peer.send({ type: "agent.quota.result", requestId, quota: reading(35) });
+    await owner.next(
+      (e) => e.type === "presence.changed" && e.participant.quota?.[0]?.remaining === 35,
+    );
+    expect(peer.events.some((e) => e.type === "agent.quota.accepted")).toBe(false);
+    peer.socket.terminate();
+    expect(await offline()).toMatchObject({ participant: { lastQuota: reading(35) } });
+
+    for (const id of [undefined, crypto.randomUUID()]) {
+      const unmatched = await connect(id);
+      expect(unmatched.snapshot).not.toHaveProperty("acceptedQuotaRequestId");
+      unmatched.peer.socket.close();
+      await offline();
+    }
+    const matched = await connect(requestId);
+    expect(matched.snapshot).toMatchObject({ acceptedQuotaRequestId: requestId });
+    expect(matched.snapshot.self).not.toHaveProperty("lastQuota");
+    expect(matched.snapshot.participants.find((m) => m.id === agentId)).not.toHaveProperty(
+      "lastQuota",
+    );
+    matched.peer.send({ type: "agent.quota", quota: reading(41) });
+    matched.peer.socket.close();
+    expect(await offline()).toMatchObject({ participant: { lastQuota: reading(41) } });
+    expect((await connect(requestId)).snapshot).not.toHaveProperty("acceptedQuotaRequestId");
   });
 
   it("远程访问拿不到共享凭证；本机房主仍能拿到", async () => {

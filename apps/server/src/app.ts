@@ -326,6 +326,8 @@ type Connection = {
   hiveTools?: AgentHiveTools | undefined;
   /** 只存在房主的 Agent 连接上，绝不写进公共成员记录。 */
   quota?: Participant["quota"];
+  /** 仅在当前读数来自手动查询时保留，用于重连后补确认。 */
+  quotaRequestId?: string;
   quotaRefresh?: Participant["quotaRefresh"];
   /** Bridge 加入时声明的可选能力（AGENT_FEATURES）；旧版 Bridge 没有 */
   features?: string[] | undefined;
@@ -1328,11 +1330,19 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   }
 
   // 断线后的最后一份读数仅在内存里保留，按成员 ID 区分，同名跨房间或换服务不能继承。
-  const lastQuotas = new Map<string, Pick<Participant, "roomId" | "provider" | "quota">>();
+  const lastQuotas = new Map<
+    string,
+    Pick<Participant, "roomId" | "provider" | "quota"> & { requestId?: string }
+  >();
   const quotaRequests = new BridgeRequests<Extract<ClientEvent, { type: "agent.quota.result" }>>(
     "agent.quota.refresh",
     15_000,
   );
+
+  function lastQuotaOf(member: Participant) {
+    const last = lastQuotas.get(member.id);
+    return last?.roomId === member.roomId && last.provider === member.provider ? last : undefined;
+  }
 
   /** 只在向房主页面发送时附加。withAccess、HTTP 成员列表、给其它 Agent 的快照一律不带。 */
   function withQuota(member: Participant): Participant {
@@ -1340,11 +1350,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     const peer = onlineAgent(member.roomId, member.username);
     if (peer && (peer.participant?.id !== member.id || peer.principal?.kind !== "admin"))
       return member;
-    const last = lastQuotas.get(member.id);
-    const lastQuota =
-      !peer?.quota && last?.roomId === member.roomId && last.provider === member.provider
-        ? last.quota
-        : undefined;
+    const lastQuota = peer?.quota ? undefined : lastQuotaOf(member)?.quota;
     if (!peer?.quota && !lastQuota && !peer?.quotaRefresh) return member;
     return {
       ...member,
@@ -1386,6 +1392,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     // 普通上报先到时优先用它，不能被旧的手动查询覆盖。
     if (target.quota === previous && result?.quota) {
       target.quota = result.quota;
+      target.quotaRequestId = result.requestId;
       send(target.socket, { type: "agent.quota.accepted", requestId: result.requestId });
     }
     target.quotaRefresh = target.quota === previous ? "failed" : "ready";
@@ -1570,6 +1577,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         roomId: participant.roomId,
         provider: participant.provider,
         quota: connection.quota,
+        ...(connection.quotaRequestId ? { requestId: connection.quotaRequestId } : {}),
       });
       if (lastQuotas.size > 512) lastQuotas.delete(lastQuotas.keys().next().value!);
     }
@@ -11586,7 +11594,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     };
     connections.add(connection);
 
-    const sendRoomSnapshot = () => {
+    const sendRoomSnapshot = (pendingQuotaRequestId?: string) => {
       const participant = connection.participant!;
       const roomId = participant.roomId;
       // Agent（Bridge）只用快照里的成员、最近消息和自己的调用：Server 换代后十来个 Agent 同时重连、
@@ -11599,6 +11607,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         : (item: Participant) => item;
       send(socket, {
         type: "room.snapshot",
+        // 只向原 Bridge 核对编号，不把历史额度放进 Agent 的快照。
+        ...(connection.quotaRefresh &&
+        pendingQuotaRequestId &&
+        lastQuotaOf(participant)?.requestId === pendingQuotaRequestId
+          ? { acceptedQuotaRequestId: pendingQuotaRequestId }
+          : {}),
         self: visible(withAccess(participant)),
         participants: participantsOf(roomId).map(isOwnerPage(connection) ? withQuota : visible),
         messages: database.getRecentMessages(roomId),
@@ -11946,7 +11960,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
               ...remoteSettings.get(participant.username),
             });
           }
-          sendRoomSnapshot();
+          sendRoomSnapshot(event.pendingQuotaRequestId);
           // 房主的页面开了：只在有页面时连的后台连接（对方没升级的）跟着连上
           if (isOwnerPage(connection)) remoteLinks?.ownerPagesChanged();
           if (participant.type === "agent") {
@@ -12208,6 +12222,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       if (event.type === "agent.quota") {
         if (participant.type !== "agent" || connection.principal?.kind !== "admin") return;
         connection.quota = event.quota;
+        delete connection.quotaRequestId;
         if (connection.quotaRefresh === "failed") connection.quotaRefresh = "ready";
         notifyQuota(participant);
         return;

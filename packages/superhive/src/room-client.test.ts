@@ -767,7 +767,11 @@ describe("RoomClient with an older server", () => {
    * 每次加入都回带指定能力的快照。rejects 里的那几次加入（从 1 数）不回快照，
    * 由用例自己把连接关掉，当作加入被拒。joined[n] 在第 n 次加入成功时结束
    */
-  function snapshotServer(rejects: number[], features = ["session", "new-session"]) {
+  function snapshotServer(
+    rejects: number[],
+    features = ["session", "new-session"],
+    acceptedQuotaRequestId?: () => string | undefined,
+  ) {
     const received: Array<Record<string, unknown>> = [];
     const resolved: Record<number, () => void> = {};
     const joined: Record<number, Promise<void>> = {};
@@ -792,6 +796,7 @@ describe("RoomClient with an older server", () => {
             latestSeq: 0,
             invocations: [],
             features,
+            acceptedQuotaRequestId: acceptedQuotaRequestId?.(),
           }),
         );
         resolved[joins]?.();
@@ -875,8 +880,24 @@ describe("RoomClient with an older server", () => {
     { name: "确认的请求 ID 不符", ack: "other", expected: 67 },
     { name: "服务端确认成功", ack: "current", expected: 12 },
     { name: "确认前已收到正常上报", ack: "current", report: true, expected: 33 },
-  ])("重连只补报已接受的额度：$name", async ({ ack, retry, report, expected }) => {
-    const { received, joining, afterJoin } = snapshotServer([], ["quota"]);
+    { name: "确认丢失，重连快照确认已采用", ack: "none", snapshot: "current", expected: 12 },
+    {
+      name: "重连后快照到达前再次断线",
+      ack: "none",
+      snapshot: "current",
+      interrupted: true,
+      expected: 12,
+    },
+    { name: "重连快照确认的是另一次查询", ack: "none", snapshot: "other", expected: 67 },
+    { name: "断线期间正常上报优先", ack: "none", snapshot: "current", offline: true, expected: 41 },
+  ])("重连只补报已接受的额度：$name", async (scenario) => {
+    const { ack, retry, report, snapshot, offline, interrupted, expected } = scenario;
+    let accepted: string | undefined;
+    const { received, joining, afterJoin } = snapshotServer(
+      interrupted ? [2] : [],
+      ["quota"],
+      () => accepted,
+    );
     await waitFor<void>((resolve) => server!.on("listening", () => resolve()));
     const port = (server!.address() as AddressInfo).port;
     const at = new Date().toISOString();
@@ -885,7 +906,7 @@ describe("RoomClient with an older server", () => {
       .fn()
       .mockResolvedValueOnce(reading(12))
       .mockRejectedValueOnce(new Error("query failed"));
-    client = new RoomClient(
+    const room = new RoomClient(
       {
         serverUrl: `http://127.0.0.1:${port}`,
         roomId: "general",
@@ -899,8 +920,12 @@ describe("RoomClient with an older server", () => {
         onMention: () => undefined,
         onError: () => undefined,
         onQuotaRefresh: read,
+        onConnectionChange: (connected) => {
+          if (!connected && offline) room.reportQuota(reading(41));
+        },
       },
     );
+    client = room;
     client.reportQuota(reading(67));
     client.start();
     await vi.waitFor(() =>
@@ -920,6 +945,7 @@ describe("RoomClient with an older server", () => {
       return requestId;
     };
     const first = await ask(12);
+    if (snapshot) accepted = snapshot === "current" ? first : crypto.randomUUID();
     // 超时的请求在服务端已移除，迟到的结果不会收到确认。
     if (retry) await ask();
     if (report) client.reportQuota(reading(33));
@@ -931,11 +957,23 @@ describe("RoomClient with an older server", () => {
         }),
       );
     }
-    const rejoined = joining(2);
+    const count = interrupted ? 3 : 2;
+    const rejoined = joining(count);
     peer.close();
+    const joins = () => received.filter((event) => event.type === "participant.join");
+    if (interrupted) {
+      await vi.waitFor(() => expect(joins()).toHaveLength(2));
+      expect(joins()[1]?.pendingQuotaRequestId).toBe(first);
+      for (const connection of server!.clients) connection.close();
+    }
     await rejoined;
+    const join = joins()[count - 1]!;
+    expect(join.pendingQuotaRequestId).toBe(
+      retry || report || offline || ack === "current" ? undefined : first,
+    );
+    expect(join).not.toHaveProperty("quota");
     await vi.waitFor(() =>
-      expect(afterJoin(2).filter((event) => event.type === "agent.quota")).toEqual([
+      expect(afterJoin(count).filter((event) => event.type === "agent.quota")).toEqual([
         { type: "agent.quota", quota: reading(expected) },
       ]),
     );
