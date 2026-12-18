@@ -308,7 +308,11 @@ html {
 
   .docs-reveal .docs-reveal-item:not(.is-revealed, :focus-within, :target, :has(:target)) {
     opacity: 0;
-    translate: 0 14px;
+
+    /* 浏览器定位目录锚点时会计入位移，标题及其外层只做原位淡入。 */
+    &:not(.sl-heading-wrapper, h2, h3) {
+      translate: 0 14px;
+    }
   }
 }
 
