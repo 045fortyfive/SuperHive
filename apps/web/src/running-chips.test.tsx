@@ -62,7 +62,10 @@ function stubLayout(rowWidth = 300, nameWidth = 0) {
   });
 }
 
-function setup(rows: Array<{ name: string; status?: Invocation["status"] }>) {
+function setup(
+  rows: Array<{ name: string; status?: Invocation["status"] }>,
+  messageList: HTMLElement | null = null,
+) {
   const participants = rows.map(({ name }) => agent(name));
   const tasks = rows.map(({ name, status }) => task(name, status));
   const messages = rows.map(({ name }, index) => message(`msg-${name}`, index + 1));
@@ -74,6 +77,7 @@ function setup(rows: Array<{ name: string; status?: Invocation["status"] }>) {
   };
   const view = render(
     <RunningChips
+      messageList={messageList}
       participants={participants}
       invocations={new Map(tasks.map((item) => [item.id, item]))}
       messages={messages}
@@ -103,10 +107,62 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("对话里的提问和任务只在屏幕外提示，同一人的另一条提问仍能跳到", () => {
+it("任务卡和提问滚入滚出时，名字、顺序和「+N」都不变，仍能跳到屏幕内外的任务", () => {
   const host = document.createElement("div");
   const root = host.attachShadow({ mode: "open" });
-  const worker = task("Bee");
+  const tasks = [task("Bee"), task("Codex", "waiting_human"), task("Gemini"), task("Grok")];
+  for (const { id } of tasks) {
+    const card = document.createElement("article");
+    card.dataset.activityId = id;
+    root.append(card);
+  }
+  // 给订阅了进出屏的组件发送可见性变化，旧版会把整行（连已打开的菜单）清掉。
+  const observed = new Set<Element>();
+  let notify: ((entries: Partial<IntersectionObserverEntry>[]) => void) | undefined;
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(callback: typeof notify) {
+        notify = callback;
+      }
+      observe(node: Element) {
+        observed.add(node);
+      }
+      unobserve(node: Element) {
+        observed.delete(node);
+      }
+      disconnect() {
+        observed.clear();
+      }
+    },
+  );
+  const { bar, jump, shown } = setup(
+    tasks.map(({ agentName: name, status }) => ({ name, status })),
+    host,
+  );
+  const more = within(bar).getByRole("button", { name: "还有 2 个 Agent" });
+  fireEvent.click(more);
+  for (const isIntersecting of [true, false, true]) {
+    fireEvent.scroll(host);
+    act(() => notify?.([...observed].map((target) => ({ target, isIntersecting }))));
+    expect(screen.getByRole("status")).toBe(bar);
+    expect(shown()).toEqual(["Codex", "Bee"]);
+    expect(more.textContent).toBe("+2");
+    expect(names(screen.getByRole("menu"))).toEqual(["Gemini", "Grok"]);
+  }
+  fireEvent.click(screen.getByRole("menuitem", { name: /^Gemini/ }));
+  expect(jump.jumpToProcess).toHaveBeenCalledWith("task-Gemini", {
+    invocationIds: ["task-Gemini"],
+  });
+  fireEvent.click(within(bar).getByRole("button", { name: "Bee" }));
+  expect(jump.jumpToProcess).toHaveBeenLastCalledWith("task-Bee", { invocationIds: ["task-Bee"] });
+  fireEvent.click(within(bar).getByRole("button", { name: "Codex 等你回答" }));
+  expect(jump.locateAttention).toHaveBeenCalledWith(tasks[1]);
+});
+
+it("同一 Agent 只列一次，点击时优先跳到屏幕外的另一条待答提问", () => {
+  const host = document.createElement("div");
+  const root = host.attachShadow({ mode: "open" });
   const waiting = task("Codex", "waiting_human");
   const older = {
     ...waiting,
@@ -114,57 +170,47 @@ it("对话里的提问和任务只在屏幕外提示，同一人的另一条提�
     updatedAt: "2026-12-04T00:00:00Z",
     messageId: "earlier",
   };
-  const tasks = [worker, waiting, older];
-  const [runningCard, question] = [worker, waiting].map(({ id }) => {
-    const card = document.createElement("article");
-    card.dataset.activityId = id;
-    root.append(card);
-    return card;
-  }) as [HTMLElement, HTMLElement];
-  const observe = vi.fn();
-  const disconnect = vi.fn();
-  let notify: (entries: Partial<IntersectionObserverEntry>[]) => void;
-  vi.stubGlobal(
-    "IntersectionObserver",
-    class {
-      constructor(callback: typeof notify, options: IntersectionObserverInit) {
-        expect(options.root).toBe(host);
-        notify = callback;
-      }
-      observe = observe;
-      disconnect = disconnect;
-      unobserve = vi.fn();
-    },
-  );
+  const otherUser = {
+    ...waiting,
+    id: "other-user",
+    requesterName: "Alice",
+    updatedAt: "2026-12-05T00:00:00Z",
+  };
+  const otherRoom = { ...waiting, id: "other-room", roomId: "other" };
+  const question = document.createElement("article");
+  question.dataset.activityId = waiting.id;
+  root.append(question);
   const jump = {
     jumpToMessage: vi.fn(),
     jumpToProcess: vi.fn(),
     locateAttention: vi.fn(),
     flashOrigin: vi.fn(),
   };
-  const view = render(
+  render(
     <RunningChips
       messageList={host}
-      participants={[agent("Bee"), agent("Codex")]}
-      invocations={new Map(tasks.map((item) => [item.id, item]))}
+      participants={[agent("Codex")]}
+      invocations={new Map([waiting, older, otherUser, otherRoom].map((item) => [item.id, item]))}
       messages={[]}
       roomId="general"
       username="rd"
-      isOwner
+      isOwner={false}
       jump={jump}
     />,
   );
-  expect(observe).toHaveBeenCalledWith(runningCard);
-  expect(observe).toHaveBeenCalledWith(question);
-  act(() => notify([runningCard, question].map((target) => ({ target, isIntersecting: true }))));
-  expect(screen.queryByRole("button", { name: "Bee" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Codex 等你回答" }));
+  const button = screen.getByRole("button", { name: "Codex 等你回答" });
+  fireEvent.click(button);
   expect(jump.locateAttention).toHaveBeenCalledWith(older);
-  act(() => notify([{ target: question, isIntersecting: false }]));
-  fireEvent.click(screen.getByRole("button", { name: "Codex 等你回答" }));
+  expect(jump.flashOrigin).toHaveBeenCalledWith({ invocationIds: [older.id] });
+  question.dataset.activityId = older.id;
+  fireEvent.click(button);
   expect(jump.locateAttention).toHaveBeenLastCalledWith(waiting);
-  view.unmount();
-  expect(disconnect).toHaveBeenCalled();
+  const latest = document.createElement("article");
+  latest.dataset.activityId = waiting.id;
+  root.append(latest);
+  // 两个问题都在屏内时仍能定位最新一条，不跳到其他用户或其他房间的任务。
+  fireEvent.click(button);
+  expect(jump.locateAttention).toHaveBeenLastCalledWith(waiting);
 });
 
 describe("fitChips", () => {
@@ -249,6 +295,7 @@ describe("输入框上方的胶囊只占一行", () => {
     expect(more.getAttribute("aria-expanded")).toBe("true");
     const menu = screen.getByRole("menu", { name: "还有 3 个 Agent" });
     expect(names(menu)).toEqual(["a3", "a4", "a5"]);
+    expect(screen.queryByRole("searchbox")).toBeNull();
     // 右边写跑了多久，和成员栏同一个说法
     expect(within(menu).getAllByRole("menuitem")[0]!.querySelector("small")?.textContent).toMatch(
       /^\d+ (秒|分|时)/,
@@ -257,6 +304,44 @@ describe("输入框上方的胶囊只占一行", () => {
     expect(jump.jumpToProcess).toHaveBeenCalledWith("task-a4", { invocationIds: ["task-a4"] });
     expect(screen.queryByRole("menu")).toBeNull();
     expect(more.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("折叠超过八个时可过滤，清空、键盘定位、选中和关闭后回焦", () => {
+    const people = Array.from({ length: 11 }, (_, i) => ({
+      name: "Agent-" + String(i).padStart(2, "0"),
+    }));
+    const { bar, jump } = setup(people);
+    const more = within(bar).getByRole("button", { name: "还有 9 个 Agent" });
+    fireEvent.click(more);
+    const filter = screen.getByRole("searchbox", { name: "过滤 Agent" });
+    const menu = screen.getByRole("menu");
+    expect(document.activeElement).toBe(filter);
+    fireEvent.change(filter, { target: { value: "unknown" } });
+    expect(within(menu).getByText("没有匹配的 Agent")).toBeTruthy();
+    fireEvent.keyDown(filter, { key: "Enter" });
+    expect(jump.jumpToProcess).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "清除" }));
+    expect(names(menu)).toHaveLength(9);
+    fireEvent.keyDown(filter, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(within(menu).getAllByRole("menuitem")[8]);
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(within(menu).getAllByRole("menuitem")[0]);
+    fireEvent.keyDown(menu, { key: "Escape" });
+    expect(document.activeElement).toBe(more);
+    fireEvent.click(more);
+    const search = screen.getByRole("searchbox");
+    fireEvent.change(search, { target: { value: "aGeNt-09" } });
+    expect(names(screen.getByRole("menu"))).toEqual(["Agent-09"]);
+    fireEvent.keyDown(search, { key: "Enter", isComposing: true });
+    expect(jump.jumpToProcess).not.toHaveBeenCalled();
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(jump.jumpToProcess).toHaveBeenCalledWith("task-Agent-09", {
+      invocationIds: ["task-Agent-09"],
+    });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(more);
+    fireEvent.click(more);
+    expect(names(screen.getByRole("menu"))).toHaveLength(9);
   });
 
   it("菜单能关上：Esc、点外面、再点一次「+N」", () => {
@@ -273,7 +358,7 @@ describe("输入框上方的胶囊只占一行", () => {
 
     fireEvent.click(more);
     expect(screen.getByRole("menu")).toBeTruthy();
-    // 菜单开着时按下「+N」：pointerdown 先在外面把菜单关了，这一下只是关，不再打开
+    // 菜单开着时再点「+N」只关闭一次
     fireEvent.pointerDown(more);
     fireEvent.click(more);
     expect(screen.queryByRole("menu")).toBeNull();
@@ -316,42 +401,49 @@ describe("输入框上方的胶囊只占一行", () => {
     expect(within(bar).getByRole("button", { name: "还有 2 个 Agent" })).toBeTruthy();
   });
 
-  it("收进去的人做完了：「+N」跟着变，都放得下时菜单自己关上", () => {
-    const participants = ["a1", "a2", "a3"].map((name) => agent(name));
-    const messages = participants.map(({ username }, index) =>
-      message(`msg-${username}`, index + 1),
-    );
+  it("任务完成让过滤框或焦点项消失后仍能按 Esc 关闭，全部放下时自动收起", () => {
+    const all = Array.from({ length: 11 }, (_, i) => task("agent-" + String(i).padStart(2, "0")));
     const jump = {
       jumpToMessage: vi.fn(),
       jumpToProcess: vi.fn(() => true),
       locateAttention: vi.fn(),
       flashOrigin: vi.fn(),
     };
-    const props = {
-      participants,
-      messages,
-      roomId: "general",
-      username: "rd",
-      isOwner: true,
-      jump,
-    };
-    const all = ["a1", "a2", "a3"].map((name) => task(name));
-    const view = render(
-      <RunningChips {...props} invocations={new Map(all.map((item) => [item.id, item]))} />,
+    const active = (count: number) => (
+      <RunningChips
+        participants={all.map(({ agentName }, index) =>
+          agent(agentName, index < count ? "busy" : "online"),
+        )}
+        invocations={new Map(all.slice(0, count).map((item) => [item.id, item]))}
+        messages={[]}
+        roomId="general"
+        username="rd"
+        isOwner
+        jump={jump}
+      />
     );
+    const view = render(active(11));
+    const more = screen.getByRole("button", { name: "还有 9 个 Agent" });
+    fireEvent.click(more);
+    expect(document.activeElement).toBe(screen.getByRole("searchbox"));
+    const menu = screen.getByRole("menu");
+    view.rerender(active(10));
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(more.textContent).toBe("+8");
+    expect(document.activeElement).toBe(menu);
+    fireEvent.keyDown(menu, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(within(menu).getAllByRole("menuitem").at(-1));
+    view.rerender(active(3));
+    expect(names(menu)).toEqual(["agent-02"]);
+    expect(document.activeElement).toBe(menu);
+    fireEvent.keyDown(menu, { key: "Escape" });
+    expect(document.activeElement).toBe(more);
     fireEvent.click(screen.getByRole("button", { name: "还有 1 个 Agent" }));
     expect(screen.getByRole("menu")).toBeTruthy();
-    const done = all.slice(0, 2);
-    act(() =>
-      view.rerender(
-        <RunningChips
-          {...props}
-          participants={[participants[0]!, participants[1]!, agent("a3", "online")]}
-          invocations={new Map(done.map((item) => [item.id, item]))}
-        />,
-      ),
-    );
+    view.rerender(active(2));
     expect(screen.queryByRole("menu")).toBeNull();
     expect(screen.queryByRole("button", { name: /还有/ })).toBeNull();
+    view.rerender(active(0));
+    expect(screen.queryByRole("status")).toBeNull();
   });
 });

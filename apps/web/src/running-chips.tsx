@@ -9,11 +9,14 @@ import {
 } from "./attention";
 import { Icon } from "./app-icons";
 import { AvatarGlyph } from "./avatar";
-import { ContextMenu, type ContextMenuState } from "./context-menu";
+import { returnFocus } from "./focus-return";
 import { t } from "./i18n";
+import { Input } from "./input";
 import { useLiveCards } from "./live-cards";
 import { formatMemberElapsed } from "./member-badge";
+import { Popover } from "./popover";
 import { Pressable } from "./pressable";
+import { SELECT_FILTER_THRESHOLD } from "./select";
 import { Tooltip } from "./tooltip";
 import type { useMessageJump } from "./use-message-timeline";
 
@@ -108,66 +111,43 @@ function ChipBody({ row, awaits }: { row: AgentActivityRow; awaits?: AnswerAwait
   );
 }
 
-/** 只观察正在显示的任务卡和提问。窗口之外或还没载入的始终保留跳转入口。 */
-function useVisibleActivity(root: HTMLElement | null | undefined) {
-  const [visible, setVisible] = useState<ReadonlySet<string>>(() => new Set());
-  const targets = useRef(new Map<Element, string>());
-  const observer = useRef<IntersectionObserver | null>(null);
-  useEffect(() => {
-    setVisible((previous) => (previous.size ? new Set() : previous));
-    if (!root || typeof IntersectionObserver === "undefined") return;
-    const current = new IntersectionObserver(
-      (entries) => {
-        setVisible((previous) => {
-          const next = new Set(previous);
-          for (const entry of entries) {
-            const id = targets.current.get(entry.target);
-            if (!id) continue;
-            if (entry.isIntersecting) next.add(id);
-            else next.delete(id);
-          }
-          return previous.size === next.size && [...previous].every((id) => next.has(id))
-            ? previous
-            : next;
-        });
-      },
-      { root },
-    );
-    observer.current = current;
-    return () => {
-      current.disconnect();
-      observer.current = null;
-      targets.current.clear();
-    };
-  }, [root]);
-
-  // 渲染窗口、房间或任务状态变化后，节点可能被替换（包括同一个调用切换到提问）。
-  useEffect(() => {
-    const current = observer.current;
-    if (!current || !root) return;
-    const next = new Map<Element, string>();
-    for (const node of (root.shadowRoot ?? root).querySelectorAll<HTMLElement>(
-      "[data-activity-id]",
-    )) {
-      next.set(node, node.dataset.activityId!);
-    }
-    const removed = new Set<string>();
-    for (const [node, id] of targets.current) {
-      if (next.get(node) === id) continue;
-      current.unobserve(node);
-      removed.add(id);
-    }
-    for (const [node, id] of next) {
-      if (targets.current.get(node) !== id) current.observe(node);
-    }
-    targets.current = next;
-    if (removed.size)
-      setVisible((previous) => new Set([...previous].filter((id) => !removed.has(id))));
-  });
-  return visible;
+/** 同一 Agent 有多条待答提问时，点击才看哪些已在屏幕内，优先跳到屏幕外等同一个人回答的那条。 */
+function questionTarget(
+  current: Invocation,
+  invocations: Iterable<Invocation>,
+  list: HTMLElement | null | undefined,
+  viewer: { username: string; isOwner: boolean },
+): Invocation {
+  if (!list) return current;
+  const questions = [...invocations].filter(
+    (item) =>
+      item.roomId === current.roomId &&
+      item.agentId === current.agentId &&
+      item.status === "waiting_human",
+  );
+  if (questions.length < 2) return current;
+  const bounds = list.getBoundingClientRect();
+  const visible = new Set<string>();
+  for (const node of (list.shadowRoot ?? list).querySelectorAll<HTMLElement>(
+    "[data-activity-id]",
+  )) {
+    const rect = node.getBoundingClientRect();
+    if (rect.bottom > bounds.top && rect.top < bounds.bottom) visible.add(node.dataset.activityId!);
+  }
+  if (!visible.has(current.id)) return current;
+  const target = answerAwaits(current, viewer);
+  return (
+    questions
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .find((item) => {
+        if (visible.has(item.id)) return false;
+        const other = answerAwaits(item, viewer);
+        return target.me ? other.me : !other.me && target.name === other.name;
+      }) ?? current
+  );
 }
 
-/** 输入框上方只提示屏幕外的任务。看得到的问题直接在原处回答。 */
+/** 固定列出当前房间所有在忙的 Agent，只有宽度不够时才把放不下的收进「+N」。 */
 export function RunningChips({
   messageList,
   participants,
@@ -188,20 +168,9 @@ export function RunningChips({
   jump: Jump;
 }) {
   const { processCardOf, cardHostOf } = useLiveCards(invocations, messages, roomId);
-  const watching =
-    processCardOf.size > 0 ||
-    [...invocations.values()].some(
-      (item) => item.roomId === roomId && item.status === "waiting_human",
-    );
-  const visibleIds = useVisibleActivity(watching ? messageList : null);
   const rows = useMemo(
-    () =>
-      agentActivity(participants, invocations.values(), roomId, {
-        decide: isOwner,
-        visible: (item) =>
-          item.status !== "queued" && visibleIds.has(processCardOf.get(item.id) ?? item.id),
-      }),
-    [participants, invocations, roomId, isOwner, visibleIds, processCardOf],
+    () => agentActivity(participants, invocations.values(), roomId, { decide: isOwner }),
+    [participants, invocations, roomId, isOwner],
   );
   const working = rows.some((row) => !needsYou(row));
   const pinned = rows.filter(needsYou).length;
@@ -247,23 +216,17 @@ export function RunningChips({
 
   // 量出来之前（第一次画、换了人）先全露；等你处理的一律露在外面
   const visible = Math.min(rows.length, Math.max(layout?.visible ?? rows.length, pinned, 1));
-  const rest = useMemo(() => rows.slice(visible), [rows, visible]);
-
-  const [menuAt, setMenuAt] = useState<{ x: number; y: number; anchor?: HTMLElement }>();
-  const menuWasOpen = useRef(false);
-  const moreRef = useRef<HTMLButtonElement>(null);
-  const restCount = rest.length;
-  useEffect(() => {
-    if (!restCount) setMenuAt(undefined);
-  }, [restCount]);
-
   /** 点胶囊：等你回答跳到提问，等你决定跳到触发消息下带「继续」的状态条，在跑的跳到过程卡；没载入的都会先补拉 */
   const open = (row: AgentActivityRow) => {
     const invocation = row.invocation;
     if (!invocation) return;
     if (needsYou(row)) {
-      jump.locateAttention(invocation);
-      jump.flashOrigin({ invocationIds: [invocation.id] });
+      const target =
+        row.state === "waiting"
+          ? questionTarget(invocation, invocations.values(), messageList, { username, isOwner })
+          : invocation;
+      jump.locateAttention(target);
+      jump.flashOrigin({ invocationIds: [target.id] });
       return;
     }
     const card = processCardOf.get(invocation.id);
@@ -276,13 +239,10 @@ export function RunningChips({
     else jump.locateAttention(invocation);
   };
 
-  const openRef = useRef(open);
-  openRef.current = open;
-
   const hintOf = (row: AgentActivityRow, awaits: AnswerAwaits | undefined) => {
     const name = row.participant.username;
     const invocation = row.invocation;
-    if (!invocation) return name;
+    if (!invocation) return t("{0} 正忙，暂时没有可跳转的任务", { 0: name });
     if (row.state === "waiting")
       return t("{0}，点击跳到它的提问", { 0: awaitingAnswerTitle(name, awaits) });
     if (row.state === "decide") return t("{0} 的任务等你决定，点击跳过去", { 0: name });
@@ -294,31 +254,6 @@ export function RunningChips({
     row.state === "waiting" && row.invocation
       ? answerAwaits(row.invocation, { username, isOwner })
       : undefined;
-
-  const moreLabel = t("还有 {0} 个 Agent", { 0: restCount });
-  const menu = useMemo<ContextMenuState | undefined>(
-    () =>
-      menuAt && restCount
-        ? {
-            ...menuAt,
-            above: true,
-            title: moreLabel,
-            items: rest.map((row) => ({
-              label: row.participant.username,
-              // 收进来的都是在干活的：在跑的写跑了多久（和成员栏同一个说法），排队、停止中、正在思考的写状态
-              hint:
-                row.state === "running" && row.invocation
-                  ? formatMemberElapsed(
-                      Date.now() - Date.parse(row.invocation.startedAt ?? row.invocation.createdAt),
-                    )
-                  : row.label,
-              disabled: !row.invocation,
-              onSelect: () => openRef.current(row),
-            })),
-          }
-        : undefined,
-    [menuAt, restCount, rest, moreLabel],
-  );
 
   if (!rows.length) return null;
   return (
@@ -350,32 +285,9 @@ export function RunningChips({
             </li>
           );
         })}
-        {restCount > 0 && (
+        {visible < rows.length && (
           <li>
-            <Tooltip content={menu ? undefined : moreLabel}>
-              <Pressable
-                ref={moreRef}
-                className="typing-more"
-                aria-label={moreLabel}
-                aria-haspopup="menu"
-                aria-expanded={Boolean(menu)}
-                onPointerDown={() => {
-                  menuWasOpen.current = Boolean(menu);
-                }}
-                onClick={(event) => {
-                  // 菜单开着时按下按钮：pointerdown 在外面先把菜单关了，这一下只是关，不再打开
-                  if (menuWasOpen.current || menu) {
-                    menuWasOpen.current = false;
-                    setMenuAt(undefined);
-                    return;
-                  }
-                  const rect = event.currentTarget.getBoundingClientRect();
-                  setMenuAt({ x: rect.left, y: rect.top - 4, anchor: event.currentTarget });
-                }}
-              >
-                +{restCount}
-              </Pressable>
-            </Tooltip>
+            <MoreAgents rows={rows.slice(visible)} onSelect={open} />
           </li>
         )}
       </ul>
@@ -391,18 +303,143 @@ export function RunningChips({
           <span className="typing-label-text">{t("正在处理")}</span>
         </span>
       )}
-      {menu && (
-        <ContextMenu
-          menu={menu}
-          onClose={() => {
-            setMenuAt(undefined);
-            // 键盘关掉菜单（Esc、选了一项）焦点回到「+N」；点别处关的由那次点击决定焦点
-            if (!document.activeElement || document.activeElement === document.body) {
-              moreRef.current?.focus();
-            }
-          }}
-        />
-      )}
     </div>
+  );
+}
+
+/** 「+N」跟着按钮定位。名单再长也只滚动成员行，标题和过滤框留在原位。 */
+function MoreAgents({
+  rows,
+  onSelect,
+}: {
+  rows: AgentActivityRow[];
+  onSelect: (row: AgentActivityRow) => void;
+}) {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const label = t("还有 {0} 个 Agent", { 0: rows.length });
+  const needle = query.trim().toLocaleLowerCase();
+  const matches = needle
+    ? rows.filter((row) => row.participant.username.toLocaleLowerCase().includes(needle))
+    : rows;
+
+  // 任务结束时，焦点所在的成员或过滤框可能消失。让 Esc 和方向键仍留在名单内。
+  useLayoutEffect(() => {
+    if (document.activeElement === document.body) menu.current?.focus({ preventScroll: true });
+  }, [rows, query]);
+
+  const close = () => {
+    setOpen(false);
+    setQuery("");
+    // 点别的控件时保留目标焦点，点空白处才还给「+N」。
+    window.setTimeout(() => {
+      if (document.activeElement?.matches("body, .chat-panel")) returnFocus(trigger.current);
+    });
+  };
+
+  const select = (row: AgentActivityRow) => {
+    close();
+    returnFocus(trigger.current);
+    onSelect(row);
+  };
+
+  return (
+    <>
+      <Tooltip content={open ? undefined : label}>
+        <Pressable
+          ref={trigger}
+          className="typing-more"
+          aria-label={label}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          onClick={() => (open ? close() : setOpen(true))}
+        >
+          +{rows.length}
+        </Pressable>
+      </Tooltip>
+      {open && (
+        <Popover anchorRef={trigger} label={label} className="typing-more-panel" onClose={close}>
+          <div
+            className="typing-more-body"
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return;
+              if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+              event.preventDefault();
+              event.stopPropagation();
+              const items = [
+                ...event.currentTarget.querySelectorAll<HTMLButtonElement>(
+                  '[role="menuitem"]:enabled',
+                ),
+              ];
+              const index = items.findIndex((item) => item === event.target);
+              const next =
+                event.key === "ArrowDown" ? index + 1 : index <= 0 ? items.length - 1 : index - 1;
+              const item = items[next] ?? items[0];
+              item?.focus({ preventScroll: true });
+              item?.scrollIntoView?.({ block: "nearest" });
+            }}
+          >
+            <div className="context-menu-title">{label}</div>
+            {(rows.length > SELECT_FILTER_THRESHOLD || query) && (
+              <Input
+                type="search"
+                size="sm"
+                aria-label={t("过滤 Agent")}
+                placeholder={t("过滤 Agent")}
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                onClear={() => setQuery("")}
+                onKeyDown={(event) => {
+                  if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  const first = matches.find((row) => row.invocation);
+                  if (first) select(first);
+                }}
+              />
+            )}
+            <div
+              ref={menu}
+              className="typing-more-list"
+              role="menu"
+              aria-label={label}
+              tabIndex={-1}
+            >
+              {matches.map((row) => {
+                const name = row.participant.username;
+                const hint =
+                  row.state === "running" && row.invocation
+                    ? formatMemberElapsed(
+                        Date.now() -
+                          Date.parse(row.invocation.startedAt ?? row.invocation.createdAt),
+                      )
+                    : row.label;
+                return (
+                  <Tooltip
+                    key={row.participant.id}
+                    content={
+                      row.invocation ? undefined : t("{0} 正忙，暂时没有可跳转的任务", { 0: name })
+                    }
+                  >
+                    <Pressable
+                      role="menuitem"
+                      className="context-menu-item"
+                      disabled={!row.invocation}
+                      onClick={() => select(row)}
+                    >
+                      <span>{name}</span>
+                      <small>{hint}</small>
+                    </Pressable>
+                  </Tooltip>
+                );
+              })}
+              {!matches.length && <div className="context-menu-title">{t("没有匹配的 Agent")}</div>}
+            </div>
+          </div>
+        </Popover>
+      )}
+    </>
   );
 }
