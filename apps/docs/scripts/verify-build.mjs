@@ -147,6 +147,26 @@ for (const [url, { filepath, dom }] of documents) {
   const schemas = dom('script[type="application/ld+json"]');
   check(schemas.length > 0, `${label}: missing structured data`);
   const isHome = url === homes[lang];
+  const headerTitle = isHome ? "SuperHive" : lang === "en" ? "SuperHive Docs" : "SuperHive 文档";
+  check(
+    dom("header .site-title").text().trim() === headerTitle,
+    `${label}: expected header brand "${headerTitle}"`,
+  );
+  if (isHome) {
+    // 蜂巢的两圈固定为 6 + 12 格，增减运行时时也要重新检查两种语言的排布。
+    const cells = dom("#agents .hl-cell");
+    const names = cells.not(".hl-core").find(".hl-name").clone();
+    names.find(".hl-short").remove();
+    const distinct = new Set(names.toArray().map((element) => dom(element).text().trim()));
+    check(
+      cells.length === 19 &&
+        cells.eq(9).is(".hl-core[aria-hidden=true]") &&
+        distinct.size === 18 &&
+        !distinct.has("") &&
+        dom("#agents .hl-kicker").text().trim().startsWith(String(distinct.size)),
+      `${label}: expected SuperHive surrounded by 18 distinct named runtimes`,
+    );
+  }
   schemas.toArray().forEach((schema) => {
     try {
       const data = JSON.parse(dom(schema).text());

@@ -267,7 +267,7 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
     list.scrollTo({ top: list.scrollHeight, behavior: reduce.matches ? "auto" : "smooth" });
 
   // ---------- 引导光环：按顺序同时只亮一两处「下一步可以点这里」，用过一处再亮下一处 ----------
-  // 光环是目标元素的子节点，贴着目标的边框画一圈（inset 往外 3px），角上一个呼吸的光点；
+  // 光环是目标元素的子节点，贴着目标的边框画一圈（inset 往外 3px），角上一个实心圆点；
   // 跟着目标一起滚动、隐藏、倾斜，不用按区域单独算偏移。
   const ORDER = [
     "option",

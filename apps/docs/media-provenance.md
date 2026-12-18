@@ -27,9 +27,11 @@
 
 `public/media/home/` 是上面 `studio` 这张演示环境截图（中英、明暗各一份）缩成 960、1600、2400 宽的 WebP，由 `pnpm --filter @superhive/docs home:media`（`scripts/home-media.mjs`）生成，只缩放和压缩，不改画界面。重截 `docs:screens` 后要重跑一次。
 
-首页运行时词云里的 8 个 Agent 标识，以及首屏演示 Agent 头像多用的 Grok，和网页 `apps/web/src/provider-logos.tsx` 是同一套图形（LobeHub Icons，MIT；omp 取自 omp.sh），预先渲染在 `src/components/home/runtime-logos.ts`。
+首页运行时蜂巢和首屏演示里的 Agent 标识，和网页 `apps/web/src/provider-logos.tsx` 是同一套图形（LobeHub Icons，MIT；omp 取自 omp.sh），预先渲染在 `src/components/home/runtime-logos.ts`。
 
 ## 原创示意图
+
+首页首屏和运行时蜂巢旁的卡通蜜蜂由 `src/components/home/BeeStudio.astro` 和 `Courier.astro` 用内联 SVG 绘制，电脑盖复用站点标志。这些装饰插图不承载操作信息，已对辅助技术隐藏。
 
 `public/media/workroom.svg` 与 `public/media/codex2/`、`codex4/`、`architecture/` 的 SVG 为原理或操作示意，必须明确标注非真实界面截图，并带有意义的替代文本。分享图 `social-card.png` 根据 `src/assets/social-card.svg` 用 Sharp 生成，不是产品界面。
 

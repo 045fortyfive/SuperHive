@@ -1,4 +1,4 @@
-// 首页的交互：顶部进度条、左侧分段圆点、逐字上色、词云视差、流程分段点亮、实景窗口的可交互演示、复制命令。
+// 首页的交互：顶部进度条、右侧分段刻度、逐字上色、流程分段点亮、实景窗口的可交互演示、复制命令。
 // 所有滚动效果共用一个 rAF 节流的 scroll 处理；减少动态效果时只保留圆点高亮、进度条和点击类交互。
 
 const root = document.querySelector<HTMLElement>("[data-hl]");
@@ -8,8 +8,6 @@ function init(root: HTMLElement) {
   const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
   const bar = root.querySelector<HTMLElement>("[data-hl-progress]");
   const statement = root.querySelector<HTMLElement>("[data-hl-statement]");
-  const cloudSection = root.querySelector<HTMLElement>("[data-hl-cloud-section]");
-  const cloud = root.querySelector<HTMLElement>("[data-hl-cloud]");
   const stagesSection = root.querySelector<HTMLElement>("[data-hl-stages]");
   const stages = [...root.querySelectorAll<HTMLElement>("[data-hl-stage]")];
   const windowEl = root.querySelector<HTMLElement>("[data-hl-window]");
@@ -35,15 +33,8 @@ function init(root: HTMLElement) {
         stages.forEach((stage) => stage.classList.add("is-on"));
         litStages = stages.length;
       }
-      cloud?.style.removeProperty("--py");
       windowEl?.style.removeProperty("--tilt");
       return;
-    }
-
-    if (cloud && cloudSection) {
-      const rect = cloudSection.getBoundingClientRect();
-      const centerOffset = rect.top + rect.height / 2 - window.innerHeight / 2;
-      cloud.style.setProperty("--py", (centerOffset * -0.12).toFixed(1));
     }
 
     if (stagesSection && stages.length) {
@@ -103,7 +94,7 @@ function init(root: HTMLElement) {
     }
   }
 
-  // 左侧圆点：哪一段占据视口中线就点亮哪一个
+  // 右侧刻度：哪一段占据视口中线就点亮哪一个
   const dots = new Map(
     [...root.querySelectorAll<HTMLAnchorElement>("[data-hl-dot]")].map((dot) => [
       dot.dataset.hlDot!,

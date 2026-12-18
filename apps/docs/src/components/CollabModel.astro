@@ -1,7 +1,8 @@
 ---
-import HiveMark from "../assets/hive-mark.svg";
 import { getSiteConfig } from "../../scripts/site-config.mjs";
-import { collabText, type AgentKind, type Scene } from "./collab-scenes";
+import CollabDevice from "./CollabDevice.astro";
+import { collabText, type Scene } from "./collab-scenes";
+import { runtimes } from "./home/runtime-logos";
 import { localePath, pageLang } from "./i18n";
 
 interface Props {
@@ -9,227 +10,70 @@ interface Props {
 }
 
 const { scene } = Astro.props;
-const { id, machines, steps, feed, board, ask, layout, devices = [] } = scene;
+const { id, machines, steps } = scene;
 const { base } = getSiteConfig();
 const lang = pageLang(Astro.locals);
 const text = collabText[lang];
-const last = steps.length - 1;
-
-const marks: Record<AgentKind, string> = {
-  claude: "M12 2v20M2 12h20M5 5l14 14M5 19 19 5",
-  codex: "m8 6-6 6 6 6m8-12 6 6-6 6M14 3l-4 18",
-  omp: "M3 4h18v16H3V4Zm4 4 3 4-3 4m6 0h4",
-  opencode: "M3 4h8v16H3V4Zm10 0h8v16h-8V4ZM7 8v8m10-8v8",
-  copilot: "M4 14a8 8 0 0 1 16 0v3a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3v-3Zm5-1v2m6-2v2",
-};
-const deviceMarks = {
-  phone:
-    "M8 2.5h8a1.5 1.5 0 0 1 1.5 1.5v16a1.5 1.5 0 0 1-1.5 1.5H8A1.5 1.5 0 0 1 6.5 20V4A1.5 1.5 0 0 1 8 2.5Zm3 16h2",
-  desktop: "M3.5 4.5h17v11h-17v-11ZM9 20h6m-3-4.5V20",
-};
-
-// orbit：房间居中，第一台电脑的 Agent 排在上半圈、第二台排在下半圈（和样式里的环一致）
-const ORBIT = { cx: 60, cy: 50, rx: 31, ry: 41 };
-const orbitPosition = (group: number, index: number, count: number) => {
-  const t = count === 1 ? 0.5 : index / (count - 1);
-  const degrees = group === 0 ? -145 + t * 110 : 145 - t * 110;
-  const angle = (degrees * Math.PI) / 180;
-  const x = ORBIT.cx + ORBIT.rx * Math.cos(angle);
-  const y = ORBIT.cy + ORBIT.ry * Math.sin(angle);
-  return `--x: ${x.toFixed(2)}%; --y: ${y.toFixed(2)}%`;
-};
-const lock = "M5.5 7V5a2.5 2.5 0 0 1 5 0v2";
+const l = lang === "en" ? 1 : 0;
+const agents = machines.flatMap((machine) => machine.agents);
+const icons = runtimes.filter(({ id }) => agents.some(({ kind }) => kind === id));
+const solo = !!steps[0].entry;
+// 宽、窄两种布局各有一组百分比坐标。线路和设备取同一个中心，页面缩放时无需测量。
+type Position = [x: number, y: number, narrowX: number, narrowY: number];
+const room: Position = solo ? [45, 47, 44, 50] : [50, 49, 50, 50];
+const user: Position = [17, 47, 17, 50];
+const positions: Position[] = solo
+  ? [
+      [68, 24, 78, 32],
+      [68, 74, 78, 68],
+    ]
+  : [
+      [29, 24, 21, 32],
+      [71, 24, 79, 32],
+      [29, 74, 21, 68],
+      [71, 74, 79, 68],
+    ];
+const position = ([x, y, nx, ny]: Position) => `--x: ${x}%; --y: ${y}%; --nx: ${nx}%; --ny: ${ny}%`;
+const wires = positions.map((point, machine) => ({ point, machine }));
+if (solo) wires.push({ point: user, machine: -1 });
 ---
 
 <figure
   class="cm not-content"
   aria-labelledby={`${id}-title`}
-  aria-describedby={`${id}-desc`}
-  data-steps={JSON.stringify(steps.map(({ links, status }) => ({ links, status })))}
-  data-text={JSON.stringify({ pause: text.pause, play: text.play, status: text.status })}
+  data-steps={JSON.stringify(steps.map(({ from, to, status }) => ({ from, to, status })))}
+  data-status={JSON.stringify(text.status)}
 >
-  <div class="cm-frame">
-    <div class="cm-head">
-      <p class="cm-kicker" id={`${id}-title`}>
-        <span class="cm-tag">{scene.tag}</span>
-        <span>{scene.title}</span>
-      </p>
-      <span class="cm-head-side">
-        <span class="cm-badge">{text.badge}</span>
-        <button type="button" class="cm-toggle" data-cm-toggle aria-pressed="false">
-          <svg class="cm-icon-pause" viewBox="0 0 16 16" aria-hidden="true">
-            <path d="M5 3.5v9M11 3.5v9"></path>
-          </svg>
-          <svg class="cm-icon-play" viewBox="0 0 16 16" aria-hidden="true">
-            <path d="M5 3.2v9.6L12.5 8 5 3.2Z"></path>
-          </svg>
-          <span data-cm-toggle-label>{text.pause}</span>
-        </button>
-      </span>
-    </div>
-    <p class="cm-sr" id={`${id}-desc`}>{scene.description}</p>
-
-    <div class:list={["cm-stage", `cm-${layout}`]} aria-hidden="true">
-      <svg class="cm-wires" data-cm-wires></svg>
-
+  <svg width="0" height="0" aria-hidden="true" class="cm-defs">
+    <defs>
       {
-        layout === "orbit" ? (
-          <>
-            <div class="cm-person">
-              <div class="cm-person-head">
-                <span class="cm-node-icon">{text.youIcon}</span>
-                <span class="cm-node-text">
-                  <strong>{text.youTitle}</strong>
-                  <span>{text.youDetail}</span>
-                </span>
-              </div>
-              <ul class="cm-devices">
-                {devices.map((device) => (
-                  <li class="cm-node cm-node-device" data-node={device.node}>
-                    <span class="cm-node-icon">
-                      <svg viewBox="0 0 24 24">
-                        <path d={deviceMarks[device.kind]} />
-                      </svg>
-                    </span>
-                    <span class="cm-node-text">
-                      <strong>{device.name}</strong>
-                      <span>{device.role}</span>
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-            {machines.map((machine, group) => (
-              <div class:list={["cm-orbit-group", `cm-orbit-group-${group}`]}>
-                <span class="cm-ring" />
-                <span class="cm-orbit-label">
-                  <strong>{machine.label}</strong>
-                  <span class="cm-local">
-                    <svg viewBox="0 0 16 16">
-                      <rect x="3" y="7" width="10" height="7" rx="1.5" />
-                      <path d={lock} />
-                    </svg>
-                    {text.localShort}
-                  </span>
-                </span>
-                <ul class="cm-orbit-nodes">
-                  {machine.nodes.map((node, index) => (
-                    <li
-                      class="cm-node cm-node-agent"
-                      data-node={node.node}
-                      style={orbitPosition(group, index, machine.nodes.length)}
-                    >
-                      <span class="cm-node-icon">
-                        <svg viewBox="0 0 24 24">
-                          <path d={marks[node.kind as AgentKind]} />
-                        </svg>
-                      </span>
-                      <span class="cm-node-text">
-                        <strong>{node.name}</strong>
-                        <span>{node.role}</span>
-                      </span>
-                      <span class="cm-status" data-cm-status />
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ))}
-          </>
-        ) : (
-          <div class="cm-machines">
-            {machines.map((machine, index) => (
-              <div
-                class:list={["cm-machine", { "cm-machine-you": index === 0 }]}
-                style={`--cm-count: ${machine.nodes.length}`}
-              >
-                <div class="cm-machine-head">
-                  <strong>{machine.label}</strong>
-                  <span class="cm-local">
-                    <svg viewBox="0 0 16 16">
-                      <rect x="3" y="7" width="10" height="7" rx="1.5" />
-                      <path d={lock} />
-                    </svg>
-                    <span class="cm-local-long">{text.localLong}</span>
-                    <span class="cm-local-short">{text.localShort}</span>
-                  </span>
-                </div>
-                <ul class="cm-nodes">
-                  {machine.nodes.map((node) => (
-                    <li
-                      class:list={[
-                        "cm-node",
-                        `cm-node-${node.kind === "human" ? "human" : "agent"}`,
-                      ]}
-                      data-node={node.node}
-                    >
-                      <span class="cm-node-icon">
-                        {node.kind === "human" ? (
-                          node.name.slice(0, 1)
-                        ) : (
-                          <svg viewBox="0 0 24 24">
-                            <path d={marks[node.kind as AgentKind]} />
-                          </svg>
-                        )}
-                      </span>
-                      <span class="cm-node-text">
-                        <strong>{node.name}</strong>
-                        <span>{node.role}</span>
-                      </span>
-                      {node.kind !== "human" && <span class="cm-status" data-cm-status />}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ))}
-          </div>
-        )
+        icons.map((icon) => (
+          <symbol id={`${id}-${icon.id}`} set:html={icon.svg.replaceAll("hl-omp-", `${id}-omp-`)} />
+        ))
       }
-
-      <div class="cm-room" data-cm-room>
-        <div class="cm-room-head">
-          <HiveMark width={26} height={26} />
-          <span class="cm-room-name">
-            <strong>{scene.room}</strong>
-            <span>{text.roomKind}</span>
-          </span>
-          <span class="cm-room-note">{text.roomNote}</span>
-        </div>
-        <div class="cm-zones">
-          <div class="cm-zone cm-zone-msg">
-            <span class="cm-zone-title">{text.feed}</span>
-            <div class="cm-feed">
-              {
-                feed.map((item) => (
-                  <p class="cm-line" data-at={item.at} data-on={item.at}>
-                    <b>{item.who}</b> {item.text}
-                  </p>
-                ))
-              }
-            </div>
-          </div>
-          <div class="cm-zone cm-zone-board">
-            <span class="cm-zone-title">{text.board}</span>
-            {
-              board.map((item) => (
-                <p class="cm-line" data-at={item.at} data-on={item.on}>
-                  {item.text}
-                  <span class:list={["cm-pill", { "cm-pill-ok": item.ok }]}>{item.pill}</span>
-                </p>
-              ))
-            }
-          </div>
-          <div class="cm-zone cm-zone-ask">
-            <span class="cm-zone-title">{text.ask}</span>
-            <p class="cm-line" data-at={ask.on} data-on={ask.on}>{ask.question}</p>
-            <span class="cm-options" data-at={ask.on}>
-              <span class="cm-option cm-option-pick" data-on={ask.pickedOn}>{ask.pick}</span>
-              <span class="cm-option">{ask.other}</span>
-            </span>
-          </div>
-        </div>
+    </defs>
+  </svg>
+  <div class="cm-story">
+    <div class="cm-heading">
+      <div>
+        <h3 id={`${id}-title`}>{scene.title[l]}</h3>
+        <p>{scene.summary[l]}</p>
       </div>
+      <button
+        type="button"
+        class="cm-toggle"
+        data-cm-toggle
+        data-play={text.play}
+        data-pause={text.pause}
+        aria-label={text.play}
+      >
+        <svg viewBox="0 0 40 40" aria-hidden="true">
+          <circle cx="20" cy="20" r="18" pathLength="1"></circle>
+          <path class="cm-pause" d="M14 13h4v14h-4ZM22 13h4v14h-4Z"></path>
+          <path class="cm-play" d="M16 12v16l12-8Z"></path>
+        </svg>
+      </button>
     </div>
-
     <ol class="cm-steps">
       {
         steps.map((step, index) => (
@@ -238,393 +82,375 @@ const lock = "M5.5 7V5a2.5 2.5 0 0 1 5 0v2";
               type="button"
               class="cm-step"
               data-go={index}
-              aria-current={index === last ? "step" : undefined}
+              aria-controls={`${id}-demo`}
+              aria-current={index === 0 ? "step" : undefined}
             >
-              <span class="cm-step-dot" aria-hidden="true">
-                {index + 1}
-              </span>
-              <span class="cm-step-text">
-                <strong>{step.title}</strong>
-                <span>{step.detail}</span>
-              </span>
+              <span class="cm-number">{index + 1}</span>
+              <span class="cm-title">{step.title[l]}</span>
             </button>
           </li>
         ))
       }
     </ol>
   </div>
-
+  <div class="cm-demo" id={`${id}-demo`}>
+    <div class="cm-toolbar">
+      <strong><span aria-hidden="true">#</span>{scene.room}</strong>
+      <button
+        type="button"
+        class="cm-toggle cm-view"
+        aria-controls={`${id}-tasks`}
+        aria-expanded="false"
+      >
+        <svg viewBox="0 0 20 20" aria-hidden="true">
+          <path class="cm-list" d="M3 5h1m4 0h9M3 10h1m4 0h9M3 15h1m4 0h9"></path>
+          <path class="cm-return" d="m8 5-5 5 5 5m-5-5h14"></path>
+        </svg>
+        <span class="cm-list">{text.roster}</span>
+        <span class="cm-return">{text.chart}</span>
+      </button>
+    </div>
+    <div class:list={["cm-map", solo ? "cm-solo" : "cm-team"]}>
+      <svg class="cm-routes" aria-hidden="true">
+        {
+          wires.map(({ machine, point }) => (
+            <g data-machine={machine}>
+              {[0, 2].map((i) => {
+                const ends = {
+                  x1: point[i] + "%",
+                  y1: point[i + 1] + "%",
+                  x2: room[i] + "%",
+                  y2: room[i + 1] + "%",
+                };
+                return (
+                  <g class={i === 0 ? "cm-wide" : "cm-narrow"}>
+                    <line {...ends} />
+                    <line class="cm-in" {...ends} pathLength="100" />
+                    <line class="cm-out" {...ends} pathLength="100" />
+                  </g>
+                );
+              })}
+            </g>
+          ))
+        }
+      </svg>
+      <div class="cm-hub" style={position(room)}><CollabDevice kind="room" /></div>
+      {
+        steps.map(
+          ({ entry }, index) =>
+            entry && (
+              <div
+                class="cm-endpoint cm-user"
+                style={position(user)}
+                data-entry={index}
+                hidden={index !== 0}
+              >
+                <div class="cm-pic">
+                  <CollabDevice kind={entry.device} />
+                </div>
+                <strong>{entry.label[l]}</strong>
+              </div>
+            ),
+        )
+      }
+      {
+        machines.map(({ label, device, agents }, index) => (
+          <div class="cm-endpoint" style={position(positions[index])} data-position={index}>
+            <div class="cm-pic">
+              <CollabDevice kind={device} />
+            </div>
+            <div class="cm-label">
+              <strong>{label[l]}</strong>
+              <ul>
+                {agents.map((agent) => (
+                  <li data-agent={agent.name}>
+                    <svg aria-hidden="true">
+                      <use href={`#${id}-${agent.kind}`} />
+                    </svg>
+                    <span class="cm-sr">
+                      {agent.name} {agent.task[l]}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        ))
+      }
+    </div>
+    <div class="cm-tasks" id={`${id}-tasks`} hidden>
+      {
+        machines.map(({ label, agents }) => (
+          <div>
+            <strong>{label[l]}</strong>
+            <ul>
+              {agents.map((agent) => (
+                <li data-agent={agent.name}>
+                  <svg aria-hidden="true">
+                    <use href={`#${id}-${agent.kind}`} />
+                  </svg>
+                  <b>{agent.name}</b>
+                  <span>{agent.task[l]}</span>
+                  <span class="cm-status">{text.status.idle}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))
+      }
+    </div>
+    <div class="cm-chat" aria-live="off" aria-atomic="true">
+      {
+        steps.map(({ speaker, message, alternate, board, options, title }, index) => {
+          const who = typeof speaker === "string" ? speaker : speaker[l];
+          const author = agents.find((a) => a.name === who);
+          return (
+            <div class:list={["cm-message", { "cm-current": index === 0 }]} data-at={index}>
+              <span class="cm-avatar" aria-hidden="true">
+                {author ? (
+                  <svg>
+                    <use href={`#${id}-${author.kind}`} />
+                  </svg>
+                ) : (
+                  who.slice(0, 1)
+                )}
+              </span>
+              <div class="cm-body">
+                <div class="cm-author">
+                  <strong>{who}</strong>
+                  <span class="cm-mobile-title">{title[l]}</span>
+                  {options && <span class="cm-ask">{text.ask}</span>}
+                  {board && (
+                    <span class="cm-board">
+                      <svg aria-hidden="true" viewBox="0 0 20 20">
+                        <path d="M3 4h14v12H3ZM7 8h6m-6 4h3" />
+                      </svg>
+                      <span class="cm-sr">{text.board}</span>
+                      {board.label[l]}
+                      <b>{board.ready ? text.ready : text.running}</b>
+                    </span>
+                  )}
+                </div>
+                <p data-primary={alternate ? true : undefined}>{message[l]}</p>
+                {alternate && (
+                  <p data-alternate hidden>
+                    {alternate[l]}
+                  </p>
+                )}
+                {options && (
+                  <div class="cm-choices">
+                    {options.map((option, choice) => (
+                      <button class="cm-toggle" type="button" data-answer={choice}>
+                        {option[l]}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })
+      }
+    </div>
+  </div>
   <figcaption>
     <span>{text.caption}</span>
-    <a href={localePath("guides/collaboration/", lang, base)}>
-      {text.more}
-      <span aria-hidden="true">→</span>
+    <a href={localePath("guides/collaboration/", lang, base)}
+      >{text.more}
+      <svg aria-hidden="true" viewBox="0 0 16 16"><path d="M3 8h10m-4-4 4 4-4 4"></path></svg>
     </a>
   </figcaption>
 </figure>
-<script is:inline>
-  // 出场动画的初始隐藏状态只在这里同步加上（免得先闪一下完整图）；
-  // 组件脚本 4 秒内没跑起来就撤掉，保证图一定看得见。减少动态效果时不加。
-  (() => {
-    const figure = document.currentScript.previousElementSibling;
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    figure.classList.add("cm-intro-pending");
-    setTimeout(() => {
-      if (!figure.dataset.cmReady) figure.classList.remove("cm-intro-pending");
-    }, 4000);
-  })();
-</script>
 
 <script>
   import type { Scene, Status } from "./collab-scenes";
 
-  type Step = Pick<Scene["steps"][number], "links" | "status">;
+  function focusControl(control: HTMLElement, keyboard = true) {
+    control.focus({ preventScroll: true });
+    if (!keyboard) return;
+    // 键盘回焦时避开固定顶栏，已看得见的按钮留在原位。
+    const { top, bottom } = control.getBoundingClientRect();
+    const margin = parseFloat(getComputedStyle(control).scrollMarginBlockStart);
+    const headerBottom =
+      document.querySelector("header.header")?.getBoundingClientRect().bottom ?? 0;
+    if (top - margin < headerBottom || bottom + margin > window.innerHeight) {
+      control.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+    }
+  }
 
-  const STEP_MS = 2000;
-  // 出场编排的总时长，和样式里各段的延迟加时长对齐
-  const INTRO_MS = 2000;
-  const SVG = "http://www.w3.org/2000/svg";
   const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
-  // 和样式里的窄屏断点一致：窄屏时房间在左、电脑竖排在右
-  const narrow = window.matchMedia("(max-width: 56rem)");
-  // orbit 放不下一圈时的断点，和样式一致：Agent 竖排在右，线从卡片左侧横着进房间
-  const stacked = window.matchMedia("(max-width: 72rem)");
-
   for (const figure of document.querySelectorAll<HTMLElement>(".cm")) {
-    const steps: Step[] = JSON.parse(figure.dataset.steps!);
-    const text: { pause: string; play: string; status: Record<Status, string> } = JSON.parse(
-      figure.dataset.text!,
+    const steps: Pick<Scene["steps"][number], "from" | "to" | "status">[] = JSON.parse(
+      figure.dataset.steps!,
     );
-    const stage = figure.querySelector<HTMLElement>(".cm-stage")!;
-    const svg = figure.querySelector<SVGSVGElement>("[data-cm-wires]")!;
-    const room = figure.querySelector<HTMLElement>("[data-cm-room]")!;
-    const nodes = [...figure.querySelectorAll<HTMLElement>("[data-node]")];
-    const buttons = [...figure.querySelectorAll<HTMLButtonElement>("[data-go]")];
-    const highlights = [...figure.querySelectorAll<HTMLElement>("[data-on]")];
-    const timed = [...figure.querySelectorAll<HTMLElement>("[data-at]")];
-    const toggle = figure.querySelector<HTMLButtonElement>("[data-cm-toggle]");
-    const toggleLabel = figure.querySelector<HTMLElement>("[data-cm-toggle-label]");
-    const last = steps.length - 1;
-    const wires = new Map<string, SVGElement>();
-    figure.dataset.cmReady = "1";
-    // 有出场动画时，等它播完再点亮路径、开始轮播；出场期间房间停在第 1 步开始前的样子，
-    // 播完直接接第 1 步，不先露出结局
-    let introDone = !figure.classList.contains("cm-intro-pending");
-    let introRunning = false;
-    let step = introDone ? last : 0;
-    let timer = 0;
+    const labels: Record<Status | "idle", string> = JSON.parse(figure.dataset.status!);
+    const all = (selector: string) => [...figure.querySelectorAll<HTMLElement>(selector)];
+    const buttons = all("[data-go]");
+    const messages = all("[data-at]");
+    const agents = all("[data-agent]");
+    const primary = all("[data-primary]");
+    const other = all("[data-alternate]");
+    const entries = all("[data-entry]");
+    const paths = figure.querySelectorAll<SVGGElement>("[data-machine]");
+    const toggle = figure.querySelector<HTMLButtonElement>("[data-cm-toggle]")!;
+    const view = figure.querySelector<HTMLButtonElement>(".cm-view")!;
+    const tasks = figure.querySelector<HTMLElement>(".cm-tasks")!;
+    const chart = figure.querySelector<HTMLElement>(".cm-map")!;
+    const chat = figure.querySelector<HTMLElement>(".cm-chat")!;
+    let step = 0;
     let paused = reduce.matches;
     let visible = false;
-    if (!introDone) {
-      buttons.forEach((button, index) => {
-        if (index === step) button.setAttribute("aria-current", "step");
-        else button.removeAttribute("aria-current");
-      });
+    let timer = 0;
+    let alternate = false;
+
+    // 自动播放只在演示可见时计时。手动切步和答题都会停在所选画面。
+    function schedule() {
+      clearTimeout(timer);
+      const playing = !paused && visible && !document.hidden;
+      figure.toggleAttribute("data-running", playing);
+      toggle.setAttribute("aria-label", paused ? toggle.dataset.play! : toggle.dataset.pause!);
+      figure.toggleAttribute("data-paused", paused);
+      chat.setAttribute("aria-live", paused ? "polite" : "off");
+      if (!playing) return;
+      const ms = messages[step].querySelector("[data-answer]") ? 8000 : 4200;
+      figure.style.setProperty("--cm-time", ms + "ms");
+      timer = window.setTimeout(() => show((step + 1) % steps.length), ms);
     }
-
-    const centerOf = (rect: DOMRect, box: DOMRect): [number, number] => [
-      rect.left + rect.width / 2 - box.left,
-      rect.top + rect.height / 2 - box.top,
-    ];
-    // 从矩形中心朝 target 走，落在矩形边上的那一点
-    const edgeToward = (
-      rect: DOMRect,
-      box: DOMRect,
-      target: [number, number],
-    ): [number, number] => {
-      const [cx, cy] = centerOf(rect, box);
-      const [dx, dy] = [target[0] - cx, target[1] - cy];
-      const t = Math.min(
-        rect.width / 2 / (Math.abs(dx) || 1e-6),
-        rect.height / 2 / (Math.abs(dy) || 1e-6),
-      );
-      return [cx + dx * t, cy + dy * t];
-    };
-
-    const make = (name: string, attrs: Record<string, string | number>) => {
-      const el = document.createElementNS(SVG, name);
-      for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, String(value));
-      return el;
-    };
-
-    // 每个人、每个 Agent 从自己的连接口拉一条曲线进房间；入口按顺序排开，线不互相打结
-    const orbit = stage.classList.contains("cm-orbit");
-    const draw = () => {
-      const box = stage.getBoundingClientRect();
-      const roomBox = room.getBoundingClientRect();
-      const roomCenter = centerOf(roomBox, box);
-      svg.setAttribute("viewBox", `0 0 ${box.width} ${box.height}`);
-      svg.replaceChildren();
-      wires.clear();
-      // 横着进房间的那些线按顺序分配入口
-      const lined = nodes.filter((node) => !orbit || !node.classList.contains("cm-node-device"));
-      const count = lined.length;
-      nodes.forEach((node, index) => {
-        const rect = node.getBoundingClientRect();
-        const order = lined.indexOf(node);
-        const t = count === 1 ? 0.5 : order / (count - 1);
-        let d: string;
-        let port: [number, number];
-        let inlet: [number, number];
-        if (orbit && !(stacked.matches && order >= 0)) {
-          // 环形：从卡片朝房间的那条边出发，到房间朝卡片的那条边；中段往一侧偏，汇进房间时带点旋涡感
-          port = edgeToward(rect, box, roomCenter);
-          inlet = edgeToward(roomBox, box, centerOf(rect, box));
-          const [vx, vy] = [inlet[0] - port[0], inlet[1] - port[1]];
-          const length = Math.hypot(vx, vy) || 1;
-          const [nx, ny] = [(-vy / length) * length * 0.22, (vx / length) * length * 0.22];
-          d = `M${port[0]} ${port[1]}C${port[0] + vx * 0.3 + nx} ${port[1] + vy * 0.3 + ny} ${port[0] + vx * 0.75 + nx * 0.5} ${port[1] + vy * 0.75 + ny * 0.5} ${inlet[0]} ${inlet[1]}`;
-        } else if (narrow.matches || orbit) {
-          port = [rect.left - box.left, rect.top + rect.height / 2 - box.top];
-          inlet = [
-            roomBox.right - box.left,
-            roomBox.top - box.top + roomBox.height * (0.08 + t * 0.84),
-          ];
-          const k = (port[0] - inlet[0]) * 0.7;
-          d = `M${port[0]} ${port[1]}C${port[0] - k} ${port[1]} ${inlet[0] + k} ${inlet[1]} ${inlet[0]} ${inlet[1]}`;
-        } else {
-          port = [rect.left + rect.width / 2 - box.left, rect.bottom - box.top];
-          inlet = [
-            roomBox.left - box.left + roomBox.width * (0.26 + t * 0.48),
-            roomBox.top - box.top,
-          ];
-          const k = (inlet[1] - port[1]) * 0.75;
-          d = `M${port[0]} ${port[1]}C${port[0]} ${port[1] + k} ${inlet[0]} ${inlet[1] - k} ${inlet[0]} ${inlet[1]}`;
-        }
-        const group = make("g", {
-          class: "cm-wire",
-          style: `--cm-delay: ${index * -0.47}s; --cm-i: ${index}`,
-        });
-        group.append(
-          make("path", { class: "cm-wire-base", d, pathLength: 100 }),
-          make("path", { class: "cm-wire-flow", d, pathLength: 100 }),
-          make("path", { class: "cm-wire-flow cm-wire-back", d, pathLength: 100 }),
-          make("path", { class: "cm-wire-hot", d }),
-          make("path", { class: "cm-wire-pulse cm-wire-glow", d, pathLength: 100 }),
-          make("path", { class: "cm-wire-pulse", d, pathLength: 100 }),
-          make("circle", { class: "cm-port", cx: port[0], cy: port[1], r: 3 }),
-          make("circle", { class: "cm-port", cx: inlet[0], cy: inlet[1], r: 2.5 }),
-        );
-        svg.append(group);
-        wires.set(node.dataset.node!, group);
-      });
-      mark();
-    };
-
-    // 按当前步骤挂状态：发起方、接收方、累积到这一步的 Agent 状态、房间里出现和亮起的内容
-    const mark = () => {
-      // live：轮播模式，房间内容按步骤出现；lit：出场播完，开始点亮路径和状态
-      const live = figure.classList.contains("is-live");
-      const lit = live && introDone;
-      const from = new Set(steps[step].links.map((link) => link.from));
-      const to = new Set(steps[step].links.flatMap((link) => link.to));
+    function show(next: number) {
+      step = next;
+      if (step === 0) alternate = false;
+      const { from, to } = steps[step];
       const status: Record<string, Status> = {};
       for (const past of steps.slice(0, step + 1)) Object.assign(status, past.status);
-      for (const node of nodes) {
-        const name = node.dataset.node!;
-        node.classList.toggle("is-from", lit && from.has(name));
-        node.classList.toggle("is-to", lit && to.has(name));
-        const badge = node.querySelector<HTMLElement>("[data-cm-status]");
-        if (badge) {
-          const value = lit ? status[name] : undefined;
-          badge.textContent = value ? text.status[value] : "";
-          if (value) badge.dataset.kind = value;
-          else delete badge.dataset.kind;
-        }
-      }
-      for (const [name, wire] of wires) {
-        wire.classList.toggle("is-from", lit && from.has(name));
-        wire.classList.toggle("is-to", lit && to.has(name));
-      }
-      for (const item of highlights) {
-        item.classList.toggle("is-on", lit && item.dataset.on!.split(" ").includes(String(step)));
-      }
-      for (const item of timed) {
-        item.classList.toggle("is-later", live && Number(item.dataset.at) > (lit ? step : -1));
-      }
-      figure.classList.remove("is-run");
-      void figure.offsetWidth;
-      figure.classList.toggle("is-run", lit && !paused);
-    };
-
-    const show = (next: number) => {
-      step = next;
       buttons.forEach((button, index) => {
         if (index === step) button.setAttribute("aria-current", "step");
         else button.removeAttribute("aria-current");
+        button.classList.toggle("cm-past", index < step);
+        messages[index].classList.toggle("cm-current", index === step);
       });
-      mark();
-    };
-
-    const schedule = () => {
-      clearTimeout(timer);
-      if (!introDone) return;
-      figure.classList.toggle("is-idle", paused || !visible || document.hidden);
-      if (paused || !visible || document.hidden) return;
-      timer = window.setTimeout(
-        () => {
-          show(step === last ? 0 : step + 1);
-          schedule();
-        },
-        STEP_MS + (step === last ? 400 : 0),
-      );
-    };
-
-    const setPaused = (value: boolean) => {
-      paused = value;
-      figure.classList.toggle("is-paused", paused);
-      if (toggle && toggleLabel) {
-        toggle.setAttribute("aria-pressed", String(paused));
-        toggleLabel.textContent = paused ? text.play : text.pause;
+      const current = entries.findLast((entry) => Number(entry.dataset.entry) <= step);
+      for (const entry of entries) entry.hidden = entry !== current;
+      for (const path of paths) {
+        const machine = Number(path.dataset.machine);
+        path.classList.toggle("cm-from", from.includes(machine));
+        path.classList.toggle("cm-to", to.includes(machine));
       }
+      for (const agent of agents) {
+        const state = status[agent.dataset.agent!] ?? "idle";
+        agent.dataset.state = state;
+        const label = agent.querySelector(".cm-status");
+        if (label) label.textContent = labels[state];
+      }
+      for (const reply of primary) reply.hidden = alternate;
+      for (const reply of other) reply.hidden = !alternate;
       schedule();
-    };
-
-    buttons.forEach((button, index) =>
-      button.addEventListener("click", () => {
-        setPaused(true);
-        show(index);
-      }),
-    );
-    toggle?.addEventListener("click", () => {
-      setPaused(!paused);
-      if (!paused) show(step === last ? 0 : step + 1);
+      // 连续两步经过同一台电脑时也从头演示这次消息传递。
+      if (!reduce.matches && !paused && visible) {
+        for (const animation of figure.getAnimations({ subtree: true })) {
+          if (animation instanceof CSSAnimation) animation.currentTime = 0;
+        }
+      }
+    }
+    function select(index: number) {
+      paused = true;
+      show(index);
+    }
+    buttons.forEach((button, index) => {
+      button.addEventListener("click", () => select(index));
+      button.addEventListener("keydown", (event) => {
+        const offset = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -1, ArrowDown: 1 }[event.key];
+        if (!offset) return;
+        event.preventDefault();
+        select((index + offset + steps.length) % steps.length);
+        focusControl(buttons[step]);
+      });
     });
-
-    new ResizeObserver(draw).observe(stage);
-    narrow.addEventListener("change", draw);
-    stacked.addEventListener("change", draw);
-    // 出场：房间 → 卡片依次浮现 → 连线从卡片画进房间 → 端口亮起；播完再开始轮播
-    const playIntro = () => {
-      introRunning = true;
-      nodes.forEach((node, index) => node.style.setProperty("--cm-i", String(index)));
-      // 连线是刚画出来的，先让浏览器算一帧「隐藏」的样式，过渡才有起点
-      requestAnimationFrame(() =>
-        requestAnimationFrame(() => {
-          figure.classList.remove("cm-intro-pending");
-          figure.classList.add("is-intro");
-          window.setTimeout(() => {
-            figure.classList.remove("is-intro");
-            introRunning = false;
-            introDone = true;
-            show(0);
-            schedule();
-          }, INTRO_MS);
-        }),
-      );
-    };
-
+    for (const answer of all("[data-answer]")) {
+      answer.addEventListener("click", (event) => {
+        alternate = answer.dataset.answer === "1";
+        select(step + 1);
+        // 键盘激活按钮时点击次数为零，鼠标和触屏答题时保留当前阅读位置。
+        focusControl(buttons[step], event.detail === 0);
+      });
+      const pauseQuestion = () => {
+        paused = true;
+        schedule();
+      };
+      answer.addEventListener("focus", pauseQuestion);
+      answer.addEventListener("pointerdown", pauseQuestion);
+    }
+    toggle.addEventListener("click", () => {
+      paused = !paused;
+      schedule();
+    });
+    function setTasks(open: boolean) {
+      tasks.hidden = !open;
+      chart.hidden = open;
+      view.setAttribute("aria-expanded", String(open));
+      paused = true;
+      schedule();
+    }
+    view.addEventListener("click", () => setTasks(tasks.hidden));
+    document.addEventListener("click", (event) => {
+      if (tasks.hidden || !(event.target instanceof Node) || figure.contains(event.target)) return;
+      setTasks(false);
+      if (document.activeElement === document.body) view.focus({ preventScroll: true });
+    });
+    figure.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !tasks.hidden) {
+        setTasks(false);
+        focusControl(view);
+      }
+    });
+    document.addEventListener("visibilitychange", schedule);
+    reduce.addEventListener("change", () => {
+      if (reduce.matches) {
+        paused = true;
+        schedule();
+      }
+    });
+    show(0);
+    figure.dataset.cmReady = "1";
     new IntersectionObserver(
       ([entry]) => {
-        const wasVisible = visible;
-        visible = entry.isIntersecting;
-        if (visible && !introDone && !introRunning) {
-          playIntro();
-          return;
-        }
-        // 重新进入视野时从第一步讲起
-        if (visible && !wasVisible && !paused && introDone) show(0);
+        visible = entry.isIntersecting && entry.intersectionRatio >= 0.25;
         schedule();
       },
-      { threshold: 0.2 },
+      { threshold: 0.25 },
     ).observe(figure);
-    document.addEventListener("visibilitychange", schedule);
-
-    // 减少动态效果时不启动轮播，保留完整的静态图
-    if (!reduce.matches) {
-      figure.classList.add("is-live");
-    }
-    draw();
   }
 </script>
 
 <style>
   .cm {
-    --cm-ok: #1f8a5b;
-    --cm-warn: #925600;
-    --cm-line: var(--sl-color-gray-5);
-    --cm-panel: var(--sl-color-bg-sidebar);
-    --cm-surface: var(--sl-color-bg);
-    --cm-raised: var(--sl-color-gray-6);
-    --cm-wire: var(--sl-color-gray-4);
-    --cm-ms: 2000ms;
-    --cm-width: min(calc(100vw - 2 * clamp(1.5rem, 4vw, 5rem)), 110rem);
-    min-width: 0;
-    margin: 0;
-  }
-
-  :global(:root:not([data-theme="light"])) .cm {
-    --cm-ok: #4cc38a;
-    --cm-warn: #f0b252;
-    --cm-panel: #181818;
-    --cm-surface: #1d1d1d;
-    --cm-raised: #2a2a2a;
-  }
-
-  /* 桌面上占满屏幕宽度，超宽屏封顶，免得线拉得太稀 */
-  @media (min-width: 56.01rem) {
-    .cm {
-      width: var(--cm-width);
-      margin-inline: calc(50% - var(--cm-width) / 2);
-    }
-  }
-
-  .cm-frame {
-    padding: 1.25rem 1.5rem;
-    border: 1px solid var(--cm-line);
-    border-radius: 1.25rem;
-    background: var(--cm-panel);
-    color: var(--sl-color-white);
+    --cm-accent: var(--hl-warn);
+    --cm-gold: var(--docs-honey, var(--hl-warn));
+    --cm-ink: var(--docs-ink, var(--hl-btn-text));
+    --cm-pad: clamp(1rem, 2vw, 1.625rem);
+    max-width: calc(var(--hl-max) - 2 * var(--hl-pad));
+    /* 首页的旧版宽图规则把 margin-inline 置零，这里与段落标题对齐。 */
+    margin-inline: auto !important;
+    display: grid;
+    grid-template-columns: minmax(16rem, 28%) minmax(0, 1fr);
+    align-items: center;
+    gap: 1.25rem clamp(2rem, 5vw, 5rem);
     line-height: 1.5;
-    text-align: left;
+    font-size: 1rem;
+    color: var(--hl-text);
   }
-
-  .cm-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem 1rem;
-    margin-bottom: 1rem;
+  :global(:root[data-theme="light"]) .cm {
+    --cm-gold: var(--docs-honey, color-mix(in srgb, var(--hl-warn) 58%, var(--hl-surface)));
+    --cm-ink: var(--docs-ink, var(--hl-text));
   }
-
-  .cm-kicker {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.35rem 0.6rem;
-    margin: 0;
-    color: var(--sl-color-gray-2);
-    font-size: 0.78rem;
-    font-weight: 600;
-    letter-spacing: 0.04em;
+  .cm [hidden] {
+    display: none;
   }
-
-  .cm-tag {
-    padding: 0.1rem 0.6rem;
-    border-radius: 999px;
-    background: var(--sl-color-accent-low);
-    color: var(--sl-color-accent-high);
-    font-size: 0.78rem;
-    font-weight: 650;
-    letter-spacing: 0.02em;
+  .cm-defs {
+    /* 切换分工时图标定义会随网格高度移动，不能让它带着页面滚动。 */
+    overflow-anchor: none;
   }
-
-  .cm-head-side {
-    display: flex;
-    flex-shrink: 0;
-    align-items: center;
-    gap: 0.5rem;
-  }
-
-  .cm-badge {
-    padding: 0.05rem 0.5rem;
-    border: 1px solid var(--cm-line);
-    border-radius: 999px;
-    color: var(--sl-color-gray-2);
-    font-size: 0.68rem;
-  }
-
-  .cm-sr {
+  .cm-sr,
+  .cm-defs {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -632,1149 +458,626 @@ const lock = "M5.5 7V5a2.5 2.5 0 0 1 5 0v2";
     clip-path: inset(50%);
     white-space: nowrap;
   }
-
-  .cm-stage {
-    position: relative;
-    display: grid;
-    grid-template-rows: auto auto;
-    row-gap: 8rem;
-  }
-
-  .cm-stage svg:not(.cm-wires) {
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.8;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
-
-  /* 电脑：每台一个虚线框，宽度按里面的人数和 Agent 数分配 */
-  .cm-machines {
-    position: relative;
-    z-index: 1;
-    display: flex;
-    gap: 0.9rem;
-  }
-
-  .cm-machine {
-    flex: var(--cm-count) 1 0;
-    container-type: inline-size;
-    min-width: 0;
-    padding: 0.6rem;
-    border: 1px dashed var(--sl-color-gray-4);
-    border-radius: 0.9rem;
-  }
-
-  .cm-machine-head {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 0.5rem;
-    margin: 0 0.15rem 0.5rem;
-  }
-
-  .cm-machine-head strong {
-    font-size: 0.78rem;
-    font-weight: 650;
-    white-space: nowrap;
-  }
-
-  .cm-local {
-    display: flex;
+  .cm :is(.cm-toggle, .cm-step) {
+    /* 滚到视口边缘时给焦点框留出空间。 */
+    scroll-margin-block: 6px;
+    display: inline-flex;
     align-items: center;
-    gap: 0.25rem;
-    overflow: hidden;
-    color: var(--sl-color-gray-2);
-    font-size: 0.64rem;
-    white-space: nowrap;
-  }
-
-  .cm-local svg {
-    flex-shrink: 0;
-    width: 0.75rem;
-    height: 0.75rem;
-    stroke-width: 1.5;
-  }
-
-  .cm-local-short {
-    display: none;
-  }
-
-  /* 电脑框太窄时只写「留在本机」 */
-  @container (max-width: 19rem) {
-    .cm-local-long {
-      display: none;
-    }
-
-    .cm-local-short {
-      display: inline;
-    }
-  }
-
-  .cm-nodes {
-    display: grid;
-    grid-template-columns: repeat(var(--cm-count), minmax(0, 1fr));
-    gap: 0.4rem;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-
-  .cm-node {
-    position: relative;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 0.3rem;
-    min-width: 0;
-    margin: 0;
-    padding: 0.55rem 0.3rem 0.6rem;
-    border: 1px solid var(--cm-line);
-    border-radius: 0.65rem;
-    background: var(--cm-surface);
-    text-align: center;
-    transition:
-      border-color 250ms ease,
-      background-color 250ms ease;
-  }
-
-  .cm-node-icon {
-    display: grid;
-    flex-shrink: 0;
-    place-items: center;
-    width: 1.8rem;
-    height: 1.8rem;
-    border-radius: 0.5rem;
-    background: var(--cm-raised);
-    color: var(--sl-color-accent);
-    font-size: 0.75rem;
-    font-weight: 650;
-  }
-
-  .cm-node-icon svg {
-    width: 1rem;
-    height: 1rem;
-  }
-
-  .cm-node-human .cm-node-icon {
-    border-radius: 50%;
-    color: var(--sl-color-gray-2);
-  }
-
-  .cm-machine-you .cm-node-human .cm-node-icon {
-    background: var(--sl-color-white);
-    color: var(--sl-color-black);
-  }
-
-  .cm-node-text {
-    display: grid;
-    width: 100%;
-    min-width: 0;
-  }
-
-  .cm-node-text strong,
-  .cm-node-text span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .cm-node-text strong {
-    font-size: 0.74rem;
-    font-weight: 600;
-  }
-
-  /* Agent 名放不下时在连字符处折行，不截断 */
-  .cm-node-agent .cm-node-text strong {
-    font-family: var(--sl-font-mono);
-    font-size: 0.68rem;
-    overflow-wrap: anywhere;
-    white-space: normal;
-  }
-
-  .cm-node-text span {
-    color: var(--sl-color-gray-2);
-    font-size: 0.62rem;
-  }
-
-  .cm-node.is-from,
-  .cm-node.is-to {
-    border-color: var(--sl-color-accent);
-    background: var(--sl-color-accent-low);
-  }
-
-  /* Agent 卡片右上角的轻量状态：执行中 / 等结果 / 等你回答 / 已交回 */
-  .cm-status {
-    position: absolute;
-    top: -0.55rem;
-    right: 0.35rem;
-    display: none;
-    padding: 0 0.35rem;
-    border: 1px solid var(--cm-line);
-    border-radius: 999px;
-    background: var(--cm-surface);
-    color: var(--sl-color-gray-2);
-    font-size: 0.58rem;
-    font-weight: 600;
-    line-height: 1.5;
-    white-space: nowrap;
-  }
-
-  .cm-status[data-kind] {
-    display: block;
-  }
-
-  .cm-status[data-kind="run"] {
-    border-color: color-mix(in srgb, var(--sl-color-accent) 45%, var(--cm-line));
-    color: var(--sl-color-accent-high);
-  }
-
-  .cm-status[data-kind="ask"] {
-    border-color: color-mix(in srgb, var(--cm-warn) 55%, var(--cm-line));
-    color: var(--cm-warn);
-  }
-
-  .cm-status[data-kind="done"] {
-    border-color: color-mix(in srgb, var(--cm-ok) 45%, var(--cm-line));
-    color: var(--cm-ok);
-  }
-
-  /* 连线：底线 + 常驻的暗淡流动；当前这一步的路径整条点亮，光点走完 */
-  .cm-wires {
-    position: absolute;
-    inset: 0;
-    z-index: 0;
-    width: 100%;
-    height: 100%;
-    overflow: visible;
-    pointer-events: none;
-    fill: none;
-  }
-
-  .cm-wires :global(.cm-wire-base) {
-    stroke: var(--cm-wire);
-    stroke-width: 1;
-    opacity: 0.7;
-  }
-
-  .cm-wires :global(.cm-port) {
-    fill: var(--cm-wire);
-    stroke: var(--cm-panel);
-    stroke-width: 1.5;
-  }
-
-  .cm-wires :global(.cm-wire-flow),
-  .cm-wires :global(.cm-wire-hot),
-  .cm-wires :global(.cm-wire-pulse) {
-    opacity: 0;
-  }
-
-  .cm-wires :global(.cm-wire-hot) {
-    stroke: var(--sl-color-accent);
-    stroke-width: 1.75;
-  }
-
-  .cm-wires :global(:is(.is-from, .is-to) .cm-wire-hot) {
-    opacity: 1;
-  }
-
-  .cm-wires :global(:is(.is-from, .is-to) .cm-port) {
-    fill: var(--sl-color-accent);
-  }
-
-  .cm-wires :global(.cm-wire-pulse) {
-    stroke: var(--sl-color-accent);
-    stroke-width: 5;
-    stroke-linecap: round;
-    stroke-dasharray: 5 200;
-    stroke-dashoffset: 5;
-  }
-
-  .cm-wires :global(.cm-wire-glow) {
-    stroke-width: 12;
-    stroke-dasharray: 9 200;
-  }
-
-  /* 房间 */
-  .cm-room {
-    position: relative;
-    z-index: 1;
-    padding: 0.9rem;
-    border: 1px solid var(--sl-color-gray-4);
-    border-radius: 0.9rem;
-    background: var(--cm-surface);
-    box-shadow: 0 12px 40px -24px rgb(0 0 0 / 0.35);
-  }
-
-  .cm-room-head {
-    display: flex;
-    align-items: center;
-    gap: 0.6rem;
-  }
-
-  .cm-room-head > svg {
-    flex-shrink: 0;
-  }
-
-  .cm-room-name {
-    display: grid;
-    min-width: 0;
-  }
-
-  .cm-room-name strong {
-    font-size: 0.88rem;
-    font-weight: 650;
-  }
-
-  .cm-room-name span {
-    color: var(--sl-color-gray-2);
-    font-size: 0.7rem;
-  }
-
-  .cm-room-note {
-    margin-left: auto;
-    padding: 0.05rem 0.5rem;
-    border-radius: 999px;
-    background: var(--sl-color-accent-low);
-    color: var(--sl-color-accent-high);
-    font-size: 0.68rem;
-    font-weight: 600;
-    white-space: nowrap;
-  }
-
-  .cm-zones {
-    display: grid;
-    grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1fr);
-    gap: 0.6rem;
-    margin-top: 0.8rem;
-  }
-
-  .cm-zone {
-    display: flex;
-    flex-direction: column;
-    gap: 0.3rem;
-    min-width: 0;
-    padding: 0.6rem 0.7rem;
-    border: 1px solid var(--cm-line);
-    border-radius: 0.6rem;
-    background: var(--cm-panel);
-  }
-
-  .cm-zone-title {
-    margin-bottom: 0.1rem;
-    color: var(--sl-color-gray-2);
-    font-size: 0.66rem;
-    font-weight: 600;
-    letter-spacing: 0.04em;
-  }
-
-  /* 消息区只露出最近四条，新消息从底部进来 */
-  .cm-feed {
-    display: flex;
-    flex-direction: column;
-    justify-content: flex-end;
-    gap: 0.3rem;
-    overflow: hidden;
-  }
-
-  .cm .cm-feed {
-    height: 6.6rem;
-    mask-image: linear-gradient(to bottom, transparent 0, #000 1.2rem);
-  }
-
-  .cm-line {
-    flex-shrink: 0;
-    margin: 0 -0.35rem;
-    padding: 0.1rem 0.35rem;
-    overflow: hidden;
-    border-radius: 0.35rem;
-    color: var(--sl-color-gray-2);
-    font-size: 0.74rem;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    transition:
-      background-color 250ms ease,
-      color 250ms ease;
-  }
-
-  .cm-line b {
-    color: var(--sl-color-white);
-    font-weight: 600;
-  }
-
-  .cm-line.is-on {
-    background: var(--sl-color-accent-low);
-    color: var(--sl-color-white);
-  }
-
-  .cm-line.is-later {
-    display: none;
-  }
-
-  /* 白板条目还没到那一步时只隐藏不收起，免得房间高度跟着变 */
-  .cm-zone-board .cm-line.is-later,
-  .cm-zone-ask .cm-line.is-later {
-    display: block;
-    visibility: hidden;
-  }
-
-  .cm-zone-ask .cm-options.is-later {
-    visibility: hidden;
-  }
-
-  .cm-pill {
-    display: inline-block;
-    margin-left: 0.3rem;
-    padding: 0 0.4rem;
-    border-radius: 999px;
-    background: var(--sl-color-accent-low);
-    color: var(--sl-color-accent-high);
-    font-size: 0.64rem;
-    font-weight: 600;
-  }
-
-  .cm-pill-ok {
-    background: color-mix(in srgb, var(--cm-ok) 16%, transparent);
-    color: var(--cm-ok);
-  }
-
-  .cm-zone-ask {
-    border-color: color-mix(in srgb, var(--cm-warn) 45%, var(--cm-line));
-  }
-
-  .cm-zone-ask .cm-zone-title {
-    color: var(--cm-warn);
-  }
-
-  .cm-options {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.3rem;
-  }
-
-  .cm-option {
-    padding: 0.05rem 0.45rem;
-    border: 1px solid var(--cm-line);
-    border-radius: 0.4rem;
-    background: var(--cm-surface);
-    font-size: 0.66rem;
-    white-space: nowrap;
-    transition:
-      border-color 250ms ease,
-      background-color 250ms ease,
-      color 250ms ease;
-  }
-
-  .cm:not(.is-live) .cm-option-pick,
-  .cm-option-pick.is-on {
-    border-color: var(--sl-color-accent);
-    background: var(--sl-color-accent);
-    color: var(--sl-color-black);
-  }
-
-  /* 下方的步骤 */
-  .cm-steps {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(7.5rem, 1fr));
-    gap: 0.4rem;
-    margin: 1rem 0 0;
-    padding: 0;
-    list-style: none;
-  }
-
-  .cm-steps li {
-    display: flex;
-    margin: 0;
-  }
-
-  .cm-step {
-    display: flex;
-    flex-direction: column;
-    gap: 0.4rem;
-    width: 100%;
-    padding: 0.6rem;
+    justify-content: center;
     border: 0;
-    border-radius: 0.7rem;
+    padding: 0;
     background: transparent;
     color: inherit;
-    font: inherit;
     text-align: left;
+    font: inherit;
     cursor: pointer;
-    transition:
-      background-color 250ms ease,
-      box-shadow 250ms ease;
   }
-
-  .cm-step:hover {
-    background: var(--cm-raised);
+  .cm-heading,
+  .cm-toolbar,
+  figcaption,
+  .cm-author {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
   }
-
-  .cm-step-dot {
-    display: grid;
-    flex-shrink: 0;
-    place-items: center;
-    width: 1.5rem;
-    height: 1.5rem;
-    border: 1px solid var(--sl-color-gray-4);
+  h3 {
+    font: 650 clamp(1.4rem, 2vw, 1.65rem)/1.25 var(--hl-display);
+    letter-spacing: -0.025em;
+    text-wrap: balance;
+    color: inherit;
+    margin: 0;
+  }
+  .cm-heading p {
+    font-size: 0.9rem;
+    margin-top: 0.45rem;
+    color: var(--hl-muted);
+  }
+  .cm [data-cm-toggle] {
+    width: 2.625rem;
+    height: 2.625rem;
+    flex: none;
     border-radius: 50%;
-    color: var(--sl-color-gray-3);
-    font-size: 0.7rem;
+    box-shadow: inset 0 0 0 1px var(--hl-line-strong);
+  }
+  [data-cm-toggle] svg {
+    width: 100%;
+    height: 100%;
+    fill: currentColor;
+  }
+  [data-cm-toggle] circle {
+    fill: none;
+    stroke: var(--cm-accent);
+    stroke-width: 2.25;
+    stroke-dasharray: 1;
+    stroke-dashoffset: 1;
+    transform: rotate(-90deg);
+    transform-origin: center;
+  }
+  .cm:not([data-paused]) .cm-play,
+  [data-paused] .cm-pause,
+  [aria-expanded="true"] .cm-list,
+  [aria-expanded="false"] .cm-return,
+  .cm-mobile-title {
+    display: none;
+  }
+  .cm .cm-steps {
+    display: grid;
+    gap: 0.2rem;
+    margin-top: 1.625rem;
+  }
+  .cm .cm-step {
+    position: relative;
+    justify-content: flex-start;
+    gap: 1rem;
+    width: 100%;
+    min-height: 3rem;
+    color: var(--hl-muted);
+    font-weight: 500;
+  }
+  .cm-number {
+    flex: none;
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 1.65rem;
+    height: 1.65rem;
+    line-height: 1;
+    font-size: 0.82rem;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
-    transition:
-      background-color 250ms ease,
-      border-color 250ms ease,
-      color 250ms ease;
+    border-radius: 50%;
+    box-shadow: inset 0 0 0 1px var(--hl-line-strong);
   }
-
-  .cm-step-text {
-    display: grid;
-    gap: 0.15rem;
+  .cm-steps li:not(:last-child) .cm-number:after {
+    position: absolute;
+    content: "";
+    top: calc(100% + 0.2rem);
+    height: 1.15rem;
+    border-left: 1px solid var(--hl-line-strong);
+  }
+  .cm .cm-step[aria-current] {
+    font-weight: 680;
+    color: var(--hl-text);
+  }
+  .cm-past .cm-number {
+    background: var(--hl-raised);
+    box-shadow: none;
+  }
+  .cm-step[aria-current] .cm-number {
+    background: var(--cm-gold);
+    color: var(--cm-ink);
+    box-shadow: none;
+  }
+  .cm-demo {
+    container-type: inline-size;
+    border-radius: 1.15rem;
+    border: 1px solid var(--hl-line-strong);
+    background: var(--hl-surface);
     min-width: 0;
   }
-
-  .cm-step-text strong {
-    color: var(--sl-color-white);
-    font-size: 0.85rem;
-    font-weight: 600;
+  .cm-toolbar {
+    padding: 1rem var(--cm-pad) 0;
+    flex-wrap: wrap;
+    gap: 0.35rem;
   }
-
-  .cm-step-text span {
-    color: var(--sl-color-gray-2);
-    font-size: 0.72rem;
-    line-height: 1.55;
+  .cm-toolbar strong {
+    font-size: 1rem;
+    display: flex;
+    align-items: baseline;
+    gap: 0.45rem;
+    overflow-wrap: anywhere;
   }
-
-  .cm.is-live .cm-step[aria-current] {
-    background: var(--cm-surface);
-    box-shadow: inset 0 0 0 1px var(--cm-line);
+  .cm-toolbar strong span {
+    color: var(--hl-muted);
+    font-size: 1.15rem;
   }
-
-  .cm.is-live .cm-step[aria-current] .cm-step-dot {
-    border-color: var(--sl-color-accent);
-    background: var(--sl-color-accent);
-    color: var(--sl-color-black);
-  }
-
-  .cm-toggle {
+  .cm .cm-view,
+  figcaption a {
     display: inline-flex;
     align-items: center;
     gap: 0.35rem;
-    padding: 0.25rem 0.6rem 0.25rem 0.45rem;
-    border: 1px solid var(--cm-line);
-    border-radius: 999px;
-    background: transparent;
-    color: var(--sl-color-gray-2);
-    font: inherit;
-    font-size: 0.72rem;
-    cursor: pointer;
+    min-height: 2.125rem;
+    font-weight: 500;
+    font-size: 0.86rem;
+    color: var(--hl-muted);
   }
-
-  /* 按钮一开始就占位、脚本启动后才露出，免得标题行在加载后重新换行；减少动态效果时不需要它 */
-  .cm:not(.is-live) .cm-toggle {
-    visibility: hidden;
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .cm-toggle {
-      display: none;
-    }
-
-    /* 静态图把所有消息都摆出来 */
-    .cm .cm-feed {
-      height: auto !important;
-      mask-image: none !important;
-    }
-  }
-
-  .cm-toggle:hover {
-    border-color: var(--sl-color-gray-4);
-    color: var(--sl-color-white);
-  }
-
-  .cm-toggle svg {
-    width: 0.85rem;
-    height: 0.85rem;
+  .cm-view svg,
+  figcaption svg,
+  .cm-board svg {
+    width: 1.125rem;
+    height: 1.125rem;
     fill: none;
     stroke: currentColor;
-    stroke-width: 1.8;
-    stroke-linecap: round;
     stroke-linejoin: round;
+    stroke-linecap: round;
+    stroke-width: 1.65;
   }
-
-  .cm-icon-play,
-  .cm.is-paused .cm-icon-pause {
+  .cm-map,
+  .cm-tasks {
+    min-height: 20rem;
+  }
+  .cm-map {
+    position: relative;
+    isolation: isolate;
+  }
+  .cm-map:before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(circle, var(--hl-line-strong) 0.7px, transparent 0.9px) center/18px
+      18px;
+    mask-image: linear-gradient(transparent, #000 16%, #000 84%, transparent);
+  }
+  .cm-routes {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    fill: none;
+  }
+  .cm-narrow {
     display: none;
   }
-
-  .cm.is-paused .cm-icon-play {
+  .cm-routes line {
+    stroke: color-mix(in srgb, var(--hl-muted) 66%, transparent);
+    stroke-width: 1.5;
+    stroke-dasharray: 3 5;
+  }
+  .cm-routes :is(.cm-to, .cm-from) line:first-child {
+    stroke: var(--cm-accent);
+    stroke-dasharray: none;
+    stroke-width: 2;
+  }
+  .cm-routes :is(.cm-in, .cm-out) {
+    stroke: var(--cm-accent);
+    stroke-dasharray: 0.01 100;
+    stroke-dashoffset: -50;
+    stroke-linecap: round;
+    stroke-width: 8;
+    visibility: hidden;
+  }
+  .cm-from .cm-in,
+  .cm-to .cm-out {
+    visibility: visible;
+  }
+  .cm-endpoint,
+  .cm-hub {
+    position: absolute;
+    left: var(--x);
+    top: var(--y);
+    width: 15%;
+    transform: translate(-50%, -50%);
+  }
+  .cm-hub {
+    width: 18%;
+  }
+  .cm-user {
+    width: 17%;
+  }
+  .cm-endpoint strong {
     display: block;
-    fill: currentColor;
+    font-size: 0.91rem;
+    font-weight: 600;
+    text-align: center;
+    white-space: nowrap;
   }
-
-  /*
-   * orbit：房间在正中，Agent 沿一圈环绕（上半圈一台电脑、下半圈另一台），
-   * 左边是一个人和他手里的入口。圆心和半径与 frontmatter 里的 ORBIT 一致。
-   */
-  .cm-orbit {
-    --cm-cx: 60%;
-    --cm-cy: 50%;
-    --cm-rx: 31%;
-    --cm-ry: 41%;
-    display: block;
-    height: 40rem;
-  }
-
-  .cm-orbit .cm-node {
-    flex-direction: row;
-    gap: 0.5rem;
-    padding: 0.45rem 0.6rem;
-    text-align: left;
-  }
-
-  .cm-orbit .cm-node-text span {
-    display: block;
-  }
-
-  .cm-person {
+  .cm-user strong,
+  .cm-label {
     position: absolute;
     top: 50%;
-    left: 0;
-    z-index: 1;
-    width: 12.5rem;
-    padding: 0.75rem;
-    border: 1px dashed var(--sl-color-gray-4);
-    border-radius: 0.9rem;
-    translate: 0 -50%;
+    left: calc(100% + 0.8rem);
+    transform: translateY(-50%);
+    width: max-content;
   }
-
-  .cm-person-head {
+  .cm-user strong {
+    top: calc(100% + 0.55rem);
+    left: 50%;
+    transform: translateX(-50%);
+  }
+  .cm-team :is([data-position="0"], [data-position="2"]) .cm-pic {
+    transform: scaleX(-1);
+  }
+  .cm-team :is([data-position="0"], [data-position="2"]) .cm-label {
+    left: auto;
+    right: calc(100% + 0.8rem);
+  }
+  .cm-label ul {
+    margin-top: 0.45rem;
     display: flex;
     align-items: center;
-    gap: 0.55rem;
-    margin-bottom: 0.65rem;
+    justify-content: center;
+    gap: 0.35rem;
   }
-
-  .cm-person-head .cm-node-icon {
-    border-radius: 50%;
-    background: var(--sl-color-white);
-    color: var(--sl-color-black);
+  [data-agent] svg {
+    display: block;
+    width: 1.12rem;
+    height: 1.12rem;
+    flex: none;
   }
-
-  .cm-person-head strong {
-    font-size: 0.85rem;
+  .cm-label li {
+    position: relative;
   }
-
-  .cm-devices {
+  .cm-label [data-state="idle"] {
+    color: var(--hl-muted);
+    filter: grayscale(1);
+  }
+  .cm-label :where(li[data-state]:not([data-state="idle"])):after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    top: calc(100% + 0.25rem);
+    height: 0.25rem;
+    width: 0.25rem;
+    border-radius: 1rem;
+    background: var(--cm-accent);
+  }
+  .cm-label [data-state="wait"]:after {
+    background: var(--hl-muted);
+  }
+  .cm-label [data-state="done"]:after {
+    background: var(--hl-ok);
+  }
+  .cm-label [data-state="ask"]:after {
+    width: 0.8rem;
+  }
+  .cm-tasks {
     display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-content: center;
+    gap: 1.1rem 1.6rem;
+    padding: 1.25rem var(--cm-pad);
+    font-size: 0.9rem;
+  }
+  .cm-tasks ul {
+    margin-top: 0.45rem;
+  }
+  .cm-tasks li {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+    min-height: 2.15rem;
+    font-size: 0.8rem;
+    color: var(--hl-muted);
+    overflow-wrap: anywhere;
+  }
+  .cm-tasks b {
+    font-weight: 550;
+    color: var(--hl-text);
+  }
+  .cm-status {
+    margin-left: auto;
+    white-space: nowrap;
+  }
+  [data-state="ask"] .cm-status,
+  [data-state="run"] .cm-status {
+    font-weight: 600;
+    color: var(--cm-accent);
+  }
+  .cm-chat {
+    display: grid;
+    border-top: 1px solid var(--hl-line);
+    padding: 1rem var(--cm-pad);
+    min-height: 7.5rem;
+  }
+  .cm-message {
+    display: flex;
+    gap: 0.875rem;
+    align-items: flex-start;
+  }
+  .cm .cm-message {
+    grid-area: 1 / 1;
+    visibility: hidden;
+  }
+  .cm .cm-current {
+    visibility: visible;
+  }
+  .cm-avatar {
+    display: grid;
+    flex: none;
+    place-items: center;
+    height: 2.4rem;
+    width: 2.4rem;
+    border-radius: 50%;
+    background: var(--hl-raised);
+    font-size: 1rem;
+    font-weight: 600;
+  }
+  .cm-avatar svg {
+    width: 1.4rem;
+    height: 1.4rem;
+  }
+  .cm-body {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .cm-author {
+    min-height: 1.5rem;
+    font-size: 0.96rem;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+    gap: 0.2rem 0.7rem;
+  }
+  .cm-chat p {
+    margin-top: 0.3rem;
+    font-size: 1rem;
+    text-wrap: pretty;
+  }
+  .cm-ask,
+  .cm-board {
+    font-size: 0.825rem;
+    font-weight: 600;
+    color: var(--cm-accent);
+  }
+  .cm-board {
+    display: flex;
+    align-items: center;
     gap: 0.4rem;
-    margin: 0;
-    padding: 0;
-    list-style: none;
+    margin-left: auto;
+    font-weight: 400;
+    color: var(--hl-muted);
   }
-
-  .cm-node-device .cm-node-icon {
-    color: var(--sl-color-gray-2);
+  .cm-board b {
+    font-weight: 550;
   }
-
-  .cm-orbit-group,
-  .cm-orbit-nodes {
-    display: contents;
+  .cm-choices {
+    display: flex;
+    gap: 0.6rem;
+    margin-top: 0.75rem;
+    flex-wrap: wrap;
   }
-
-  .cm-ring {
-    position: absolute;
-    top: calc(var(--cm-cy) - var(--cm-ry));
-    left: calc(var(--cm-cx) - var(--cm-rx));
-    width: calc(var(--cm-rx) * 2);
-    height: calc(var(--cm-ry) * 2);
-    border: 1px dashed var(--sl-color-gray-5);
-    border-radius: 50%;
-    pointer-events: none;
+  .cm-choices .cm-toggle {
+    padding: 0.375rem 0.85rem;
+    min-height: 2.125rem;
+    border-radius: 0.5rem;
+    box-shadow: inset 0 0 0 1px var(--hl-line-strong);
+    font-weight: 550;
+    font-size: 0.9rem;
   }
-
-  .cm-orbit-group-0 .cm-ring {
-    clip-path: inset(0 0 50.5% 0);
+  .cm-choices .cm-toggle:first-child {
+    color: var(--hl-btn-text);
+    background: var(--hl-btn-bg);
   }
-
-  .cm-orbit-group-1 .cm-ring {
-    clip-path: inset(50.5% 0 0 0);
+  figcaption {
+    grid-column: 1/-1;
+    font-size: 0.85rem;
+    color: var(--hl-muted);
+    flex-wrap: wrap;
+    gap: 0.25rem 1rem;
   }
-
-  .cm-orbit-label {
-    position: absolute;
-    left: calc(var(--cm-cx) + var(--cm-rx) - 0.5rem);
-    z-index: 1;
-    display: grid;
-    gap: 0.1rem;
-    font-size: 0.74rem;
-  }
-
-  .cm-orbit-group-0 .cm-orbit-label {
-    top: calc(var(--cm-cy) - 4.2rem);
-  }
-
-  .cm-orbit-group-1 .cm-orbit-label {
-    top: calc(var(--cm-cy) + 1.4rem);
-  }
-
-  .cm-orbit .cm-node-agent {
-    position: absolute;
-    top: var(--y);
-    left: var(--x);
-    z-index: 1;
-    width: 9.5rem;
-    translate: -50% -50%;
-  }
-
-  .cm-orbit .cm-room {
-    position: absolute;
-    top: var(--cm-cy);
-    left: var(--cm-cx);
-    width: min(25rem, 30%);
-    translate: -50% -50%;
-  }
-
-  .cm-orbit .cm-zones {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  }
-
-  .cm-orbit .cm-zone-msg {
-    grid-column: 1 / -1;
-  }
-
-  .cm .cm-orbit .cm-feed {
-    height: 4.8rem;
-  }
-
-  /* 放不下一圈时：左边是人和房间，右边按电脑列出 Agent */
-  @media (max-width: 72rem) {
-    .cm-orbit {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) 2.75rem minmax(0, 1.05fr);
-      grid-template-rows: auto auto;
-      row-gap: 1.25rem;
-      height: auto;
+  @media (hover: hover) {
+    .cm .cm-step:hover,
+    .cm .cm-view:hover,
+    figcaption a:hover {
+      color: var(--hl-text);
     }
-
-    .cm-orbit .cm-person {
-      position: static;
-      grid-column: 1;
-      grid-row: 1;
-      align-self: start;
-      width: auto;
-      translate: none;
+    .cm-step:not([aria-current]):hover .cm-number,
+    .cm [data-cm-toggle]:hover,
+    .cm-choices .cm-toggle:hover {
+      box-shadow: inset 0 0 0 1px var(--cm-accent);
     }
-
-    .cm-orbit .cm-room {
-      position: static;
-      grid-column: 1;
-      grid-row: 2;
-      align-self: start;
-      width: auto;
-      translate: none;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    [data-running] [data-cm-toggle] circle {
+      animation: cm-clock var(--cm-time) linear both;
     }
-
-    .cm-orbit-group {
-      display: block;
-      grid-column: 3;
-      align-self: start;
-      padding: 0.45rem;
-      border: 1px dashed var(--sl-color-gray-4);
-      border-radius: 0.75rem;
+    [data-running] .cm-from .cm-in {
+      animation: cm-send 1s ease-in-out both;
     }
-
-    .cm-orbit-group-0 {
-      grid-row: 1;
+    [data-running] .cm-to .cm-out {
+      animation: cm-send 1s 0.9s ease-in-out both reverse;
     }
-
-    .cm-orbit-group-1 {
-      grid-row: 2;
+    [data-running] .cm-current {
+      animation: cm-arrive 0.32s ease-out;
     }
-
-    .cm-ring {
+  }
+  @keyframes cm-clock {
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
+  @keyframes cm-send {
+    from {
+      stroke-dashoffset: 0;
+    }
+    to {
+      stroke-dashoffset: -100;
+    }
+  }
+  @keyframes cm-arrive {
+    from {
+      opacity: 0;
+      transform: translateY(3px);
+    }
+  }
+  @media (max-width: 57rem) {
+    .cm {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 0.7rem;
+    }
+    .cm .cm-steps {
+      grid-template-columns: repeat(7, minmax(0, 1fr));
+      margin-top: 0.8rem;
+    }
+    .cm .cm-step {
+      justify-content: center;
+      min-height: 2.75rem;
+    }
+    .cm-steps li:not(:last-child) .cm-number:after {
       display: none;
     }
-
-    .cm-orbit .cm-orbit-label {
-      position: static;
-      margin: 0 0.15rem 0.4rem;
+    .cm-title {
+      position: absolute;
+      clip-path: inset(50%);
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
     }
-
-    .cm-orbit-nodes {
-      display: grid;
-      gap: 0.3rem;
-      margin: 0;
-      padding: 0;
-      list-style: none;
+    .cm-mobile-title {
+      display: inline;
+      color: var(--hl-muted);
+      font-size: 0.84rem;
     }
-
-    .cm-orbit .cm-node-agent {
+    .cm-number {
+      width: 1.95rem;
+      height: 1.95rem;
+    }
+    .cm-steps li {
       position: relative;
-      top: auto;
-      left: auto;
-      width: auto;
-      translate: none;
     }
-
-    .cm-orbit .cm-zones {
+    .cm-steps li:not(:last-child):after {
+      content: "";
+      position: absolute;
+      top: 50%;
+      left: calc(50% + 1.25rem);
+      width: calc(100% - 2.3rem);
+      border-top: 1px solid var(--hl-line-strong);
+      pointer-events: none;
+    }
+  }
+  @container (max-width:40rem) {
+    .cm-team .cm-endpoint .cm-label {
+      margin-inline: -0.35rem;
+    }
+    .cm-label strong {
+      font-size: 0.78rem;
+    }
+    .cm-label ul {
+      gap: 0.25rem;
+    }
+    .cm-label svg {
+      width: 0.95rem;
+      height: 0.95rem;
+    }
+    .cm-tasks li {
+      font-size: 0.8rem;
+      gap: 0.35rem;
+    }
+    .cm-tasks {
+      gap: 0.9rem;
+    }
+  }
+  @container (max-width:35rem) {
+    .cm-map {
+      min-height: clamp(18.5rem, 85cqw, 21rem);
+    }
+    .cm-toolbar {
+      padding-top: 0.7rem;
+    }
+    .cm-endpoint {
+      width: clamp(3.8rem, 20%, 5rem);
+    }
+    .cm-hub {
+      width: clamp(3.7rem, 22%, 6.5rem);
+    }
+    .cm-endpoint,
+    .cm-hub {
+      left: var(--nx);
+      top: var(--ny);
+    }
+    .cm-wide {
+      display: none;
+    }
+    .cm-narrow {
+      display: block;
+    }
+    .cm-map .cm-endpoint[data-position] .cm-label,
+    .cm-user strong {
+      margin-inline: 0;
+      top: calc(100% + 0.15rem);
+      right: auto;
+      left: 50%;
+      transform: translateX(-50%);
+    }
+    .cm-map .cm-endpoint[data-position="0"] .cm-label,
+    .cm-map.cm-team .cm-endpoint[data-position="1"] .cm-label {
+      top: auto;
+      bottom: calc(100% + 0.75rem);
+    }
+    .cm-endpoint strong {
+      font-size: 0.8rem;
+    }
+    .cm-label ul {
+      margin-top: 0.25rem;
+    }
+    .cm-tasks li {
+      min-height: 1.8rem;
+    }
+    .cm-tasks {
       grid-template-columns: minmax(0, 1fr);
     }
-
-    .cm .cm-orbit .cm-feed {
-      height: 9rem;
+    .cm-chat {
+      padding-block: 1rem;
     }
-  }
-
-  @media (max-width: 40rem) {
-    .cm-orbit .cm-node {
-      gap: 0.4rem;
-      padding: 0.3rem 0.4rem;
-    }
-
-    .cm-orbit .cm-node-text span {
-      display: none;
-    }
-
-    .cm-orbit .cm-status {
-      position: static;
-      flex-shrink: 0;
-      margin-left: auto;
-    }
-  }
-
-  /*
-   * 出场编排（cm-intro-pending 由组件里的内联脚本加上，is-intro 播放期间存在）：
-   * 只动透明度、图标缩放和连线的描边，不改变任何元素的位置和尺寸，不影响 CLS。
-   */
-  .cm.cm-intro-pending
-    :is(.cm-room, .cm-machine, .cm-person, .cm-ring, .cm-orbit-label, .cm-node, .cm-steps) {
-    opacity: 0;
-  }
-
-  .cm.cm-intro-pending .cm-node-icon {
-    scale: 0.4;
-  }
-
-  /* 整张图的外框先从上往下展开，里面的内容再依次出现 */
-  .cm.cm-intro-pending :is(.cm-frame, figcaption) {
-    opacity: 0;
-    clip-path: inset(0 0 100% 0 round 1.25rem);
-  }
-
-  .cm.is-intro :is(.cm-frame, figcaption) {
-    clip-path: inset(0 0 0 0 round 1.25rem);
-    transition:
-      opacity 450ms ease,
-      clip-path 700ms cubic-bezier(0.22, 1, 0.36, 1);
-  }
-
-  .cm:is(.cm-intro-pending, .is-intro) .cm-wires :global(.cm-wire-base) {
-    stroke-dasharray: 100;
-  }
-
-  .cm.cm-intro-pending .cm-wires :global(.cm-wire-base) {
-    stroke-dashoffset: 100;
-  }
-
-  .cm.cm-intro-pending .cm-wires :global(.cm-port) {
-    opacity: 0;
-  }
-
-  .cm:is(.cm-intro-pending, .is-intro)
-    .cm-wires
-    :global(:is(.cm-wire-flow, .cm-wire-hot, .cm-wire-pulse)) {
-    animation: none !important;
-    opacity: 0 !important;
-  }
-
-  .cm.is-intro .cm-room {
-    transition: opacity 450ms ease 300ms;
-  }
-
-  .cm.is-intro :is(.cm-machine, .cm-person, .cm-ring, .cm-orbit-label) {
-    transition: opacity 450ms ease 420ms;
-  }
-
-  .cm.is-intro .cm-node {
-    transition: opacity 320ms ease calc(520ms + var(--cm-i, 0) * 40ms);
-  }
-
-  .cm.is-intro .cm-node-icon {
-    transition: scale 460ms cubic-bezier(0.34, 1.56, 0.64, 1) calc(520ms + var(--cm-i, 0) * 40ms);
-  }
-
-  .cm.is-intro .cm-wires :global(.cm-wire-base) {
-    transition: stroke-dashoffset 620ms cubic-bezier(0.65, 0, 0.35, 1)
-      calc(920ms + var(--cm-i, 0) * 30ms);
-  }
-
-  .cm.is-intro .cm-wires :global(.cm-port) {
-    transition: opacity 220ms ease calc(1480ms + var(--cm-i, 0) * 30ms);
-  }
-
-  .cm.is-intro .cm-steps {
-    transition: opacity 450ms ease 1300ms;
-  }
-
-  figcaption {
-    display: flex;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 0.5rem 1rem;
-    margin-top: 0.75rem;
-    color: var(--sl-color-gray-3);
-    font-size: 0.72rem;
-    line-height: 1.7;
-  }
-
-  figcaption a {
-    color: var(--sl-color-text-accent);
-    text-decoration: none;
-  }
-
-  figcaption a:hover {
-    text-decoration: underline;
-    text-underline-offset: 0.2em;
-  }
-
-  @media (max-width: 80rem) {
-    .cm-node-text span {
-      display: none;
-    }
-  }
-
-  /* 窄屏：房间在左，各台电脑竖排在右，线从卡片左侧横着弯进房间 */
-  @media (max-width: 56rem) {
-    .cm-frame {
-      padding: 0.8rem;
-      border-radius: 1rem;
-    }
-
-    .cm-head {
-      align-items: flex-start;
-    }
-
-    .cm-stage {
-      grid-template-columns: minmax(0, 1fr) 2.75rem minmax(0, 1.05fr);
-      grid-template-rows: auto;
-      row-gap: 0;
-    }
-
-    .cm-machines {
-      flex-direction: column;
-      grid-column: 3;
-      grid-row: 1;
+    .cm-message {
       gap: 0.6rem;
     }
-
-    .cm-machine {
-      flex: none;
-      padding: 0.45rem;
-      border-radius: 0.75rem;
+    .cm-avatar {
+      width: 1.85rem;
+      height: 1.85rem;
+      font-size: 0.9rem;
     }
-
-    .cm-machine-head {
-      flex-direction: column;
-      gap: 0;
-      margin-bottom: 0.35rem;
+    .cm-avatar svg {
+      width: 1.2rem;
+      height: 1.2rem;
     }
-
-    .cm-nodes {
-      grid-template-columns: minmax(0, 1fr);
-      gap: 0.3rem;
+    .cm-author {
+      font-size: 0.92rem;
+      gap: 0.3rem 0.5rem;
     }
-
-    .cm-node {
-      flex-direction: row;
-      gap: 0.4rem;
-      padding: 0.3rem 0.4rem;
-      border-radius: 0.5rem;
-      text-align: left;
+    .cm-chat p {
+      font-size: 0.93rem;
     }
-
-    .cm-node-icon {
-      width: 1.35rem;
-      height: 1.35rem;
-      font-size: 0.64rem;
-    }
-
-    .cm-node-icon svg {
-      width: 0.8rem;
-      height: 0.8rem;
-    }
-
-    .cm-node-agent .cm-node-text strong {
-      font-size: 0.62rem;
-    }
-
-    .cm-status {
-      position: static;
-      flex-shrink: 0;
-      margin-left: auto;
-    }
-
-    .cm-room {
-      grid-column: 1;
-      grid-row: 1;
-      align-self: center;
-      padding: 0.6rem;
-    }
-
-    .cm-room-head {
-      flex-wrap: wrap;
+    .cm-choices {
       gap: 0.4rem;
     }
-
-    .cm-room-head > svg {
-      width: 1.3rem;
-      height: 1.3rem;
+    .cm-choices .cm-toggle {
+      padding-inline: 0.65rem;
+      font-size: 0.84rem;
+      min-height: 2.25rem;
     }
-
-    .cm-room-note {
+    .cm-board {
       margin-left: 0;
     }
-
-    .cm-zones {
-      grid-template-columns: minmax(0, 1fr);
-      gap: 0.45rem;
+    .cm-toolbar strong {
+      font-size: 0.9rem;
     }
-
-    .cm-zone {
-      padding: 0.45rem 0.5rem;
-    }
-
-    .cm .cm-feed {
-      height: 12.5rem;
-    }
-
-    .cm-line {
-      font-size: 0.66rem;
-      white-space: normal;
-    }
-
-    .cm-steps {
-      grid-template-columns: minmax(0, 1fr);
-      gap: 0.15rem;
-    }
-
-    .cm-step {
-      flex-direction: row;
-      gap: 0.65rem;
-      padding: 0.5rem;
+    .cm .cm-view {
+      font-size: 0.8rem;
     }
   }
-
-  @media (max-width: 30rem) {
-    .cm-node-agent .cm-node-icon {
+  @media (scripting: none) {
+    .cm :is(.cm-toggle, .cm-steps, .cm-ask) {
       display: none;
     }
-  }
-
-  @media (prefers-reduced-motion: no-preference) {
-    .cm.is-live .cm-wires :global(.cm-wire-flow) {
-      stroke: var(--sl-color-accent);
-      stroke-width: 2.5;
-      stroke-linecap: round;
-      stroke-dasharray: 3 97;
-      opacity: 0.4;
-      animation: cm-flow 3.2s linear infinite;
-      animation-delay: var(--cm-delay, 0s);
+    .cm-chat {
+      gap: 1rem;
     }
-
-    .cm.is-live .cm-wires :global(.cm-wire-back) {
-      stroke-width: 1.75;
-      stroke-dasharray: 2 98;
-      animation-name: cm-flow-back;
-      animation-delay: calc(var(--cm-delay, 0s) - 1.6s);
-    }
-
-    .cm.is-live .cm-wires :global(:is(.is-from, .is-to) .cm-wire-flow) {
-      opacity: 0;
-    }
-
-    .cm.is-run .cm-wires :global(.is-from .cm-wire-pulse) {
-      animation: cm-go var(--cm-ms) linear both;
-    }
-
-    .cm.is-run .cm-wires :global(.is-to .cm-wire-pulse) {
-      animation: cm-come var(--cm-ms) linear both;
-    }
-
-    .cm.is-run .cm-wires :global(.cm-wire-glow) {
-      filter: blur(2px);
-    }
-
-    .cm.is-idle .cm-wires :global(*) {
-      animation-play-state: paused;
-    }
-
-    .cm.is-run .cm-line.is-on {
-      animation: cm-in 450ms cubic-bezier(0.22, 1, 0.36, 1) both;
-    }
-  }
-
-  @keyframes cm-flow {
-    from {
-      stroke-dashoffset: 100;
-    }
-    to {
-      stroke-dashoffset: 0;
-    }
-  }
-
-  @keyframes cm-flow-back {
-    from {
-      stroke-dashoffset: 0;
-    }
-    to {
-      stroke-dashoffset: 100;
-    }
-  }
-
-  /* 光点占满整个步骤：前半程发起方 → 房间，后半程房间 → 接收方，中间和步骤之间都不留空档 */
-  @keyframes cm-go {
-    0%,
-    50% {
-      opacity: 0.9;
-    }
-    0% {
-      stroke-dashoffset: 5;
-    }
-    50% {
-      stroke-dashoffset: -100;
-    }
-    50.1%,
-    100% {
-      opacity: 0;
-      stroke-dashoffset: -100;
-    }
-  }
-
-  @keyframes cm-come {
-    0%,
-    49.9% {
-      opacity: 0;
-      stroke-dashoffset: -100;
-    }
-    50% {
-      opacity: 0.9;
-      stroke-dashoffset: -100;
-    }
-    100% {
-      opacity: 0.9;
-      stroke-dashoffset: 5;
-    }
-  }
-
-  @keyframes cm-in {
-    from {
-      opacity: 0;
-      transform: translateY(4px);
-    }
-    to {
-      opacity: 1;
-      transform: none;
+    .cm .cm-message {
+      grid-area: auto;
+      visibility: visible;
     }
   }
 </style>

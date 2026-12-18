@@ -14,27 +14,29 @@ function declarations(selector, source = styles) {
   return source.slice(offset, source.indexOf("}", offset));
 }
 
-test("documentation themes retain the project's neutral surfaces and blue accents", () => {
+test("documentation themes use graphite, paper and legible honey accents", () => {
   const themes = [
     {
       selector: ":root",
       colors: {
-        "--sl-color-bg": "#212121",
-        "--sl-color-bg-sidebar": "#181818",
-        "--sl-color-white": "#ececec",
-        "--sl-color-accent": "#48aaff",
-        "--docs-button-bg": "#ececec",
-        "--docs-button-text": "#0d0d0d",
+        "--sl-color-bg": "#171816",
+        "--sl-color-bg-sidebar": "#1d1e1b",
+        "--sl-color-white": "#f4f4f0",
+        "--sl-color-accent": "#efbb59",
+        "--docs-honey": "#f2b947",
+        "--docs-ink": "#1c1d1a",
+        "--docs-button-bg": "var(--sl-color-white)",
+        "--docs-button-text": "var(--docs-ink)",
       },
     },
     {
       selector: ':root[data-theme="light"]',
       colors: {
-        "--sl-color-bg": "#ffffff",
-        "--sl-color-bg-sidebar": "#f9f9f9",
-        "--sl-color-white": "#0d0d0d",
-        "--sl-color-accent": "#0169cc",
-        "--docs-button-bg": "#0d0d0d",
+        "--sl-color-bg": "#fbfbf9",
+        "--sl-color-bg-sidebar": "#f6f6f2",
+        "--sl-color-white": "var(--docs-ink)",
+        "--sl-color-accent": "#805200",
+        "--docs-button-bg": "var(--docs-ink)",
         "--docs-button-text": "#ffffff",
       },
     },
@@ -64,16 +66,26 @@ test("primary actions, navigation and keyboard focus use semantic theme colors",
   );
 });
 
-test("homepage keeps the brand blue in both themes and respects reduced motion", () => {
-  const dark = declarations(":root:has(.hl)", landing);
+test("homepage and demo share the docs palette and respect reduced motion", () => {
+  const shared = declarations(":root:has(.hl)", landing);
   const light = declarations(':root[data-theme="light"]:has(.hl)', landing);
-  assert.ok(dark.includes("--hl-c1: #48aaff;"));
-  assert.ok(light.includes("--hl-c1: #0169cc;"));
-  for (const theme of [dark, light]) {
-    for (const token of ["--hl-bg", "--hl-text", "--hl-dim", "--hl-grad", "--hl-btn-bg"]) {
-      assert.ok(theme.includes(`${token}:`), token);
-    }
+  for (const [token, source] of Object.entries({
+    "--hl-bg": "--sl-color-bg",
+    "--hl-text": "--sl-color-white",
+    "--hl-dim": "--sl-color-gray-3",
+    "--hl-btn-bg": "--docs-button-bg",
+    "--hl-c1": "--sl-color-accent",
+  })) {
+    assert.ok(shared.includes(`${token}: var(${source});`), token);
+    assert.ok(!light.includes(`${token}:`), `light theme must inherit ${token}`);
   }
+  const demo = readFileSync(
+    new URL("../src/components/home/hero-demo.css", import.meta.url),
+    "utf8",
+  );
+  assert.match(demo, /--accent: var\(--hl-c1\)/);
+  assert.doesNotMatch(landing + demo, /--hl-(?:grad|glow)|conic-gradient/);
+  assert.ok(declarations(".hl-core .hl-hex", landing).includes("fill: var(--docs-honey)"));
   assert.match(landing, /@media \(prefers-reduced-motion: reduce\)/);
   // 首页样式只挂在首页的根节点下，不改动正文页
   assert.doesNotMatch(landing, /^(?:body|html|:root)\s*\{/m);
