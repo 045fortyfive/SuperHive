@@ -17,8 +17,8 @@ const { task, left } = Astro.props;
 >
   <g transform={left ? "translate(160 0) scale(-1 1)" : undefined}>
     <!-- 两片翅膀与尾针 -->
-    <path fill="#c2e6f5" d="M73 63C36 9 93-7 83 56Z"></path>
-    <path fill="#fffefa" d="M72 60C62 4 8 22 32 48Q43 60 72 60Z"></path>
+    <path class="hl-wing hl-wing-far" fill="#c2e6f5" d="M73 63C36 9 93-7 83 56Z"></path>
+    <path class="hl-wing" fill="#fffefa" d="M72 60C62 4 8 22 32 48Q43 60 72 60Z"></path>
     <path d="m27 77-20 7 20 9Z"></path>
     <path fill="#ffbf2b" d="M96 53C35 31-8 78 39 105Q64 119 97 100Z"></path>
     <path d="M59 49Q38 75 57 110L71 110Q55 75 73 49Z"></path>
@@ -36,8 +36,8 @@ const { task, left } = Astro.props;
         <path fill="none" d="M94 75q5-11 11 0m18-2q5-11 10 0" />
       ) : (
         <>
-          <ellipse cx="100" cy="74" rx="3" ry="5" />
-          <ellipse cx="129" cy="72" rx="3" ry="5" />
+          <ellipse class="hl-eye" cx="100" cy="74" rx="3" ry="5" />
+          <ellipse class="hl-eye" cx="129" cy="72" rx="3" ry="5" />
         </>
       )
     }

@@ -1600,6 +1600,37 @@ html .hl .cm.cm.cm {
     rotate: calc(24deg * var(--flight, 0));
   }
 
+  /* 外层跟随滚动，内层独立悬飞。两只蜂的飞行周期、翼拍和眨眼错开。 */
+  .hl-apiary.hl-in-view .hl-scout > svg {
+    overflow: visible;
+    animation: hl-hover 2.8s ease-in-out infinite;
+  }
+
+  .hl-apiary.hl-in-view .hl-scout-out > svg {
+    animation: hl-hover 3.4s -1.6s ease-in-out infinite reverse;
+  }
+
+  .hl-scout-out {
+    --wing-beat: 240ms;
+    --blink: 5.3s;
+  }
+
+  .hl-apiary.hl-in-view .hl-wing {
+    /* 翅根在 Courier 的 160 × 144 画布上，左右镜像沿用同一支点。 */
+    transform-origin: 72px 59px;
+    animation: hl-flap var(--wing-beat, 210ms) ease-in-out infinite;
+  }
+
+  .hl-apiary.hl-in-view .hl-wing-far {
+    animation-delay: -35ms;
+  }
+
+  .hl-apiary.hl-in-view .hl-eye {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: hl-blink var(--blink, 4.1s) -1.8s ease-in-out infinite;
+  }
+
   .hl-tier.hl-in-view .hl-tier-meter,
   .hl-step.hl-in-view .hl-step-num {
     transform-origin: left;
@@ -1627,6 +1658,44 @@ html .hl .cm.cm.cm {
   .hl-channels.hl-in-view > :nth-child(n + 3),
   .hl-links.hl-in-view > :nth-child(n + 3) .hl-link-arrow {
     animation-delay: 220ms;
+  }
+}
+
+@keyframes hl-hover {
+  0%,
+  100% {
+    transform: translate(-2%, -12%) rotate(-4deg);
+  }
+  27% {
+    transform: translate(5%, 2%) rotate(3deg);
+  }
+  53% {
+    transform: translate(1%, 13%) rotate(5deg);
+  }
+  80% {
+    transform: translate(-6%, 0) rotate(-2deg);
+  }
+}
+
+@keyframes hl-flap {
+  0%,
+  100% {
+    transform: rotate(19deg) scaleY(1.04);
+  }
+  50% {
+    transform: rotate(-27deg) scaleY(0.62);
+  }
+}
+
+@keyframes hl-blink {
+  0%,
+  92%,
+  96%,
+  100% {
+    transform: scaleY(1);
+  }
+  94% {
+    transform: scaleY(0.09);
   }
 }
 
