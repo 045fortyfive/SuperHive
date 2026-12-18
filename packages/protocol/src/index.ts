@@ -260,8 +260,10 @@ export const participantSchema = z.object({
   hiveTools: agentHiveToolsSchema.optional(),
   /** 在线的 Agent 最近一轮结束时的上下文和缓存（从用量算；Runtime 不报时没有） */
   context: agentContextStatusSchema.optional(),
-  /** 只在发往房主网页的快照和在线状态里附上，随连接清空 */
+  /** 仅发往房主网页。上次连接的历史读数单独标记，旧网页也不会误认为实时值。 */
   quota: agentQuotaSchema.optional(),
+  lastQuota: agentQuotaSchema.optional(),
+  quotaRefresh: z.enum(["ready", "loading", "failed"]).optional(),
   /** 房主给它换了新会话，它手上的任务做完才换（按房间；换好、断线后没有） */
   newSessionPending: z.boolean().optional(),
   /** Agent 在这个房间最近一轮实际用的模型（从用量账本取，Hive 重启后也在） */
@@ -514,6 +516,7 @@ export const AGENT_FEATURES = {
   settings: "settings",
   models: "models",
   newSession: "new-session",
+  quotaRefresh: "quota-refresh",
 } as const;
 
 /**
@@ -1388,6 +1391,13 @@ export const clientEventSchema = z.discriminatedUnion("type", [
   agentSessionEventSchema,
   agentToolsEventSchema,
   z.object({ type: z.literal("agent.quota"), quota: agentQuotaSchema }),
+  z.object({ type: z.literal("quota.refresh"), agentId: z.string().uuid() }),
+  // 未读到额度时只回 requestId，不传账号、原始响应或错误。
+  z.object({
+    type: z.literal("agent.quota.result"),
+    requestId: z.string().uuid(),
+    quota: agentQuotaSchema.optional(),
+  }),
   agentModelsEventSchema,
   agentNewSessionAckEventSchema,
   agentNewSessionAppliedEventSchema,
@@ -1879,6 +1889,7 @@ export const serverEventSchema = z.discriminatedUnion("type", [
   agentSettingsEventSchema,
   agentModelsRequestEventSchema,
   agentNewSessionRequestEventSchema,
+  z.object({ type: z.literal("agent.quota.refresh"), requestId: z.string().uuid() }),
   invocationUpdatedEventSchema,
   whiteboardUpdatedEventSchema,
   todoUpdatedEventSchema,

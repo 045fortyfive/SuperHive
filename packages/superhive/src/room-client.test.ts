@@ -869,6 +869,75 @@ describe("RoomClient with an older server", () => {
     expect(appliedOrSession(afterJoin(3))).toEqual([{ type: "agent.new-session.applied" }]);
   });
 
+  it("额度查询只回给原连接，失败只回请求 ID，查询期间的正常上报优先", async () => {
+    server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await waitFor<void>((resolve) => server!.on("listening", () => resolve()));
+    const port = (server.address() as AddressInfo).port;
+    const received: unknown[] = [];
+    let peer!: WebSocket;
+    server.on("connection", (c) => {
+      peer = c;
+      c.on("message", (raw) => {
+        const event = JSON.parse(raw.toString());
+        if (event.type !== "participant.join") return received.push(event);
+        c.send(
+          JSON.stringify({
+            type: "room.snapshot",
+            self: { id: "self" },
+            participants: [],
+            messages: [],
+            latestSeq: 0,
+            features: ["quota"],
+          }),
+        );
+      });
+    });
+    const quota = [{ kind: "primary" as const, remaining: 24, at: new Date().toISOString() }];
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce(quota)
+      .mockRejectedValueOnce(new Error("private"))
+      .mockImplementationOnce(async () => {
+        client!.reportQuota(quota);
+        return [{ ...quota[0], remaining: 80 }];
+      });
+    const joined = waitFor<void>((resolve) => {
+      client = new RoomClient(
+        {
+          serverUrl: `http://127.0.0.1:${port}`,
+          roomId: "general",
+          username: "a",
+          token: "t",
+          features: ["quota-refresh"],
+        },
+        {
+          onQuotaRefresh: read,
+          onSnapshot: () => resolve(),
+          onMention: () => undefined,
+          onError: () => undefined,
+        },
+      );
+      client.start();
+    });
+    await joined;
+    // Server 对同一连接一次只放行一个请求。
+    const first = crypto.randomUUID();
+    const failed = crypto.randomUUID();
+    const raced = crypto.randomUUID();
+    for (const requestId of [first, failed, raced]) {
+      peer.send(JSON.stringify({ type: "agent.quota.refresh", requestId }));
+      await vi.waitFor(() =>
+        expect(received).toContainEqual(expect.objectContaining({ requestId })),
+      );
+    }
+    expect(received).toEqual([
+      { type: "agent.quota.result", requestId: first, quota },
+      { type: "agent.quota.result", requestId: failed },
+      { type: "agent.quota", quota },
+      { type: "agent.quota.result", requestId: raced },
+    ]);
+  });
+
   it("Hive 工具状态变了才报；工具状态和额度等快照后补报，旧服务端不发", async () => {
     server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
     await waitFor<void>((resolve) => server!.on("listening", () => resolve()));

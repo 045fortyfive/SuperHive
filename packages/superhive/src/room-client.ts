@@ -1,5 +1,7 @@
+import { QUOTA_REFRESH_FEATURE } from "./hive-protocol.js";
 import type {
   AgentQuotaEvent,
+  AgentQuotaResultEvent,
   ChatMessage,
   Invocation,
   InvocationReport,
@@ -113,6 +115,7 @@ export type RoomClientHandlers = {
   onModelsRequest?: (requestId: string, refresh: boolean) => void;
   /** 房主给它换新会话（agent.new-session）：查好后用 reportNewSessionAck 回 */
   onNewSession?: (requestId: string) => void;
+  onQuotaRefresh?: () => Promise<AgentQuotaEvent["quota"] | undefined>;
   onError: (error: Error) => void;
 };
 
@@ -144,6 +147,7 @@ export class RoomClient {
   private serverAcceptsTools = false;
   private serverAcceptsQuota = false;
   private quota?: AgentQuotaEvent;
+  private quotaRequestId?: string;
   /** 换新会话已生效、还没告诉服务端（发出去时没连上） */
   private newSessionAppliedUnsent = false;
   /** 服务端认 agent.new-session.applied（旧版服务端不认，发了会被当成无效请求） */
@@ -257,6 +261,28 @@ export class RoomClient {
   reportQuota(quota: AgentQuotaEvent["quota"]): void {
     this.quota = { type: "agent.quota", quota };
     if (this.joined && this.serverAcceptsQuota) this.sendRaw(this.quota);
+  }
+
+  private async refreshQuota(requestId: string) {
+    if (
+      !this.joined ||
+      !this.serverAcceptsQuota ||
+      !this.options.features?.includes(QUOTA_REFRESH_FEATURE) ||
+      !this.handlers.onQuotaRefresh
+    )
+      return;
+    const socket = this.socket;
+    this.quotaRequestId = requestId;
+    const previous = this.quota;
+    const quota = await this.handlers.onQuotaRefresh().catch(() => undefined);
+    if (!this.joined || this.socket !== socket || this.quotaRequestId !== requestId) return;
+    const result: AgentQuotaResultEvent = { type: "agent.quota.result", requestId };
+    // 查询期间若有正常上报，不用迟到的快照覆盖它，也不在重连时补发旧快照。
+    if (quota?.length && previous === this.quota) {
+      result.quota = quota;
+      this.quota = { type: "agent.quota", quota };
+    }
+    this.sendRaw(result);
   }
 
   trace(messageId: string, steps: TraceStep[]): void {
@@ -515,6 +541,10 @@ export class RoomClient {
     }
     if (event.type === "agent.models.request") {
       this.handlers.onModelsRequest?.(event.requestId, event.refresh === true);
+      return;
+    }
+    if (event.type === "agent.quota.refresh") {
+      void this.refreshQuota(event.requestId);
       return;
     }
     if (event.type === "agent.new-session") {

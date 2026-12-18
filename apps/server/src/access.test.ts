@@ -47,10 +47,18 @@ describe("限时邀请与访客会话", () => {
       participantType: "human" | "agent",
       token = "test-token",
       roomId = "general",
+      agentOptions: { provider?: string; features?: string[] } = {},
     ) => {
       const peer = await Peer.connect(`ws://127.0.0.1:${port}/ws`);
       peers.push(peer);
-      peer.send({ type: "participant.join", username, participantType, roomId, token });
+      peer.send({
+        type: "participant.join",
+        username,
+        participantType,
+        roomId,
+        token,
+        ...agentOptions,
+      });
       return peer;
     };
     const invite = async (minutes: number | null = 60, allowAgents = false) =>
@@ -147,14 +155,141 @@ describe("限时邀请与访客会话", () => {
       ).toBe(false);
     }
     agent.socket.close();
+    const offline = (event: ServerEvent) =>
+      changed(event) && event.type === "presence.changed" && event.participant.status === "offline";
+    const previous = await owner.next(offline);
+    expect(previous).not.toHaveProperty("participant.quota");
+    expect(previous).toMatchObject({ participant: { lastQuota: next } });
+    for (const peer of [guest, other]) {
+      expect(await peer.next(offline)).not.toHaveProperty("participant.lastQuota");
+    }
     expect(
-      await owner.next(
-        (event) =>
-          changed(event) &&
-          event.type === "presence.changed" &&
-          event.participant.status === "offline",
-      ),
-    ).not.toHaveProperty("participant.quota");
+      worker((await snapshot(await join("new-owner", "human"))).participants)?.lastQuota,
+    ).toEqual(next);
+    expect(
+      worker((await snapshot(await join("new-peer", "agent"))).participants)?.lastQuota,
+    ).toBeUndefined();
+    const reconnected = await join("worker", "agent");
+    await snapshot(reconnected);
+    const reconnect = await owner.next(
+      (e) =>
+        e.type === "presence.changed" &&
+        e.participant.username === "worker" &&
+        e.participant.status === "online" &&
+        !!e.participant.lastQuota,
+    );
+    expect(reconnect).not.toHaveProperty("participant.quota");
+    reconnected.send({ type: "agent.quota", quota });
+    const live = await owner.next(
+      (e) =>
+        e.type === "presence.changed" &&
+        e.participant.username === "worker" &&
+        e.participant.quota?.[0]?.remaining === 13,
+    );
+    expect(live).not.toHaveProperty("participant.lastQuota");
+  });
+
+  it("只有本房房主可刷新有能力的 Agent，只收原连接的回答，失败保留旧值且不回滚普通上报", async () => {
+    const { join, invite, redeem } = await start();
+    const snapshot = async (peer: Peer) => {
+      const e = await peer.next((e) => e.type === "room.snapshot");
+      if (e.type !== "room.snapshot") throw new Error("snapshot");
+      return e;
+    };
+    const worker = await join("worker", "agent", "test-token", "general", {
+      provider: "codex",
+      features: ["quota-refresh"],
+    });
+    const agentId = (await snapshot(worker)).self.id;
+    const owner = await join("rd", "human");
+    const details = (members: Participant[]) => members.find((m) => m.id === agentId);
+    expect(details((await snapshot(owner)).participants)?.quotaRefresh).toBe("ready");
+    const token = (await redeem((await invite(null)).token, "visitor")).body.token as string;
+    const guest = await join("visitor", "human", token);
+    const peer = await join("peer", "agent");
+    const otherRoom = await join("rd", "human", "test-token", "other");
+    for (const c of [guest, peer, otherRoom]) {
+      expect(details((await snapshot(c)).participants)?.quotaRefresh).toBeUndefined();
+      c.send({ type: "quota.refresh", agentId });
+    }
+    const quota = [
+      { kind: "primary", minutes: 10080, remaining: 45, at: new Date().toISOString() },
+    ];
+    const request = (e: ServerEvent) => e.type === "agent.quota.refresh";
+    const change = (state: Participant["quotaRefresh"]) =>
+      owner.next(
+        (e) =>
+          e.type === "presence.changed" &&
+          e.participant.id === agentId &&
+          e.participant.quotaRefresh === state,
+      );
+    const ask = async () => {
+      owner.send({ type: "quota.refresh", agentId });
+      const e = await worker.next(request);
+      if (e.type !== "agent.quota.refresh") throw new Error("request");
+      await change("loading");
+      return { type: "agent.quota.result", requestId: e.requestId };
+    };
+    worker.send({ type: "agent.typing", active: true });
+    await owner.next(
+      (e) =>
+        e.type === "presence.changed" &&
+        e.participant.id === agentId &&
+        e.participant.status === "busy",
+    );
+    owner.send({ type: "quota.refresh", agentId });
+    worker.send({ type: "agent.typing", active: false });
+    await owner.next(
+      (e) =>
+        e.type === "presence.changed" &&
+        e.participant.id === agentId &&
+        e.participant.status === "online",
+    );
+    expect(worker.events.some(request)).toBe(false);
+    const first = await ask();
+    owner.send({ type: "quota.refresh", agentId });
+    peer.send({ ...first, quota });
+    peer.send({ type: "agent.typing", active: true });
+    await owner.next(
+      (e) =>
+        e.type === "presence.changed" &&
+        e.participant.username === "peer" &&
+        e.participant.status === "busy",
+    );
+    worker.send({ ...first, quota });
+    expect(await change("ready")).toMatchObject({ participant: { quota } });
+    expect(worker.events.some(request)).toBe(false);
+    worker.send(await ask());
+    expect(await change("failed")).toMatchObject({ participant: { quota } });
+    const third = await ask();
+    const recent = [{ ...quota[0], remaining: 32 }];
+    worker.send({ type: "agent.quota", quota: recent });
+    worker.send({ ...third, quota });
+    expect(await change("ready")).toMatchObject({ participant: { quota: recent } });
+    for (const c of [guest, peer, otherRoom]) {
+      expect(
+        c.events.some(
+          (e) =>
+            e.type === "presence.changed" &&
+            (e.participant.quota || e.participant.lastQuota || e.participant.quotaRefresh),
+        ),
+      ).toBe(false);
+    }
+    worker.socket.close();
+    await owner.next(
+      (e) =>
+        e.type === "presence.changed" &&
+        e.participant.id === agentId &&
+        e.participant.status === "offline",
+    );
+    const replacement = await join("worker", "agent", "test-token", "general", {
+      provider: "claude",
+    });
+    await snapshot(replacement);
+    const updated = details((await snapshot(await join("next", "human"))).participants);
+    expect(updated).toMatchObject({ provider: "claude" });
+    expect(updated?.lastQuota).toBeUndefined();
+    expect(updated?.quotaRefresh).toBeUndefined();
   });
 
   it("远程访问拿不到共享凭证；本机房主仍能拿到", async () => {

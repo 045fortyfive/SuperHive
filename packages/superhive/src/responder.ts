@@ -147,6 +147,8 @@ export interface AgentResponder {
    * 返回 false 表示当前没有可注入的回合，调用方应改为排队。
    */
   steer?(prompt: string): Promise<boolean>;
+  /** 仅查询当前服务的额度，不发起模型回合。 */
+  refreshQuota?(): Promise<QuotaWindow[] | undefined>;
   close?(): Promise<void>;
 }
 

@@ -39,6 +39,22 @@ describe("remote agent settings wire compatibility", () => {
     ).toMatchObject({ list: { models: [] } });
   });
 
+  it("手动刷新校验成员和请求 ID，只接受白名单额度字段", () => {
+    const requestId = "00000000-0000-4000-8000-000000000001";
+    const refresh = { type: "quota.refresh", agentId: requestId };
+    expect(clientEventSchema.parse(refresh)).toEqual(refresh);
+    expect(clientEventSchema.safeParse({ ...refresh, agentId: "other" }).success).toBe(false);
+    const query = { type: "agent.quota.refresh", requestId };
+    expect(serverEventSchema.parse(query)).toEqual(query);
+    const result = { type: "agent.quota.result", requestId };
+    expect(clientEventSchema.parse({ ...result, error: "private" })).toEqual(result);
+    const window = { kind: "primary", remaining: 12, at: new Date().toISOString() };
+    expect(
+      clientEventSchema.parse({ ...result, quota: [{ ...window, account: "secret" }] }),
+    ).toEqual({ ...result, quota: [window] });
+    expect(clientEventSchema.safeParse({ ...result, quota: [window, window] }).success).toBe(false);
+  });
+
   it("上报额度必须有百分比或状态，去掉账号等无关字段，拒绝异常、重复窗口", () => {
     const parse = (...quota: unknown[]) =>
       clientEventSchema.safeParse({ type: "agent.quota", quota });

@@ -53,7 +53,8 @@
         { kind: "secondary", minutes: 10080, status: "rejected", at: iso(-5), resetsAt: iso(62) },
       ],
     ],
-    ["codex", "codex2", "online", [primary(71, 32)]],
+    ["codex", "codex2", "online", [primary(71, 32), weekly(84)]],
+    ["codex", "codex-offline", "offline", [primary(45), weekly(13)]],
     ["codex", "codex3", "online", [primary(9, 90, -2)]],
     ["bee", "rd-bee2", "online"],
     ["kimi", "kimi", "offline"],
@@ -78,7 +79,12 @@
               provider,
               username,
               status,
-              quota,
+              ...(status === "offline" ? { lastQuota: quota } : { quota }),
+              ...(provider === "codex" && status !== "offline"
+                ? {
+                    quotaRefresh: username === "codex3" ? "failed" : "ready",
+                  }
+                : {}),
               joinedAt: iso(-360),
               lastSeenAt: iso(-1),
             });

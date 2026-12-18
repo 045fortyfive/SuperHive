@@ -13,6 +13,13 @@ export type QuotaWindow = {
   at: string;
 };
 export type AgentQuotaEvent = { type: "agent.quota"; quota: QuotaWindow[] };
+export type QuotaRefreshEvent = { type: "quota.refresh"; agentId: string };
+export type AgentQuotaResultEvent = {
+  type: "agent.quota.result";
+  requestId: string;
+  quota?: QuotaWindow[];
+};
+export const QUOTA_REFRESH_FEATURE = "quota-refresh";
 
 export type Participant = {
   id: string;
@@ -26,6 +33,8 @@ export type Participant = {
   personaEdited?: { by: string; at: string };
   provider?: string;
   quota?: QuotaWindow[];
+  lastQuota?: QuotaWindow[];
+  quotaRefresh?: "ready" | "loading" | "failed";
   joinedAt: string;
   lastSeenAt: string;
   /** 最近活跃：只在发消息、开始干活时更新（旧版 Server 不报） */
@@ -323,6 +332,7 @@ export type ServerEvent =
    * agent.new-session.applied
    */
   | { type: "agent.new-session"; requestId: string }
+  | { type: "agent.quota.refresh"; requestId: string }
   | { type: "invocation.updated"; invocation: Invocation }
   | { type: "presence.changed"; participant: Participant }
   | { type: "rooms.changed"; room: RoomSummary }
