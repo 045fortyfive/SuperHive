@@ -579,6 +579,7 @@ export function ThinkingCard({
                     <Pressable
                       aria-pressed={detail === option.id}
                       onClick={() => {
+                        if (detail === option.id) return;
                         onExpand?.();
                         setUserDetail(option.id);
                       }}

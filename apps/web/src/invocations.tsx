@@ -854,7 +854,8 @@ export function InvocationChips({
                     </Tooltip>
                   );
                 })()}
-                {onDismiss &&
+                {!readOnly &&
+                  onDismiss &&
                   canDismissInvocation(invocation) &&
                   (invocation.blockReason !== "guest_approval" || isOwner) && (
                     <Tooltip content={t("标为已处理，不再算作需要处理；记录仍保留")}>

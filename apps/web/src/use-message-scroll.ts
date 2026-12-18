@@ -28,6 +28,8 @@ export function useMessageScroll({
   const detachAnimationCancelRef = useRef<(() => void) | undefined>(undefined);
   const messageListRef = useRef<HTMLDivElement>(null);
   const nearBottomRef = useRef(true);
+  // 主动展开内容后，即使只上翻了几行，也要等实际回到底部再恢复自动跟随。
+  const pinReleasedRef = useRef(false);
   const messageCountRef = useRef(0);
   /** 上次看到的最后一条：只有末尾来了新消息才贴底、计新消息；往上插入更早的不算 */
   const lastSeqRef = useRef<number | undefined>(undefined);
@@ -39,6 +41,7 @@ export function useMessageScroll({
     roomScrollRestoreRef.current = position;
     messageCountRef.current = 0;
     nearBottomRef.current = position?.nearBottom ?? true;
+    pinReleasedRef.current = false;
     earlierScrollAnchorRef.current = undefined;
     setPendingNewMessages(0);
     setShowJumpToBottom(false);
@@ -73,6 +76,7 @@ export function useMessageScroll({
     setShowJumpToBottom(false);
     const list = messageListRef.current;
     if (!list || typeof list.scrollTo !== "function") return;
+    pinReleasedRef.current = false;
     nearBottomRef.current = true;
     const reduceMotion = document.documentElement.dataset.reduceMotion === "true";
     if (!animated || reduceMotion) {
@@ -168,7 +172,8 @@ export function useMessageScroll({
     const list = messageListRef.current;
     if (!list) return;
     const distance = list.scrollHeight - list.scrollTop - list.clientHeight;
-    const nearBottom = distance < 120;
+    if (distance <= 1) pinReleasedRef.current = false;
+    const nearBottom = !pinReleasedRef.current && distance < 120;
     nearBottomRef.current = nearBottom;
     if (nearBottom) setPendingNewMessages(0);
     setShowJumpToBottom(distance > 320);
@@ -180,6 +185,7 @@ export function useMessageScroll({
     cancelAnimationFrame(bottomAnimationRef.current);
     bottomAnimationRef.current = 0;
     detachAnimationCancelRef.current?.();
+    pinReleasedRef.current = true;
     nearBottomRef.current = false;
   }, []);
 
@@ -196,16 +202,20 @@ export function useMessageScroll({
     const list = messageListRef.current;
     if (!list || !scrollContentElement || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
-      if (bottomAnimationRef.current || !nearBottomRef.current) return;
+      if (bottomAnimationRef.current || !list.clientHeight) return;
       const distance = list.scrollHeight - list.scrollTop - list.clientHeight;
-      if (distance > 1) {
+      if (!nearBottomRef.current) {
+        // 收起过程后可能已回到底部，但 scrollTop 没变，不会触发 scroll。
+        // 只在真正贴底时恢复跟随，不能把仍在上方阅读的人拉走。
+        if (distance <= 1) handleMessageListScroll();
+      } else if (distance > 1) {
         list.scrollTo({ top: list.scrollHeight, behavior: "instant" });
       }
     });
     observer.observe(scrollContentElement);
     observer.observe(list);
     return () => observer.disconnect();
-  }, [scrollContentElement]);
+  }, [scrollContentElement, handleMessageListScroll]);
 
   return {
     pendingNewMessages,

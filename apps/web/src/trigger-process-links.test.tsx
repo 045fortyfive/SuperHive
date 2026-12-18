@@ -117,10 +117,14 @@ function setup(
       selectedMessageIds: new Set(),
       toggleMessageSelected: vi.fn(),
     } as unknown as Props["share"],
-    composer: { textareaRef: { current: null } } as Props["composer"],
+    composer: {
+      textareaRef: { current: null },
+      answerQuestion: vi.fn(),
+    } as unknown as Props["composer"],
     actions: {
       pendingAnswers: new Set(),
       cancelInvocation: vi.fn(),
+      submitChoice: vi.fn(),
     } as unknown as Props["actions"],
     messages,
     messagesLoaded: true,
@@ -454,6 +458,42 @@ describe("底部「等你回答」卡片 → 具体那条提问", () => {
     expect(card.dataset.activityId).toBe("task");
     expect(view.container.querySelector(".thinking-card")).toBeNull();
     expect(view.container.querySelector('[data-message-id="question"] .invocation-row')).toBeNull();
+  });
+
+  it("只撤回派活后，提问仍可选答，但不再暴露原调用详情", () => {
+    const choice = {
+      ...asked,
+      question: {
+        options: [
+          { key: "A", label: "迁移" },
+          { key: "B", label: "跳过" },
+        ],
+        multiple: false,
+      },
+    };
+    const { view, props } = setup(
+      [{ ...question, deletedAt: at, content: "" }, choice],
+      [{ ...waiting, questionMessageId: choice.id }],
+    );
+    fireEvent.click(screen.getByRole("button", { name: /迁移/ }));
+    expect(props.actions.submitChoice).toHaveBeenCalledWith(choice, ["A"], undefined);
+    expect(view.container.querySelector(".thinking-card")).toBeNull();
+    expect(screen.queryByRole("button", { name: /查看调用详情/ })).toBeNull();
+    expect(screen.queryByText("已通过文字回答或已停止等待")).toBeNull();
+  });
+
+  it("重连只载入提问且派活已撤回时，仍可以文字回答，已收回的提问除外", () => {
+    const task = { ...waiting, messageRecalled: true, questionMessageId: asked.id, finishedAt: at };
+    const { view, props } = setup([asked], [task]);
+    fireEvent.click(screen.getByRole("button", { name: "回答 worker 的提问" }));
+    expect(props.composer.answerQuestion).toHaveBeenCalledWith(asked);
+    expect(view.container.querySelector("article.awaiting")?.getAttribute("data-activity-id")).toBe(
+      task.id,
+    );
+    expect(screen.queryByRole("button", { name: /查看调用详情/ })).toBeNull();
+    view.unmount();
+    setup([{ ...asked, withdrawn: { reason: "已解决", at } }], [task]);
+    expect(screen.queryByRole("button", { name: "回答 worker 的提问" })).toBeNull();
   });
 
   it("同一次调用多次提问时只让对应的那一条可回答", () => {

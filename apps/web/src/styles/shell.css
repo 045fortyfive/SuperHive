@@ -1717,8 +1717,18 @@
   font-weight: var(--weight-semibold);
 }
 
-.btn.member-details-toggle {
-  margin-left: auto;
+.member-summary {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  margin-inline: 8px;
+  border-bottom: 1px solid var(--chat-line);
+}
+
+.member-summary .member-section {
+  padding: 0;
 }
 
 .member-list[data-details] .member-limit {
@@ -1853,10 +1863,6 @@ div.member[role="button"] {
 @media (hover: none) {
   .btn.member-details-toggle {
     --btn-height: 36px;
-  }
-
-  .member-section:first-child {
-    padding-block: 4px;
   }
 
   .member-list:not([data-details]) .member-info {

@@ -97,8 +97,9 @@ export const attentionLabels = localized((): Record<AttentionKind, string> => ({
 
 /** 仍在进行或需要处理的调用（不含完成未看）属于哪一类；不需要处理时返回 undefined */
 export function attentionKind(invocation: Invocation): AttentionKind | undefined {
-  if (invocation.messageRecalled) return undefined;
+  // 只撤回派活消息后，仍在等待的提问有独立的消息和跳转目标。
   if (invocation.status === "waiting_human") return "question";
+  if (invocation.messageRecalled) return undefined;
   if (invocation.resolution) return undefined;
   if (needsDecision(invocation)) return "decide";
   switch (invocation.status) {

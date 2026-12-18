@@ -47,6 +47,40 @@ function setup() {
   return { result, list, box, scrollTo, content };
 }
 
+describe("展开和收起过程", () => {
+  it("收起时 scrollTop 不变也能恢复贴底，继续跟随新回复", () => {
+    const { result, box, scrollTo } = setup();
+    act(() => result.current.releaseBottomPin());
+    box.scrollHeight += 280;
+    act(() => resize([], {} as ResizeObserver));
+    expect(scrollTo).not.toHaveBeenCalled();
+    box.scrollHeight -= 280;
+    act(() => resize([], {} as ResizeObserver));
+    expect(result.current.nearBottomRef.current).toBe(true);
+    box.scrollHeight += 81;
+    act(() => resize([], {} as ResizeObserver));
+    expect(box.scrollTop).toBe(681);
+  });
+
+  it("展开时上翻，收起后即使距底部不足 120px 也不抢阅读位置", () => {
+    const { result, box, scrollTo } = setup();
+    act(() => result.current.releaseBottomPin());
+    box.scrollHeight += 46;
+    box.scrollTop -= 60;
+    act(() => result.current.handleMessageListScroll());
+    expect(result.current.nearBottomRef.current).toBe(false);
+    box.scrollHeight -= 46;
+    act(() => resize([], {} as ResizeObserver));
+    box.scrollHeight += 118;
+    act(() => resize([], {} as ResizeObserver));
+    expect(scrollTo).not.toHaveBeenCalled();
+    expect(box.scrollTop).toBe(540);
+    box.scrollTop = box.scrollHeight - box.clientHeight;
+    act(() => result.current.handleMessageListScroll());
+    expect(result.current.nearBottomRef.current).toBe(true);
+  });
+});
+
 describe("列表自己变矮（输入框上方的胶囊冒出来、输入框变高）", () => {
   it("贴底时照常贴底：最后一条不被压到下面", () => {
     const { list, box, scrollTo, content } = setup();

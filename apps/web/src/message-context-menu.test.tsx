@@ -541,6 +541,49 @@ describe("头像左击", () => {
 });
 
 describe("执行中卡片的右键菜单", () => {
+  it.each([
+    { status: "waiting_human", messageRecalled: false, finishedAt: undefined, canStop: false },
+    { status: "running", messageRecalled: true, finishedAt: undefined, canStop: false },
+    { status: "waiting_human", messageRecalled: false, finishedAt: at, canStop: true },
+  ] as const)(
+    "访客停止整轮按全部调用判断，同伴为 %o",
+    ({ status, messageRecalled, finishedAt, canStop }) => {
+      const own = { ...finished, status: "running" as const, replyMessageId: undefined };
+      const other = {
+        ...own,
+        id: "other",
+        messageId: "another",
+        requesterName: "Bob",
+        status,
+        messageRecalled,
+        finishedAt,
+      };
+      const { props } = makeProps([question], {
+        guest: { allowAgents: true } as GuestAccess,
+        isOwner: false,
+        invocationList: [own, other],
+      });
+      render(<Harness props={props} />);
+      const card = document.querySelector<HTMLElement>(".thinking-card")!;
+      fireEvent.contextMenu(card);
+      expect(menuLabels().includes("停止这一轮")).toBe(canStop);
+    },
+  );
+
+  it("只读时失败调用不能忽略，过程卡菜单只保留跳转", () => {
+    const { props } = makeProps([question], {
+      readOnly: true,
+      invocationList: [
+        { ...finished, status: "running", replyMessageId: undefined },
+        { ...finished, id: "failed", status: "failed", replyMessageId: undefined },
+      ],
+    });
+    render(<Harness props={props} />);
+    expect(screen.queryByRole("button", { name: /忽略/ })).toBeNull();
+    fireEvent.contextMenu(document.querySelector<HTMLElement>(".thinking-card")!);
+    expect(menuLabels()).toEqual(["跳到在处理的 #1"]);
+  });
+
   it("跳回在处理的消息、@ 它、停止这一轮", () => {
     const running = { ...finished, status: "running" as const, replyMessageId: undefined };
     const { props, jump, actions, composer } = makeProps([question], {

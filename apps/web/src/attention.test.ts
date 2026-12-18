@@ -96,6 +96,16 @@ describe("attention targets", () => {
     expect(attentionTarget(resumed, []).messageId).toBe(recorded.messageId);
   });
 
+  it("still jumps to a pending question after recall of the trigger alone", () => {
+    const task = call("rec", "waiting_human", {
+      messageRecalled: true,
+      questionMessageId: "q-7",
+      questionSeq: 7,
+    });
+    expect(attentionTarget(task, [])).toMatchObject({ messageId: "q-7", messageSeq: 7 });
+    expect(attentionKind({ ...task, status: "failed" })).toBeUndefined();
+  });
+
   it("keeps approval and decision actions on the trigger and unseen on the result", () => {
     for (const status of ["blocked", "failed", "timed_out"] as const) {
       const invocation = call(status, status, { replyMessageId: "result" });

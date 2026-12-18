@@ -365,6 +365,26 @@ export function SidePanel({
             </div>
           ) : (
             <>
+              {rows.length > 0 && (
+                <div className="member-summary">
+                  <h3 className="member-section">
+                    {activeCount ? t("当前任务") : t("在线成员")}
+                    <span>{activeCount || online.length}</span>
+                  </h3>
+                  {hasDetails && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="member-details-toggle"
+                      aria-controls="side-panel-members"
+                      aria-expanded={showDetails}
+                      onClick={() => setShowDetails((value) => !value)}
+                    >
+                      {showDetails ? t("收起详情") : t("显示详情")}
+                    </Button>
+                  )}
+                </div>
+              )}
               <div
                 className="member-list"
                 data-details={showDetails || undefined}
@@ -380,35 +400,17 @@ export function SidePanel({
                     context && limit && context.contextTokens >= limit * 0.8
                       ? Math.round((100 * context.contextTokens) / limit)
                       : undefined;
-                  const header =
-                    index === 0 && active
-                      ? t("当前任务")
-                      : index === activeCount
-                        ? activeCount
-                          ? t("其他在线成员")
-                          : t("在线成员")
-                        : undefined;
                   const activate = () => {
-                    closeMobilePanel(false);
+                    // 提及会聚焦输入框。跳到任务时则把键盘焦点还给打开抽屉的按钮。
+                    closeMobilePanel(Boolean(task) && mobilePanel === "members");
                     if (task) openAgentTask(participant.username);
                     else appendMention(participant.username);
                   };
                   return (
                     <Fragment key={participant.id}>
-                      {header && (
+                      {activeCount > 0 && index === activeCount && (
                         <h3 className="member-section">
-                          {header} <span>{active ? activeCount : online.length - activeCount}</span>
-                          {index === 0 && hasDetails && (
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              className="member-details-toggle"
-                              aria-expanded={showDetails}
-                              onClick={() => setShowDetails((value) => !value)}
-                            >
-                              {showDetails ? t("收起详情") : t("显示详情")}
-                            </Button>
-                          )}
+                          {t("其他在线成员")} <span>{online.length - activeCount}</span>
                         </h3>
                       )}
                       <div

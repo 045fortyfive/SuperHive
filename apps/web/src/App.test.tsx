@@ -963,6 +963,8 @@ describe("App mention autocomplete", () => {
     act(() => snapshot([busy, self, recent, offline, offlineRecent]));
     expect(memberNames()).toEqual(["alpha", "zulu", "Alice", "offline-new", "offline-old"]);
     const details = screen.getByRole("button", { name: "显示详情" });
+    expect(document.querySelector(".member-list")?.contains(details)).toBe(false);
+    expect(details.getAttribute("aria-controls")).toBe("side-panel-members");
     fireEvent.click(details);
     expect(details.getAttribute("aria-expanded")).toBe("true");
     expect(document.querySelector(".member-list")?.getAttribute("data-details")).toBe("true");
@@ -6303,6 +6305,15 @@ describe("App mention autocomplete", () => {
         ),
       ).toBeTruthy(),
     );
+
+    // 在成员抽屉里键盘跳回提问，抽屉关闭后焦点不能落在 body。
+    const trigger = screen.getByRole("button", { name: "打开成员列表" });
+    await user.click(trigger);
+    expect(document.querySelector(".members-panel.mobile-open")).toBeTruthy();
+    row.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    expect(document.querySelector(".members-panel.mobile-open")).toBeNull();
   });
 
   it("only counts the agent's tasks in this room: a namesake busy in another room stays idle here", async () => {

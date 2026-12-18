@@ -466,12 +466,8 @@ export function MessageList({
     const inlineIds = new Set<string>();
     const waitingOnQuestion = new Set<string>();
     for (const item of invocations.values()) {
-      if (
-        item.roomId !== currentRoomId ||
-        item.messageRecalled ||
-        recalledMessageIds.has(item.messageId)
-      )
-        continue;
+      if (item.roomId !== currentRoomId) continue;
+      const recalled = item.messageRecalled || recalledMessageIds.has(item.messageId);
       if (item.status === "waiting_human") {
         const asked = questionOf(item, messages);
         if (
@@ -480,14 +476,17 @@ export function MessageList({
           rendered.has(asked.id) &&
           waitingInvocationForQuestion(asked, [item])
         ) {
+          // 「只撤回」派活消息不收回提问。仍可答题，但原调用只在撤回处显示精简状态。
           questions.set(asked.id, item);
+          if (recalled) continue;
           waitingOnQuestion.add(item.id);
           inlineIds.add(item.id);
           continue;
         }
       }
       // 合批时每条消息自己的详情和跳转仍要能打开。
-      if (showsLiveCard(item) && cardHostOf.get(item.id) === item.messageId) inlineIds.add(item.id);
+      if (!recalled && showsLiveCard(item) && cardHostOf.get(item.id) === item.messageId)
+        inlineIds.add(item.id);
     }
     return { questions, inlineIds, waitingOnQuestion };
   }, [timeline, invocations, currentRoomId, recalledMessageIds, messages, cardHostOf]);
@@ -581,11 +580,12 @@ export function MessageList({
         }
         onContextMenu={(event) => {
           if (keepsNativeContextMenu(event)) return;
-          const live = batch.filter(canCancelInvocation);
+          // 卡片只展示可见的合批消息，停止会影响同轮还在等待或已撤回的调用。
+          const live = batch.find(canCancelInvocation);
           const stoppable =
             !readOnly &&
-            live.length > 0 &&
-            (!guest || guestCanStopTurn(invocation, batch, username));
+            live &&
+            (isOwner || guestCanStopTurn(live, invocations.values(), username));
           event.preventDefault();
           openContextMenu({
             ...contextMenuPoint(event),
@@ -601,12 +601,13 @@ export function MessageList({
                   }
                 : undefined,
               mention:
+                !readOnly &&
                 canMentionAgents &&
                 invocation.agentName.toLocaleLowerCase() !== username.toLocaleLowerCase()
                   ? () => composer.appendMention(invocation.agentName)
                   : undefined,
               copySelection: (text) => void actions.copyPlainText(text),
-              stop: stoppable ? () => actions.cancelInvocation(live[0]!) : undefined,
+              stop: stoppable ? () => actions.cancelInvocation(live) : undefined,
             }),
           });
         }}
@@ -694,7 +695,11 @@ export function MessageList({
             processCardOf={processCardOf}
             invocationRow={renderInvocations(remaining, false, Boolean(message.deletedAt))}
             pendingQuestion={pendingQuestion}
-            questionActions={pendingQuestion && renderInvocations([pendingQuestion], true)}
+            questionActions={
+              pendingQuestion &&
+              waitingOnQuestion.has(pendingQuestion.id) &&
+              renderInvocations([pendingQuestion], true)
+            }
             replyTarget={replyTargetOf(message)}
             replySource={message.deletedAt ? undefined : invocationByReply.get(message.id)}
             quoteState={quoteStateOf(message)}
