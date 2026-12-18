@@ -150,9 +150,11 @@ describe("feedback dialog", () => {
         status: "running",
       },
     ] as unknown as LocalAgentsState["agents"];
+    // 预览包含真实的 Git 提交号，示例值选用十六进制以外的字符，避免误报。
+    const sampleToken = "xyz";
     local.logs = vi.fn(async () => [
       "[hive] 已加入 #private-room",
-      "OpenCode 意外退出（code=1）：ERROR Unrecognized flag: --cwd token=abc /Users/alice/x",
+      `OpenCode 意外退出（code=1）：ERROR Unrecognized flag: --cwd token=${sampleToken} /Users/alice/x`,
     ]);
     local.agentClis = vi.fn(async () => ({
       tools: [
@@ -226,7 +228,9 @@ describe("feedback dialog", () => {
     expect(preview).toContain("#[room]");
     expect(preview).toContain("Node: 22.11.0");
     expect(preview).toContain("rd-opencode · OpenCode 1.0.3 · 失败 · 第 3 次执行");
-    expect(preview).not.toMatch(/private-room|alice|abc/);
+    expect(preview).not.toMatch(/private-room|alice/);
+    expect(preview).not.toContain(sampleToken);
+    expect(preview).toContain("token=[redacted]");
 
     fireEvent.click(screen.getByRole("button", { name: "返回编辑" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "Agent 日志（最后 40 行，已脱敏）" }));
