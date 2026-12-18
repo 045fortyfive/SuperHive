@@ -1,0 +1,149 @@
+---
+import type { Device } from "./collab-scenes";
+
+interface Props {
+  kind: Device | "room";
+}
+const { kind } = Astro.props;
+---
+
+<svg
+  class="device"
+  viewBox="0 0 144 136"
+  aria-hidden="true"
+  stroke-linejoin="round"
+  stroke-linecap="round"
+>
+  {
+    kind === "room" && (
+      <>
+        <path class="shadow" d="m9 97 63-33 63 33-63 35z" />
+        {/* 叠放的三层蜂房，顶面沿用 SuperHive 的双六边形标识 */}
+        {[38, 19, 0].map((dy) => (
+          <g transform={`translate(0 ${dy})`}>
+            <path class="body" d="M15 41 72 10l57 31v15L72 87 15 56Z" />
+            <path class="shade" d="m72 72 57-31v15L72 87Z" />
+            <path class:list={[dy === 0 ? "cap" : "body"]} d="m15 41 57-31 57 31-57 31Z" />
+            <path class="vents" d="M102 61v4m5-7v4m5-7v4m5-6.5v4" />
+            <path class="led" d="m26 54 8 4" />
+          </g>
+        ))}
+        <g transform="translate(72 41) scale(1 .56)" class="seal">
+          <path d="m0-31 27 15.5v31L0 31l-27-15.5v-31ZM0-17l15 8.5v17L0 17l-15-8.5v-17Z" />
+          <circle r="3" />
+        </g>
+      </>
+    )
+  }
+  {
+    kind === "laptop" && (
+      <>
+        <path class="shadow" d="m6 93 44-26 85 39-47 28Z" />
+        <path class="shade" d="M45 15q0-3 3-4l4-2q2-1 4 0l76 38q3 1 3 5v50l-6 4Z" />
+        <path class="body" d="M45 15q0-4 4-2l77 38q3 1.5 3 5v50L45 65Z" />
+        <path class="screen" d="m51 20 72 36v42L51 62Z" />
+        <path class="shade" d="M7 87v5l83 40 45-26v-5L52 61Z" />
+        <path class="body" d="m7 87 41-23 86 38-44 25Z" />
+        <g transform="matrix(1 .48 -1 .56 49 68)" class="keys">
+          {[0, 5, 10, 15].map((y) => (
+            <path d={`M3 ${y}h68`} />
+          ))}
+          <rect x="25" y="19" width="22" height="7" />
+        </g>
+        <path class="prompt" d="m60 36 5 7-5 2m10 5 10 5" />
+        <path class="code" d="m60 55 17 8m5 3 30 15" />
+      </>
+    )
+  }
+  {
+    kind === "desktop" && (
+      <>
+        <path class="shadow" d="m6 85 53-30 80 38-50 34Z" />
+        <path class="body" d="m17 33 31-18 18 9v61l-31 18-18-9Z" />
+        <path class="shade" d="M35 103V42l31-18v61Z" />
+        <path class="vents" d="m17 33 18 9M23 82l6 3m-6 2 6 3" />
+        <path class="led" d="m23 47 5 2.5" />
+        <path class="body" d="M58 96 78 85l37 18-20 12-37-18Zm16-4V72l19 9v21Z" />
+        <path class="shade" d="M93 102V81l6-3v20ZM46 12l6-3 84 41v56l-6 3Z" />
+        <path class="body" d="M46 12 130 53v56L46 68Z" />
+        <path class="screen" d="M51 19 125 56v45L51 64Z" />
+        <path class="code" d="m60 32 27 14m-27-6 14 7m6 3 28 14m-48-16 9 5m5 2.5 15 7.5" />
+        <path class="prompt" d="m60 57 17 8" />
+        <path class="body" d="m32 106 14-8 45 22-14 8Z" />
+        <path class="keys" d="m45 103 37 18m-42-15 37 18" />
+      </>
+    )
+  }
+  {
+    kind === "phone" && (
+      <>
+        <path class="shadow" d="m22 113 60-31 41 20-53 30Z" />
+        <path class="shade" d="M37 40q0-8 6-12l45-23q5-2 10 1l6 3v87l-54 32-9-5q-4-2-4-8Z" />
+        <path class="body" d="M46 44q0-8 7-12l44-23q10-5 10 5v77q0 8-7 12l-45 24q-9 4-9-6Z" />
+        <path class="screen" d="m52 44 49-26v75l-49 26Z" />
+        <path class="vents" d="m70 28 12-6m-10 89 10-5" />
+        <g transform="matrix(1 -.53 0 1 56 59)">
+          <path class="cap" d="M0 0h35v21H9l-7 6v-6H0Z" />
+          <path class="ink" d="M7 7h22M7 13h14" />
+          <path class="body" d="M14 32h28v15h-2v5l-5-5H14Z" />
+          <path class="vents" d="M21 39h14" />
+        </g>
+      </>
+    )
+  }
+</svg>
+
+<style>
+  .device {
+    display: block;
+    width: 100%;
+    fill: none;
+    stroke: var(--hl-text);
+    stroke-width: 1.9;
+  }
+  .shadow {
+    fill: var(--hl-line);
+    stroke: none;
+  }
+  .body {
+    fill: var(--hl-raised);
+  }
+  .shade {
+    fill: color-mix(in srgb, var(--hl-text) 22%, var(--hl-surface));
+  }
+  .screen {
+    fill: var(--hl-bg);
+  }
+  .keys {
+    stroke-width: 1.5;
+    stroke-dasharray: 3 3;
+    fill: var(--hl-surface);
+  }
+  .cap {
+    fill: var(--cm-gold);
+    stroke: var(--hl-text);
+  }
+  .seal,
+  .ink {
+    stroke: var(--cm-ink);
+    stroke-width: 3.5;
+  }
+  .ink {
+    stroke-width: 2;
+  }
+  .seal circle {
+    fill: var(--cm-ink);
+  }
+  .led,
+  .prompt {
+    stroke: var(--cm-accent);
+    stroke-width: 3.5;
+  }
+  .vents,
+  .code {
+    stroke-width: 2.5;
+  }
+  .code {
+    stroke: var(--hl-muted);
+  }
+</style>
