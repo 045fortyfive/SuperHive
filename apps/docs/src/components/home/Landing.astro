@@ -1,6 +1,7 @@
 ---
 // 文档站首页：首屏实景窗口 + 8 段滚动叙事。只在中英两个首页用（index.mdx 引入），其它文档页不受影响。
-// 动效全部是渐进增强：没有 JS 时内容完整可读；减少动态效果时不漂浮、不逐字上色、不倾斜。
+// 动效全部是渐进增强：没有 JS 时内容完整可读；减少动态效果时不逐字上色、不倾斜。
+import HiveMark from "../../assets/hive-mark.svg";
 import CollabModel from "../CollabModel.astro";
 import { collabScenes } from "../collab-scenes";
 import { localePath, pageLang } from "../i18n";
@@ -24,17 +25,13 @@ const shot = (name: string, theme: "dark" | "light") => {
     srcset: [960, 1600, 2400].map((w) => `${media(`${stem}.${w}.webp`)} ${w}w`).join(", "),
   };
 };
-// 同一个标识在页面里出现多次（词云、手机网格各一份），渐变 id 加后缀；否则隐藏的那份会让另一份的渐变失效
 const dark = shot("studio", "dark");
 const light = shot("studio", "light");
 const group = { dark: shot("feishu-group", "dark"), light: shot("feishu-group", "light") };
 const logoSvg = (runtime: (typeof runtimes)[number], suffix: string) =>
   runtime.svg.replaceAll(`hl-${runtime.id}-`, `hl-${runtime.id}-${suffix}-`);
-/** 「N 种 Agent 运行时」：一个标识对应几种运行时（editions）就算几种，Qoder 国际版、国内版算两种 */
-const runtimeCount = runtimes.reduce(
-  (sum, runtime) => sum + ("editions" in runtime ? runtime.editions : 1),
-  0,
-);
+// 六边形沿阅读顺序排成 3、4、5、4、3 格，中间留给站点标识。
+const cells = [...runtimes.slice(0, 9), null, ...runtimes.slice(9)];
 const link = (key: string) =>
   projectLinks.find((item) =>
     key === "npm" ? item.href.includes("npmjs") : item.href.endsWith(`/${key}`),
@@ -57,110 +54,6 @@ const statementUnits =
 
 const statementWords = statementUnits.filter((unit) => !/^\s+$/.test(unit)).length;
 let wordIndex = 0;
-
-// 固定种子的伪随机数，构建结果稳定；词云和背景蜂巢各用一串，改了词云不会挪动蜂巢
-const seeded = (start: number) => {
-  let seed = start;
-  return () => {
-    seed = (seed * 1664525 + 1013904223) % 4294967296;
-    return seed / 4294967296;
-  };
-};
-
-// 词云：运行时列表里的标识全放上，和能力名一起排成几行，每行两个运行时（单数时有一行一个）。
-// 行是上下互不重叠的横条，项在行里用 flex 排开、之间留随机宽度的空隙，上下随机靠上、居中或靠下，
-// 所以不会互相盖住，也不会伸出词云。词云窄时放不下全部能力名：每行先放一个，屏幕更宽时每行再加一个、
-// 再把剩下的加上（hl-term-wide / hl-term-wider，宽度见 landing.css）。
-// 按字数估宽度（单位 rem，按最大字号算），长的和短的凑进同一行，最宽的一行在最窄的词云里也放得下。
-const cloudRand = seeded(20261123);
-const pick = <T,>(items: readonly T[]) => items[Math.floor(cloudRand() * items.length)];
-const shuffle = <T,>(items: T[]) => {
-  for (let index = items.length - 1; index > 0; index -= 1) {
-    const swap = Math.floor(cloudRand() * (index + 1));
-    [items[index], items[swap]] = [items[swap], items[index]];
-  }
-  return items;
-};
-/** 胶囊：字 + 标识 + 间距 + 内边距和边框 */
-const runtimeWidth = (name: string) => name.length * 0.52 + 3.3;
-const TERM_SIZES = [0.95, 0.8, 0.72];
-/** 等宽字体里西文字母半个字宽多一点，中文一个字宽 */
-const termWidth = (term: string, tier: number) =>
-  [...term].reduce((width, char) => width + (/[\u2e80-\uffff]/.test(char) ? 1 : 0.6), 0) *
-  TERM_SIZES[tier];
-
-type CloudItem =
-  | { kind: "runtime"; runtime: (typeof runtimes)[number] }
-  | { kind: "term"; term: string; tier: number; reveal: "always" | "wide" | "wider" };
-const cloudRows = Array.from({ length: Math.ceil(runtimes.length / 2) }, () => ({
-  width: 0,
-  items: [] as CloudItem[],
-}));
-/** 从宽到窄，每个放进眼下最窄、还有空位的一行 */
-const fill = (entries: { item: CloudItem; width: number }[], perRow: number) => {
-  const counts = new Map(cloudRows.map((row) => [row, 0]));
-  for (const entry of [...entries].sort((a, b) => b.width - a.width)) {
-    const row = cloudRows
-      .filter((candidate) => counts.get(candidate)! < perRow)
-      .reduce((narrowest, candidate) =>
-        candidate.width < narrowest.width ? candidate : narrowest,
-      );
-    row.items.push(entry.item);
-    row.width += entry.width;
-    counts.set(row, counts.get(row)! + 1);
-  }
-};
-fill(
-  runtimes.map((runtime) => ({
-    item: { kind: "runtime", runtime },
-    width: runtimeWidth(runtime.name),
-  })),
-  2,
-);
-const rowCount = cloudRows.length;
-(["always", "wide", "wider"] as const).forEach((reveal, round) => {
-  const terms = s.agents.terms.slice(
-    round * rowCount,
-    round === 2 ? undefined : (round + 1) * rowCount,
-  );
-  fill(
-    terms.map((term, index) => {
-      const tier = (round * rowCount + index) % 3;
-      return { item: { kind: "term", term, tier, reveal }, width: termWidth(term, tier) };
-    }),
-    round === 2 ? Infinity : 1,
-  );
-});
-const cloud = shuffle(cloudRows).map((row, rowIndex) => {
-  // 视差：同一行的深度差不多，上面的行比下面的动得多一点；相邻两行之间差得少，滚动时行和行不会撞上
-  const depth = 1.3 - (0.6 * rowIndex) / Math.max(1, rowCount - 1);
-  const items = shuffle(row.items).map((item) => ({
-    ...item,
-    style: [
-      `--align:${pick(["flex-start", "center", "flex-end"])}`,
-      `--d:${(depth + (cloudRand() - 0.5) * 0.04).toFixed(2)}`,
-      `--dur:${(6 + cloudRand() * 6).toFixed(1)}s`,
-      `--delay:${(-cloudRand() * 10).toFixed(1)}s`,
-    ].join(";"),
-  }));
-  // 项和项之间、两头的空隙按随机比例分掉这一行剩下的宽度
-  const gaps = Array.from({ length: items.length + 1 }, () =>
-    (0.25 + cloudRand() * 1.5).toFixed(2),
-  );
-  return { items, gaps };
-});
-const marqueeRows = [s.agents.terms.slice(0, 12), s.agents.terms.slice(12)];
-
-// 背景蜂巢：几格六边形按固定节奏轮流亮起
-const hiveRand = seeded(20261123);
-const hiveCells = Array.from({ length: 14 }, (_, index) => ({
-  x: (4 + hiveRand() * 92).toFixed(1),
-  y: (6 + hiveRand() * 84).toFixed(1),
-  size: (2.4 + hiveRand() * 3.2).toFixed(2),
-  delay: -(hiveRand() * 8).toFixed(1),
-  dur: (5 + hiveRand() * 5).toFixed(1),
-  warm: index % 3 === 1,
-}));
 ---
 
 <div class="hl not-content" data-hl>
@@ -169,7 +62,7 @@ const hiveCells = Array.from({ length: 14 }, (_, index) => ({
   </script>
   <div class="hl-progress" aria-hidden="true"><span data-hl-progress></span></div>
 
-  <!-- 右侧分段刻度：当前段拉长并用品牌渐变，悬停或聚焦时在左边浮出段落名 -->
+  <!-- 右侧分段刻度：当前段拉长并用强调色，悬停或聚焦时在左边浮出段落名 -->
   <nav class="hl-rail" aria-label={t.nav}>
     <ol>
       {
@@ -192,7 +85,6 @@ const hiveCells = Array.from({ length: 14 }, (_, index) => ({
 
   <!-- 首屏 -->
   <section class="hl-hero" aria-labelledby="_top">
-    <div class="hl-hero-glow" aria-hidden="true"></div>
     <div class="hl-hero-copy">
       <p class="hl-eyebrow">
         <span class="hl-eyebrow-dot" aria-hidden="true"></span>
@@ -200,7 +92,7 @@ const hiveCells = Array.from({ length: 14 }, (_, index) => ({
       </p>
       <h1 id="_top" data-page-title>
         <span class="hl-lead">{t.hero.titleLead}</span>
-        <span class="hl-grad" data-text={t.hero.titleRest}
+        <span class="hl-title"
           >{t.hero.titleRest}<span class="hl-caret" aria-hidden="true"></span></span
         >
       </h1>
@@ -270,16 +162,7 @@ const hiveCells = Array.from({ length: 14 }, (_, index) => ({
 
   <!-- 一句话：滚动时逐字上色 -->
   <section class="hl-statement" aria-label={t.statement.label} data-hl-statement>
-    <div class="hl-hive" aria-hidden="true">
-      {
-        hiveCells.map((cell) => (
-          <span
-            class:list={{ "is-warm": cell.warm }}
-            style={`--x:${cell.x}%;--y:${cell.y}%;--s:${cell.size}rem;--delay:${cell.delay}s;--dur:${cell.dur}s`}
-          />
-        ))
-      }
-    </div>
+    <div class="hl-hive" aria-hidden="true"></div>
     <div class="hl-statement-inner">
       <p class="hl-statement-text" style={`--step:${Math.round(1300 / statementWords)}ms`}>
         {
@@ -324,80 +207,66 @@ const hiveCells = Array.from({ length: 14 }, (_, index) => ({
   </section>
 
   <!-- 03 运行时 -->
-  <section
-    class="hl-section hl-agents"
-    id="agents"
-    aria-labelledby="agents-title"
-    data-hl-cloud-section
-  >
-    <div class="hl-cloud" aria-label={s.agents.cloudLabel} role="group" data-hl-cloud>
-      {
-        cloud.map((row) => (
-          <div class="hl-cloud-row">
-            <span class="hl-cloud-gap" style={`--g:${row.gaps[0]}`} />
-            {row.items.map((item, index) => (
-              <Fragment>
-                {item.kind === "runtime" ? (
-                  <span class="hl-cloud-item hl-cloud-runtime" style={item.style}>
-                    <span class="hl-logo" set:html={logoSvg(item.runtime, "cloud")} />
-                    {item.runtime.name}
-                  </span>
-                ) : (
-                  <span
-                    class:list={[
-                      "hl-cloud-item",
-                      "hl-cloud-term",
-                      `hl-tier-${item.tier}`,
-                      item.reveal !== "always" && `hl-term-${item.reveal}`,
-                    ]}
-                    style={item.style}
-                  >
-                    {item.term}
-                  </span>
-                )}
-                <span class="hl-cloud-gap" style={`--g:${row.gaps[index + 1]}`} />
-              </Fragment>
-            ))}
-          </div>
-        ))
-      }
-    </div>
-    <div class="hl-inner hl-agents-copy">
-      <p class="hl-kicker">
-        <span class="hl-kicker-mark" aria-hidden="true"></span>{s.agents.label}
-      </p>
-      <h2 class="hl-h2" id="agents-title">
-        <span class="hl-lead">{s.agents.head.lead}</span>
-        <span class="hl-rest">{s.agents.head.rest}</span>
-      </h2>
-      <p class="hl-body">{s.agents.intro}</p>
-      <p class="hl-stat">
-        <span class="hl-stat-num hl-grad">{runtimeCount}</span>
-        <span class="hl-stat-unit">{s.agents.countUnit}</span>
-      </p>
-      <ul class="hl-runtime-grid">
+  <section class="hl-section hl-agents" id="agents" aria-labelledby="agents-title">
+    <div class="hl-inner">
+      <div class="hl-agents-copy">
+        <p class="hl-kicker">
+          <span class="hl-kicker-mark" aria-hidden="true"></span>
+          {runtimes.length}
+          {s.agents.countUnit}
+        </p>
+        <h2 class="hl-h2" id="agents-title">
+          <span class="hl-lead">{s.agents.head.lead}</span>
+          <span class="hl-rest">{s.agents.head.rest}</span>
+        </h2>
+        <p class="hl-body">{s.agents.intro}</p>
+        <a class="hl-more" href={to("guides/agents/")}
+          >{s.agents.more} <span aria-hidden="true">→</span></a
+        >
+      </div>
+      <ul class="hl-comb" aria-label={s.agents.label} translate="no">
         {
-          runtimes.map((runtime) => (
-            <li>
-              <span class="hl-logo" set:html={logoSvg(runtime, "grid")} />
-              {runtime.name}
+          cells.map((runtime) => (
+            <li
+              class:list={["hl-cell", { "hl-core": !runtime }]}
+              aria-hidden={!runtime || undefined}
+            >
+              <svg class="hl-hex" aria-hidden="true" viewBox="0 0 100 116">
+                <path
+                  d="M46 3Q50 .7 54 3L95 26.7Q99 29 99 33.6V82.4Q99 87 95 89.3L54 113Q50 115.3 46 113L5 89.3Q1 87 1 82.4V33.6Q1 29 5 26.7Z"
+                  vector-effect="non-scaling-stroke"
+                />
+              </svg>
+              {runtime ? (
+                <>
+                  <span class="hl-logo" set:html={logoSvg(runtime, "comb")} />
+                  <span class="hl-name">
+                    {"short" in runtime ? (
+                      <>
+                        <span class="hl-full">{runtime.name}</span>
+                        <span class="hl-short" aria-hidden="true">
+                          {runtime.short}
+                        </span>
+                      </>
+                    ) : (
+                      runtime.name
+                    )}
+                    {runtime.id === "qoder" && <span class="hl-edition">{s.agents.global}</span>}
+                    {runtime.id === "qodercn" && <span class="hl-edition">{s.agents.cn}</span>}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span class="hl-logo">
+                    <HiveMark aria-hidden="true" />
+                  </span>
+                  <span class="hl-name">SuperHive</span>
+                </>
+              )}
             </li>
           ))
         }
       </ul>
-    </div>
-    <div class="hl-marquee" aria-hidden="true">
-      {
-        marqueeRows.map((row, index) => (
-          <div class:list={["hl-marquee-row", { "is-reverse": index === 1 }]}>
-            <div>
-              {[...row, ...row].map((term) => (
-                <span>{term}</span>
-              ))}
-            </div>
-          </div>
-        ))
-      }
     </div>
   </section>
 

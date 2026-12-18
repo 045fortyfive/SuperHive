@@ -42,8 +42,9 @@ interface Copy {
       intro: string;
       /** 种数在 Landing.astro 里按 runtime-logos.ts 的列表算，这里只写单位 */
       countUnit: string;
-      cloudLabel: string;
-      terms: string[];
+      global: string;
+      cn: string;
+      more: string;
     };
     permissions: {
       label: string;
@@ -148,33 +149,9 @@ export const landingText: Record<Lang, Copy> = {
         head: { lead: "主流编码 Agent，", rest: "都能拉进同一个房间。" },
         intro: "插话、停止、续接会话、权限审批，每种都专门对接。",
         countUnit: "种 Agent 运行时",
-        cloudLabel: "支持的运行时与协作能力",
-        terms: [
-          "派活",
-          "委派子任务",
-          "子任务回执",
-          "插话",
-          "停止",
-          "续接会话",
-          "提问卡片",
-          "工具审批",
-          "白板",
-          "进展",
-          "定时任务",
-          "故障单",
-          "自动派修",
-          "任务目录",
-          "成果预览",
-          "用量统计",
-          "断网重试",
-          "失败分类",
-          "飞书",
-          "微信",
-          "跨房间派活",
-          "消息搜索",
-          "规则提议",
-          "Hive MCP",
-        ],
+        global: "国际版",
+        cn: "国内版",
+        more: "查看接入指南",
       },
       permissions: {
         label: "权限与安全",
@@ -348,33 +325,9 @@ export const landingText: Record<Lang, Copy> = {
         head: { lead: "Your coding agents,", rest: "all in one room." },
         intro: "Steer, stop, resume and approve, with a dedicated integration for each.",
         countUnit: "agent runtimes",
-        cloudLabel: "Supported runtimes and collaboration features",
-        terms: [
-          "Assign",
-          "Delegate",
-          "Subtask receipts",
-          "Steer",
-          "Stop",
-          "Resume",
-          "Question cards",
-          "Tool approvals",
-          "Whiteboard",
-          "Progress",
-          "Schedules",
-          "Incidents",
-          "Auto-fix",
-          "Worktrees",
-          "Artifact preview",
-          "Usage",
-          "Network retry",
-          "Failure kinds",
-          "Feishu (Lark)",
-          "WeChat",
-          "Cross-room tasks",
-          "Message search",
-          "Rule proposals",
-          "Hive MCP",
-        ],
+        global: "Global",
+        cn: "China",
+        more: "Connect an agent",
       },
       permissions: {
         label: "Permissions",
