@@ -1,10 +1,11 @@
 ---
 import HiveMark from "../assets/hive-mark.svg";
 
-const { siteTitle, siteTitleHref } = Astro.locals.starlightRoute;
+const { id, siteTitle, siteTitleHref } = Astro.locals.starlightRoute;
+const isHome = id === "" || id === "en";
 ---
 
 <a href={siteTitleHref} class="site-title sl-flex">
   <HiveMark width={32} height={32} aria-hidden="true" focusable="false" />
-  <span translate="no">{siteTitle}</span>
+  <span translate="no">{isHome ? "SuperHive" : siteTitle}</span>
 </a>

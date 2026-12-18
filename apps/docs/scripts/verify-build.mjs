@@ -147,6 +147,11 @@ for (const [url, { filepath, dom }] of documents) {
   const schemas = dom('script[type="application/ld+json"]');
   check(schemas.length > 0, `${label}: missing structured data`);
   const isHome = url === homes[lang];
+  const headerTitle = isHome ? "SuperHive" : lang === "en" ? "SuperHive Docs" : "SuperHive 文档";
+  check(
+    dom("header .site-title").text().trim() === headerTitle,
+    `${label}: expected header brand "${headerTitle}"`,
+  );
   if (isHome) {
     // 蜂巢的两圈固定为 6 + 12 格，增减运行时时也要重新检查两种语言的排布。
     const cells = dom("#agents .hl-cell");
