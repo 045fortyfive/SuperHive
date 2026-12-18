@@ -258,14 +258,24 @@ describe("限时邀请与访客会话", () => {
     );
     worker.send({ ...first, quota });
     expect(await change("ready")).toMatchObject({ participant: { quota } });
+    const accepted = (e: ServerEvent) => e.type === "agent.quota.accepted";
+    expect(await worker.next(accepted)).toEqual({
+      type: "agent.quota.accepted",
+      requestId: first.requestId,
+    });
     expect(worker.events.some(request)).toBe(false);
     worker.send(await ask());
     expect(await change("failed")).toMatchObject({ participant: { quota } });
+    // 已结束的请求再次返回，不能得到确认或污染后续请求。
+    worker.send({ ...first, quota });
     const third = await ask();
     const recent = [{ ...quota[0], remaining: 32 }];
     worker.send({ type: "agent.quota", quota: recent });
     worker.send({ ...third, quota });
     expect(await change("ready")).toMatchObject({ participant: { quota: recent } });
+    for (const c of [owner, guest, peer, otherRoom]) {
+      expect(c.events.some(accepted)).toBe(false);
+    }
     for (const c of [guest, peer, otherRoom]) {
       expect(
         c.events.some(
@@ -276,6 +286,9 @@ describe("限时邀请与访客会话", () => {
       ).toBe(false);
     }
     worker.socket.close();
+    await worker.waitClosed();
+    // 空回答、重复结果、被正常上报抢先的结果都没有确认。
+    expect(worker.events.some(accepted)).toBe(false);
     await owner.next(
       (e) =>
         e.type === "presence.changed" &&

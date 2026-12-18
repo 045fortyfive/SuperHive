@@ -333,6 +333,7 @@ export type ServerEvent =
    */
   | { type: "agent.new-session"; requestId: string }
   | { type: "agent.quota.refresh"; requestId: string }
+  | { type: "agent.quota.accepted"; requestId: string }
   | { type: "invocation.updated"; invocation: Invocation }
   | { type: "presence.changed"; participant: Participant }
   | { type: "rooms.changed"; room: RoomSummary }

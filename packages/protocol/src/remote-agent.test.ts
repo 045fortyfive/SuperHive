@@ -46,6 +46,10 @@ describe("remote agent settings wire compatibility", () => {
     expect(clientEventSchema.safeParse({ ...refresh, agentId: "other" }).success).toBe(false);
     const query = { type: "agent.quota.refresh", requestId };
     expect(serverEventSchema.parse(query)).toEqual(query);
+    const accepted = { type: "agent.quota.accepted", requestId };
+    expect(serverEventSchema.parse(accepted)).toEqual(accepted);
+    expect(serverEventSchema.safeParse({ ...accepted, requestId: "invalid" }).success).toBe(false);
+    expect(clientEventSchema.safeParse(accepted).success).toBe(false);
     const result = { type: "agent.quota.result", requestId };
     expect(clientEventSchema.parse({ ...result, error: "private" })).toEqual(result);
     const window = { kind: "primary", remaining: 12, at: new Date().toISOString() };

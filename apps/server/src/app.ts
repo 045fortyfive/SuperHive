@@ -1329,7 +1329,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
 
   // 断线后的最后一份读数仅在内存里保留，按成员 ID 区分，同名跨房间或换服务不能继承。
   const lastQuotas = new Map<string, Pick<Participant, "roomId" | "provider" | "quota">>();
-  const quotaRequests = new BridgeRequests<Participant["quota"]>("agent.quota.refresh", 15_000);
+  const quotaRequests = new BridgeRequests<Extract<ClientEvent, { type: "agent.quota.result" }>>(
+    "agent.quota.refresh",
+    15_000,
+  );
 
   /** 只在向房主页面发送时附加。withAccess、HTTP 成员列表、给其它 Agent 的快照一律不带。 */
   function withQuota(member: Participant): Participant {
@@ -1374,19 +1377,18 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     target.quotaRefresh = "loading";
     notifyQuota(member);
     const previous = target.quota;
-    const quota = await quotaRequests
+    const result = await quotaRequests
       .request(target, (requestId) =>
         send(target.socket, { type: "agent.quota.refresh", requestId }),
       )
       .catch(() => undefined);
     if (!connections.has(target) || target.participant?.id !== member.id) return;
     // 普通上报先到时优先用它，不能被旧的手动查询覆盖。
-    if (target.quota === previous) {
-      if (quota) target.quota = quota;
-      target.quotaRefresh = quota ? "ready" : "failed";
-    } else {
-      target.quotaRefresh = "ready";
+    if (target.quota === previous && result?.quota) {
+      target.quota = result.quota;
+      send(target.socket, { type: "agent.quota.accepted", requestId: result.requestId });
     }
+    target.quotaRefresh = target.quota === previous ? "failed" : "ready";
     notifyQuota(target.participant);
   }
 
@@ -12200,7 +12202,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         return;
       }
       if (event.type === "agent.quota.result") {
-        quotaRequests.resolve(connection, event.requestId, event.quota);
+        quotaRequests.resolve(connection, event.requestId, event);
         return;
       }
       if (event.type === "agent.quota") {

@@ -147,7 +147,8 @@ export class RoomClient {
   private serverAcceptsTools = false;
   private serverAcceptsQuota = false;
   private quota?: AgentQuotaEvent;
-  private quotaRequestId?: string;
+  /** 只保留当前连接上最近一次查询。服务端确认之前不能用它覆盖重连缓存。 */
+  private quotaRequest: AgentQuotaResultEvent | undefined;
   /** 换新会话已生效、还没告诉服务端（发出去时没连上） */
   private newSessionAppliedUnsent = false;
   /** 服务端认 agent.new-session.applied（旧版服务端不认，发了会被当成无效请求） */
@@ -259,6 +260,8 @@ export class RoomClient {
   }
 
   reportQuota(quota: AgentQuotaEvent["quota"]): void {
+    // 普通上报优先于还在等确认的查询结果。
+    if (this.quotaRequest?.quota) this.quotaRequest = undefined;
     this.quota = { type: "agent.quota", quota };
     if (this.joined && this.serverAcceptsQuota) this.sendRaw(this.quota);
   }
@@ -271,18 +274,13 @@ export class RoomClient {
       !this.handlers.onQuotaRefresh
     )
       return;
-    const socket = this.socket;
-    this.quotaRequestId = requestId;
+    const result: AgentQuotaResultEvent = { type: "agent.quota.result", requestId };
+    this.quotaRequest = result;
     const previous = this.quota;
     const quota = await this.handlers.onQuotaRefresh().catch(() => undefined);
-    if (!this.joined || this.socket !== socket || this.quotaRequestId !== requestId) return;
-    const result: AgentQuotaResultEvent = { type: "agent.quota.result", requestId };
-    // 查询期间若有正常上报，不用迟到的快照覆盖它，也不在重连时补发旧快照。
-    if (quota?.length && previous === this.quota) {
-      result.quota = quota;
-      this.quota = { type: "agent.quota", quota };
-    }
-    this.sendRaw(result);
+    if (this.quotaRequest !== result) return;
+    if (quota?.length && previous === this.quota) result.quota = quota;
+    if (!this.sendRaw(result) || !result.quota) this.quotaRequest = undefined;
   }
 
   trace(messageId: string, steps: TraceStep[]): void {
@@ -435,6 +433,7 @@ export class RoomClient {
     socket.on("close", () => {
       const wasJoined = this.joined;
       this.joined = false;
+      this.quotaRequest = undefined;
       if (wasJoined) this.handlers.onConnectionChange?.(false);
       if (this.stopped) return;
       for (const [clientMessageId, pending] of this.pending) {
@@ -545,6 +544,14 @@ export class RoomClient {
     }
     if (event.type === "agent.quota.refresh") {
       void this.refreshQuota(event.requestId);
+      return;
+    }
+    if (event.type === "agent.quota.accepted") {
+      const result = this.quotaRequest;
+      if (result?.quota && result.requestId === event.requestId) {
+        this.quota = { type: "agent.quota", quota: result.quota };
+        this.quotaRequest = undefined;
+      }
       return;
     }
     if (event.type === "agent.new-session") {

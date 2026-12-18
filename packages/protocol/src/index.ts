@@ -1890,6 +1890,8 @@ export const serverEventSchema = z.discriminatedUnion("type", [
   agentModelsRequestEventSchema,
   agentNewSessionRequestEventSchema,
   z.object({ type: z.literal("agent.quota.refresh"), requestId: z.string().uuid() }),
+  // 只确认服务端实际采用的结果，Bridge 据此更新断线后要补报的读数。
+  z.object({ type: z.literal("agent.quota.accepted"), requestId: z.string().uuid() }),
   invocationUpdatedEventSchema,
   whiteboardUpdatedEventSchema,
   todoUpdatedEventSchema,
