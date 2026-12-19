@@ -269,6 +269,27 @@ describe("concernsMe", () => {
     expect(concernsMe(guest, { ...rd, isOwner: true })).toBe(false);
   });
 
+  it("子任务等人决定时提醒房主，普通失败和不能继续的超时仍交给委派方", () => {
+    const owner = { username: "rd", isOwner: true };
+    const child = {
+      requesterName: "planner",
+      requesterType: "agent",
+      parentInvocationId: "upstream",
+      onBehalfOf: { id: "p-alice", name: "Alice" },
+    } as const;
+    const interrupted = call("1", "timed_out", {
+      ...child,
+      detailText: { key: "bridge.crashedMidTurn" },
+    });
+    expect(concernsMe(interrupted, owner)).toBe(true);
+    expect(concernsMe({ ...interrupted, onBehalfOf: undefined }, owner)).toBe(true);
+    expect(concernsMe(interrupted, { username: "Alice" })).toBe(false);
+    expect(concernsMe(interrupted, { username: "Bob" })).toBe(false);
+    expect(concernsMe(call("1", "failed", child), owner)).toBe(false);
+    expect(concernsMe(call("1", "timed_out", child), owner)).toBe(false);
+    expect(concernsMe(call("1", "completed", child), owner, "unseen")).toBe(false);
+  });
+
   it("委派下去的子任务只在问人时提醒发起人，完成、失败交给委派它的 Agent，被拦下的给房主", () => {
     const rd = { username: "rd" };
     const delegated = (status: Invocation["status"], extra: Partial<Invocation> = {}) =>

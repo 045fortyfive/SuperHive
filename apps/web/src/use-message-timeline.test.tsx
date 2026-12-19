@@ -99,6 +99,14 @@ function Harness({
             className={jump.highlightedMessageId === item.id ? "highlighted" : ""}
           >
             {item.content}
+            {item.id === trigger.id && (
+              <>
+                <div className="invocation-chip" data-invocation-id="another" />
+                <div className="invocation-chip" data-invocation-id={invocation.id}>
+                  继续或忽略
+                </div>
+              </>
+            )}
             {item.kind === "question" && !item.deletedAt && (
               <div className="question-options">
                 <button>选项</button>
@@ -281,6 +289,24 @@ describe("attention message navigation", () => {
       expect(fetch).not.toHaveBeenCalled();
     },
   );
+
+  it("跨房间点等你决定的提醒：补拉长委派后对准指定任务的按钮，普通跳转仍对准消息", async () => {
+    const view = render(<Harness snapshot={[]} roomId="general" />);
+    act(() =>
+      jump.locateAttention({
+        ...invocation,
+        status: "timed_out",
+        detailText: { key: "bridge.crashedMidTurn" },
+      }),
+    );
+    const recent = Array.from({ length: 30 }, (_, index) => message(trigger.seq + 1 + index));
+    vi.mocked(fetch).mockResolvedValueOnce(respond([trigger]));
+    view.rerender(<Harness snapshot={recent} />);
+    await waitFor(() => expect(jump.highlightedMessageId).toBe(trigger.id));
+    expect(scrollIntoView.mock.instances.at(-1)).toBe(screen.getByText("继续或忽略"));
+    act(() => jump.jumpToMessage(trigger.id));
+    expect(scrollIntoView.mock.instances.at(-1)).toBe(screen.getByText(trigger.content));
+  });
 
   it("loads an unseen result instead of its trigger, and falls back if the result is recalled", async () => {
     const reply = message(30);

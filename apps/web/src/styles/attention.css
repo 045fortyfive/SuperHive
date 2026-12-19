@@ -139,6 +139,10 @@
   pointer-events: none;
 }
 
+.attention-toast-list {
+  display: contents;
+}
+
 /* 提示多于一条时的顶栏：折起来的条数 + 全部关闭 */
 .attention-toasts-bar {
   display: flex;
@@ -190,7 +194,8 @@
   color: var(--danger);
 }
 
-.attention-toast.unknown .attention-toast-icon {
+.attention-toast.unknown .attention-toast-icon,
+.attention-toast.decide .attention-toast-icon {
   background: var(--warning-soft);
   color: var(--warning);
 }
@@ -236,6 +241,18 @@
   font-weight: var(--weight-semibold);
 }
 
+/* 长名字只省略名字，给「等你决定」和下一行的房间名留位置。 */
+.attention-toast.decide strong {
+  display: flex;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.attention-toast.decide bdi {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .attention-toast-text span {
   overflow: hidden;
   color: var(--text-secondary);
@@ -271,6 +288,88 @@
 
 .attention-toast-close {
   align-self: center;
+}
+
+/* 常驻提醒给对话和输入框让位。桌面端盖到远程房间上的独立窗口及老客户端左下角布局不变。 */
+.app-shell:has(.corner-dock:not(.beside-remote) .attention-toast.decide) > .status-bar {
+  order: 1;
+}
+
+.corner-dock-anchor > .corner-dock:not(.beside-remote):has(.attention-toast.decide) {
+  container: attention-dock / inline-size;
+  position: static;
+  z-index: auto;
+  flex: none;
+  width: 100%;
+  padding: 0 8px max(6px, env(safe-area-inset-bottom));
+
+  /* 同列的更新卡片等仍按原来的宽度靠右。 */
+  > :not(.attention-toasts:has(.attention-toast.decide)) {
+    align-self: flex-end;
+    width: min(360px, calc(100vw - 16px));
+  }
+
+  /* 有独立右栏时照常叠放，留在成员栏内（最窄 268px），避开下方的邀请按钮。 */
+  @media (min-width: 1101px) and (min-height: 641px) {
+    .app-shell:has(> .workspace:not(.members-collapsed)) & {
+      position: fixed;
+      z-index: 60;
+      right: 10px;
+      width: 248px;
+      padding: 0;
+    }
+  }
+
+  .attention-toasts-bar > span:not(:empty) {
+    border-radius: var(--radius-pill);
+    padding: 4px 8px;
+    color: var(--text-secondary);
+    background: var(--bg-elevated);
+  }
+}
+
+/* 没有独立右栏或窗口很矮时使用底栏上方的整行，多条左右滑动。 */
+@container attention-dock (min-width: 260px) {
+  .attention-toasts:has(.attention-toast.decide) {
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px;
+
+    .attention-toasts-bar {
+      flex: none;
+      flex-direction: column;
+      gap: 0;
+      padding: 0;
+    }
+
+    .attention-toast-list {
+      display: flex;
+      min-width: 0;
+      gap: 6px;
+      overflow-x: auto;
+      overscroll-behavior-x: contain;
+      scroll-snap-type: x proximity;
+      pointer-events: auto;
+    }
+
+    .attention-toast {
+      flex: none;
+      width: 320px;
+      max-width: calc(100% - 24px);
+      box-shadow: none;
+      scroll-snap-align: start;
+    }
+
+    .attention-toast:only-child {
+      width: 360px;
+      max-width: 100%;
+    }
+
+    .attention-toast-open {
+      padding-block: 5px;
+    }
+  }
 }
 
 @keyframes attention-toast-in {

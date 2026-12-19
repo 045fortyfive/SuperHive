@@ -29,6 +29,13 @@ export type FlashTargets = {
 };
 const EMPTY_FLASH: FlashTargets = { messageIds: new Set(), invocationIds: new Set() };
 
+/** 长委派展开后，操作行可能在几屏之外；同一条消息派给多个 Agent 时只对准这一次调用。 */
+function jumpAnchor(target: HTMLElement, decisionId?: string) {
+  return decisionId
+    ? target.querySelector<HTMLElement>(`.invocation-chip[data-invocation-id="${decisionId}"]`)
+    : target.querySelector<HTMLElement>(".question-options");
+}
+
 /** 消息列表的渲染窗口：只挂载当前话题里最近的一段，更早的按需展开 */
 export function useMessageWindow({ messages }: { messages: ChatMessage[] }) {
   // 渲染窗口：只挂载最近的一段消息，重房间切换时的同步提交成本与内存尖峰被限定为常量；
@@ -119,8 +126,9 @@ export function useMessageJump({
   const { messageListRef, bottomAnimationRef, detachAnimationCancelRef, nearBottomRef } = scroll;
   const [highlightedMessageId, setHighlightedMessageId] = useState<string>();
   const [pendingJumpId, setPendingJumpId] = useState<string>();
-  /** 产物面板「定位到消息」：目标消息还没载入时先补拉，载入后再跳 */
-  const [pendingLocate, setPendingLocate] = useState<string>();
+  const [decisionId, setDecisionId] = useState<string>();
+  /** 先补拉消息，载入后再跳。等你决定的提醒还要记着是哪条操作行。 */
+  const [pendingLocate, setPendingLocate] = useState<{ messageId: string; decisionId?: string }>();
   // 切换房间后待定位的消息（在新房间快照到达后再滚动过去）；带序号的不在最近记录里时先补拉
   const [crossRoomJump, setCrossRoomJump] = useState<{
     roomId: string;
@@ -152,6 +160,11 @@ export function useMessageJump({
       return;
     let cancelled = false;
     const { invocation, triggerSeq } = attentionJump;
+    const locate = (messageId: string) =>
+      setPendingLocate({
+        messageId,
+        ...(attentionKind(invocation) === "decide" ? { decisionId: invocation.id } : {}),
+      });
     const valid = () => !cancelled && currentRoomIdRef.current === invocation.roomId;
     const request = async (query: string) => {
       const response = await fetch(
@@ -240,14 +253,14 @@ export function useMessageJump({
         return;
       }
       setMessages(combined);
-      setPendingLocate(target.id);
+      locate(target.id);
     };
     void resolve().catch((reason: unknown) => {
       if (!valid()) return;
       setAttentionJump(undefined);
       setError(reason instanceof Error ? reason.message : String(reason));
       const trigger = messagesRef.current.find((message) => message.id === invocation.messageId);
-      if (trigger) setPendingLocate(trigger.id);
+      if (trigger) locate(trigger.id);
     });
     return () => {
       cancelled = true;
@@ -284,27 +297,27 @@ export function useMessageJump({
     const reduce =
       document.documentElement.dataset.reduceMotion === "true" ||
       window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    (target.querySelector<HTMLElement>(".question-options") ?? target).scrollIntoView({
+    (jumpAnchor(target, decisionId) ?? target).scrollIntoView({
       block: "center",
       behavior: reduce ? "auto" : "smooth",
     });
     setHighlightedMessageId(pendingJumpId);
-  }, [pendingJumpId, timeline]);
+  }, [pendingJumpId, timeline, decisionId]);
 
   useEffect(() => {
     if (!highlightedMessageId) return;
     const list = messageListRef.current;
     const root = list?.shadowRoot ?? list;
     const target = root?.querySelector<HTMLElement>(`[data-message-id="${highlightedMessageId}"]`);
-    const options = target?.querySelector<HTMLElement>(".question-options");
-    const align = () => options?.scrollIntoView({ block: "center", behavior: "auto" });
+    const anchor = target && jumpAnchor(target, decisionId);
+    const align = () => anchor?.scrollIntoView({ block: "center", behavior: "auto" });
     let observer: ResizeObserver | undefined;
     let frame = 0;
     const stop = () => {
       observer?.disconnect();
       cancelAnimationFrame(frame);
     };
-    if (options && target) {
+    if (anchor && target) {
       align();
       if (typeof ResizeObserver !== "undefined") {
         observer = new ResizeObserver(() => {
@@ -328,7 +341,7 @@ export function useMessageJump({
       list?.removeEventListener("pointerdown", stop);
       document.removeEventListener("keydown", stop);
     };
-  }, [highlightedMessageId]);
+  }, [highlightedMessageId, decisionId]);
 
   // 切到目标房间并拿到快照后再定位；不在最近加载的记录里时给出提示
   useEffect(() => {
@@ -346,12 +359,13 @@ export function useMessageJump({
 
   // 补拉的消息合进来之后再跳
   useEffect(() => {
-    if (!pendingLocate || !messages.some((message) => message.id === pendingLocate)) return;
+    if (!pendingLocate || !messages.some((message) => message.id === pendingLocate.messageId))
+      return;
     setPendingLocate(undefined);
-    jumpToMessage(pendingLocate);
+    jumpToMessage(pendingLocate.messageId, pendingLocate.decisionId);
   });
 
-  function jumpToMessage(messageId: string) {
+  function jumpToMessage(messageId: string, decision?: string) {
     const index = messages.findIndex((message) => message.id === messageId);
     if (index < 0) return;
     setOpenMachineIds((current) => new Set(current).add(messageId));
@@ -361,6 +375,7 @@ export function useMessageJump({
     if (currentTopic && index < currentTopic.index) setExpandedTopicId(currentTopic.id);
     const needed = messages.length - index;
     if (needed > visibleLimit) setVisibleLimit(needed + 10);
+    setDecisionId(decision);
     setPendingJumpId(messageId);
   }
 
@@ -458,7 +473,7 @@ export function useMessageJump({
       return;
     }
     setMessages((current) => mergeMessages(current, loaded));
-    setPendingLocate(found.id);
+    setPendingLocate({ messageId: found.id });
   }
 
   return {

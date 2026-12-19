@@ -313,6 +313,27 @@ describe("房间被删", () => {
 });
 
 describe("AttentionToasts", () => {
+  it("等你决定的提示显示房间和 Agent，普通完成不顶掉，点开定位不关掉", () => {
+    vi.useFakeTimers();
+    const onOpen = vi.fn();
+    const onDismiss = vi.fn();
+    const decision = { ...toast(1), kind: "decide" } as const;
+    render(
+      <AttentionToasts
+        toasts={[decision, toast(2), toast(3), toast(4)]}
+        roomName={() => "Qbar"}
+        onOpen={onOpen}
+        onDismiss={onDismiss}
+        onDismissAll={() => {}}
+      />,
+    );
+    act(() => vi.advanceTimersByTime(60_000));
+    const open = screen.getByRole("button", { name: /agent-1.*等你决定.*Qbar/ });
+    act(() => open.click());
+    expect(onOpen).toHaveBeenCalledWith(decision.invocation);
+    expect(onDismiss).not.toHaveBeenCalled();
+  });
+
   it("keeps completed toasts until dismissed and folds older ones", () => {
     vi.useFakeTimers();
     const onDismiss = vi.fn();
@@ -430,6 +451,57 @@ describe("停下来等人的提醒一直留着", () => {
     });
     expect(owner.result.current.toasts.map((toast) => toast.kind)).toEqual(["question"]);
     expect(guest.result.current.toasts).toHaveLength(0);
+  });
+
+  it("别的房间委派的子任务等你决定：房主收到常驻提醒，切房、点开和重连都保留，处理后收起", () => {
+    setVisibility("visible");
+    const interrupted = relayed("timed_out", {
+      agentName: "worker",
+      parentInvocationId: "upstream",
+      continuation: "delivered",
+      detailText: { key: "bridge.crashedMidTurn" },
+    });
+    const owner = mount({ username: "rd", currentRoomId: "build" });
+    act(() => {
+      owner.result.current.observe(interrupted);
+      owner.result.current.observe(interrupted);
+    });
+    expect(owner.result.current.toasts.map((item) => item.kind)).toEqual(["decide"]);
+    act(() => owner.result.current.open(interrupted));
+    owner.rerender({ username: "rd", currentRoomId: "zai" });
+    act(() => owner.result.current.clearRooms(["zai"]));
+    expect(owner.result.current.seenTargets).toHaveLength(0);
+    expect(owner.result.current.toasts).toHaveLength(1);
+    owner.unmount();
+
+    const reloaded = mount({ username: "rd", currentRoomId: "build" });
+    const waitingForAnswer = { ...waiting, id: ids.done };
+    act(() => reloaded.result.current.seed([interrupted, waitingForAnswer]));
+    expect(reloaded.result.current.toasts.map((item) => item.kind)).toEqual(["decide", "question"]);
+    act(() => reloaded.result.current.observe({ ...interrupted, status: "running", attempts: 2 }));
+    expect(reloaded.result.current.toasts.map((item) => item.kind)).toEqual(["question"]);
+  });
+
+  it("断线时子任务重试又中断，手动关闭记在最新一次，之后再次中断仍提醒，忽略后收起", () => {
+    setVisibility("visible");
+    const interrupted = relayed("failed", {
+      parentInvocationId: "upstream",
+      detailText: { key: "bridge.upstreamFailed" },
+    });
+    const hook = mount({ username: "rd", currentRoomId: "zai" });
+    act(() => hook.result.current.seed([interrupted]));
+    const latest = { ...interrupted, attempts: 2 };
+    act(() => hook.result.current.seed([latest]));
+    expect(hook.result.current.toasts.map((item) => item.kind)).toEqual(["decide"]);
+    expect(hook.result.current.toasts[0]?.invocation.attempts).toBe(2);
+    act(() => hook.result.current.dismissToast(hook.result.current.toasts[0]!.id));
+    act(() => hook.result.current.seed([latest]));
+    expect(hook.result.current.toasts).toHaveLength(0);
+    const retry = { ...interrupted, attempts: 3 };
+    act(() => hook.result.current.observe(retry));
+    expect(hook.result.current.toasts.map((item) => item.kind)).toEqual(["decide"]);
+    act(() => hook.result.current.observe({ ...retry, resolution: { kind: "dismissed", at } }));
+    expect(hook.result.current.toasts).toHaveLength(0);
   });
 
   it("切到那个房间、页面切回前台、点开看过都不消失；答完就收起，不算「做完了」", () => {
