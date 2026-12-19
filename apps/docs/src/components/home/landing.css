@@ -23,7 +23,6 @@
     "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
   --hl-paper: #292322;
   --hl-ink: #fff5df;
-  --hl-cloud: #493934;
   --hl-trail: #f2bc66;
   --hl-feelers: #edb870;
   --hl-shadow-ink: #191514;
@@ -44,7 +43,6 @@
   --hl-ok: #22704a;
   --hl-paper: #fff8e7;
   --hl-ink: #39251f;
-  --hl-cloud: #ffe6a2;
   --hl-trail: #a5612c;
   --hl-feelers: #39251f;
   --hl-shadow-ink: #f2d392;
@@ -262,26 +260,15 @@
 }
 
 .hl-studio {
-  display: block;
   width: 100%;
-  height: auto;
   pointer-events: none;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .hl-courier {
-    animation: hl-deliver 2.4s ease-in-out 2;
-  }
-
-  .hl-courier + .hl-courier {
-    animation-delay: -1.2s;
-  }
-}
-
-@keyframes hl-deliver {
-  50% {
-    transform: translateY(9px);
-  }
+.hl-studio > :not([hidden]) {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: transparent;
 }
 
 .hl-eyebrow {
@@ -1552,26 +1539,211 @@ html .hl .cm.cm.cm {
   transform: translateX(3px);
 }
 
-/* ---------- 入场：只在有 JS、未减少动效时，首屏以下的分段标题淡入 ---------- */
+/* 首屏用同一条时间线排好标题、笔划和 G1。正文与链接始终留在原位。 */
+@media screen and (prefers-reduced-motion: no-preference) {
+  .hl-hero h1 > span,
+  .hl-h2.hl-in-view > span {
+    animation: hl-line-in 680ms cubic-bezier(0.18, 0.8, 0.24, 1) backwards;
+  }
 
-@supports (animation-timeline: view()) {
-  @media (prefers-reduced-motion: no-preference) {
-    .hl-section :is(.hl-kicker, .hl-h2, .hl-body) {
-      animation: hl-rise linear both;
-      animation-timeline: view();
-      animation-range: entry 0% entry 55%;
-    }
+  .hl-hero h1 > .hl-title,
+  .hl-h2.hl-in-view > .hl-rest {
+    animation-delay: 140ms;
+  }
 
-    .hl-window {
-      transform: rotateX(calc((1 - var(--tilt)) * 8deg)) scale(calc(0.96 + var(--tilt) * 0.04));
-    }
+  .hl-title::after,
+  .hl-agents .hl-h2.hl-in-view .hl-lead::after {
+    transform-origin: left;
+    animation: hl-stroke 480ms 460ms cubic-bezier(0.55, 0, 0.24, 1) backwards;
+  }
+
+  .hl-hero .hl-intro,
+  .hl-hero .hl-actions,
+  .hl-hero .hl-platforms {
+    animation: hl-ink 550ms 210ms ease-out backwards;
+  }
+
+  .hl-studio {
+    animation: hl-fly-in 1050ms cubic-bezier(0.24, 0.72, 0.25, 1) backwards;
+  }
+
+  .hl.is-ready .hl-window {
+    transform: rotateX(calc((1 - var(--tilt)) * 12deg)) scale(calc(0.88 + var(--tilt) * 0.12));
+  }
+
+  .hl-hive {
+    background-position: center var(--drift, 0px);
+  }
+
+  /* 中心、内圈、外圈按顺序落位，围绕蜂巢的两只蜜蜂随滚动沿虚线飞行。 */
+  .hl-apiary.hl-in-view .hl-cell {
+    animation: hl-assemble 560ms cubic-bezier(0.2, 0.75, 0.26, 1) backwards;
+    animation-delay: calc(var(--order) * 45ms);
+  }
+
+  .hl-apiary.hl-observed:not(.hl-in-view) .hl-cell {
+    opacity: 0.32;
+    transform: scale(0.55) rotate(-8deg);
+  }
+
+  .hl-flight {
+    stroke-dashoffset: calc(var(--flight, 0) * 12);
+  }
+
+  .hl-scout-in {
+    translate: calc(-16% * var(--flight, 0)) calc(65% * var(--flight, 0));
+    rotate: calc(-24deg * var(--flight, 0));
+  }
+
+  .hl-scout-out {
+    translate: calc(16% * var(--flight, 0)) calc(-65% * var(--flight, 0));
+    rotate: calc(24deg * var(--flight, 0));
+  }
+
+  /* 外层跟随滚动，内层独立悬飞。两只蜂的飞行周期、翼拍和眨眼错开。 */
+  .hl-apiary.hl-in-view .hl-scout > svg {
+    overflow: visible;
+    animation: hl-hover 2.8s ease-in-out infinite;
+  }
+
+  .hl-apiary.hl-in-view .hl-scout-out > svg {
+    animation: hl-hover 3.4s -1.6s ease-in-out infinite reverse;
+  }
+
+  .hl-scout-out {
+    --wing-beat: 240ms;
+    --blink: 5.3s;
+  }
+
+  .hl-apiary.hl-in-view .hl-wing {
+    /* 翅根在 Courier 的 160 × 144 画布上，左右镜像沿用同一支点。 */
+    transform-origin: 72px 59px;
+    animation: hl-flap var(--wing-beat, 210ms) ease-in-out infinite;
+  }
+
+  .hl-apiary.hl-in-view .hl-wing-far {
+    animation-delay: -35ms;
+  }
+
+  .hl-apiary.hl-in-view .hl-eye {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: hl-blink var(--blink, 4.1s) -1.8s ease-in-out infinite;
+  }
+
+  .hl-tier.hl-in-view .hl-tier-meter,
+  .hl-step.hl-in-view .hl-step-num {
+    transform-origin: left;
+    animation: hl-stroke 660ms ease-out backwards;
+  }
+
+  .hl-tier.hl-in-view .hl-tier-meter {
+    animation-delay: calc(var(--level) * 130ms);
+  }
+
+  .hl-ask.hl-in-view .hl-ask-logo {
+    animation: hl-assemble 580ms ease-out backwards;
+  }
+
+  .hl-channels.hl-in-view > div,
+  .hl-links.hl-in-view .hl-link-arrow {
+    animation: hl-line-in 560ms ease-out backwards;
+  }
+
+  .hl-channels.hl-in-view > :nth-child(2),
+  .hl-links.hl-in-view > :nth-child(2) .hl-link-arrow {
+    animation-delay: 110ms;
+  }
+
+  .hl-channels.hl-in-view > :nth-child(n + 3),
+  .hl-links.hl-in-view > :nth-child(n + 3) .hl-link-arrow {
+    animation-delay: 220ms;
   }
 }
 
-@keyframes hl-rise {
+@keyframes hl-hover {
+  0%,
+  100% {
+    transform: translate(-2%, -12%) rotate(-4deg);
+  }
+  27% {
+    transform: translate(5%, 2%) rotate(3deg);
+  }
+  53% {
+    transform: translate(1%, 13%) rotate(5deg);
+  }
+  80% {
+    transform: translate(-6%, 0) rotate(-2deg);
+  }
+}
+
+@keyframes hl-flap {
+  0%,
+  100% {
+    transform: rotate(19deg) scaleY(1.04);
+  }
+  50% {
+    transform: rotate(-27deg) scaleY(0.62);
+  }
+}
+
+@keyframes hl-blink {
+  0%,
+  92%,
+  96%,
+  100% {
+    transform: scaleY(1);
+  }
+  94% {
+    transform: scaleY(0.09);
+  }
+}
+
+@keyframes hl-line-in {
   from {
     opacity: 0;
-    transform: translateY(28px);
+    translate: 0 0.68em;
+    clip-path: inset(-15% -5% 100%);
+  }
+
+  to {
+    clip-path: inset(-15% -5% -18%);
+  }
+}
+
+@keyframes hl-ink {
+  from {
+    opacity: 0.28;
+  }
+}
+
+@keyframes hl-stroke {
+  from {
+    scale: 0 1;
+  }
+}
+
+@keyframes hl-fly-in {
+  from {
+    opacity: 0.1;
+    transform: translate(9%, 10%) rotate(8deg) scale(0.68);
+  }
+
+  68% {
+    opacity: 1;
+    transform: translate(-1%, -2%) rotate(-2deg) scale(1.025);
+  }
+}
+
+@keyframes hl-assemble {
+  from {
+    opacity: 0.32;
+    transform: scale(0.55) rotate(-8deg);
+  }
+
+  72% {
+    opacity: 1;
+    transform: scale(1.035) rotate(1deg);
   }
 }
 

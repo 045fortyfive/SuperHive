@@ -153,8 +153,48 @@ for (const [url, { filepath, dom }] of documents) {
     `${label}: expected header brand "${headerTitle}"`,
   );
   if (isHome) {
+    // 旧插画残留的 SVG 节点会变成额外的网格行，把演示窗口推到第二屏以外。
+    const welcome = dom(".hl-hero > .hl-welcome");
+    const studio = welcome.children(".hl-studio");
+    check(
+      welcome.length === 1 &&
+        welcome.children().length === 2 &&
+        welcome.children(".hl-hero-copy").length === 1 &&
+        studio.length === 1 &&
+        welcome.next().is(".hl-window-wrap"),
+      `${label}: expected only hero copy and illustration above the demo`,
+    );
+    const poster = studio.children("img");
+    const canvas = studio.children("canvas");
+    check(
+      Boolean(poster.attr("src")) &&
+        !poster.is("[hidden]") &&
+        canvas.is("[hidden]") &&
+        canvas.attr("width") === poster.attr("width") &&
+        canvas.attr("height") === poster.attr("height"),
+      `${label}: expected a static hero illustration matching the animation dimensions`,
+    );
+    for (const layer of ["bees", "hive", "cell"]) {
+      const src = canvas.attr(`data-${layer}`);
+      check(Boolean(src), `${label}: missing hero animation layer: ${layer}`);
+      if (src) validateTarget(src, url, label, false);
+    }
+
     // 蜂巢的两圈固定为 6 + 12 格，增减运行时时也要重新检查两种语言的排布。
     const cells = dom("#agents .hl-cell");
+    const order = cells.toArray().map((cell) =>
+      Number(
+        dom(cell)
+          .attr("style")
+          ?.match(/--order:\s*(\d+)/)?.[1],
+      ),
+    );
+    check(
+      order[9] === 0 &&
+        [4, 5, 8, 10, 13, 14].every((i) => order[i] >= 1 && order[i] <= 6) &&
+        order.toSorted((a, b) => a - b).every((value, index) => value === index),
+      `${label}: expected hero hive assembly from center to inner and outer rings`,
+    );
     const names = cells.not(".hl-core").find(".hl-name").clone();
     names.find(".hl-short").remove();
     const distinct = new Set(names.toArray().map((element) => dom(element).text().trim()));

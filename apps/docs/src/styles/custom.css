@@ -293,6 +293,11 @@ html {
     animation: docs-page-in 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
   }
 
+  /* 文档标题随刷新入场，侧栏、目录和正文锚点保持原位。 */
+  :root[data-has-sidebar] main h1 {
+    animation: docs-title-in 620ms cubic-bezier(0.2, 0.8, 0.25, 1) backwards;
+  }
+
   /* 滚动入场：只有脚本给首屏以下的元素挂上 docs-reveal-item 才会先隐藏 */
   .docs-reveal .docs-reveal-item {
     transition:
@@ -301,9 +306,20 @@ html {
     transition-delay: var(--docs-reveal-delay, 0ms);
   }
 
-  .docs-reveal .docs-reveal-item:not(.is-revealed) {
+  .docs-reveal .docs-reveal-item:not(.is-revealed, :focus-within, :target, :has(:target)) {
     opacity: 0;
-    translate: 0 14px;
+
+    /* 浏览器定位目录锚点时会计入位移，标题及其外层只做原位淡入。 */
+    &:not(.sl-heading-wrapper, h2, h3) {
+      translate: 0 14px;
+    }
+  }
+}
+
+@keyframes docs-title-in {
+  from {
+    opacity: 0.15;
+    translate: -1.25rem 0;
   }
 }
 

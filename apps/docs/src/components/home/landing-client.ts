@@ -1,16 +1,20 @@
 // 首页的交互：顶部进度条、右侧分段刻度、逐字上色、流程分段点亮、实景窗口的可交互演示、复制命令。
 // 所有滚动效果共用一个 rAF 节流的 scroll 处理；减少动态效果时只保留圆点高亮、进度条和点击类交互。
 
+import { setupBeeStudio } from "./bee-studio";
+
 const root = document.querySelector<HTMLElement>("[data-hl]");
 if (root) init(root);
 
 function init(root: HTMLElement) {
   const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
+  setupBeeStudio(root, reduce);
   const bar = root.querySelector<HTMLElement>("[data-hl-progress]");
   const statement = root.querySelector<HTMLElement>("[data-hl-statement]");
   const stagesSection = root.querySelector<HTMLElement>("[data-hl-stages]");
   const stages = [...root.querySelectorAll<HTMLElement>("[data-hl-stage]")];
   const windowEl = root.querySelector<HTMLElement>("[data-hl-window]");
+  const apiary = root.querySelector<HTMLElement>(".hl-apiary");
 
   let litStages = -1;
 
@@ -53,11 +57,14 @@ function init(root: HTMLElement) {
       }
     }
 
-    if (windowEl) {
-      // 首屏窗口：往下滚时从微微后仰回正，只动 transform，不影响布局
-      const tilt = Math.min(1, window.scrollY / (window.innerHeight * 0.6));
-      windowEl.style.setProperty("--tilt", tilt.toFixed(3));
-    }
+    // 以窗口本身的位置计算，窄屏上先滚完插画，演示窗口才开始回正。
+    const windowTop = windowEl?.getBoundingClientRect().top ?? 0;
+    const tilt = Math.max(0, Math.min(1, (1 - windowTop / window.innerHeight) / 0.8));
+    const flight = apiary ? progressOf(apiary, 1, 0) : 0;
+    const drift = statement ? progressOf(statement, 1, 0) : 0;
+    windowEl?.style.setProperty("--tilt", tilt.toFixed(3));
+    apiary?.style.setProperty("--flight", (1 - 2 * flight).toFixed(3));
+    statement?.style.setProperty("--drift", `${(drift * 98).toFixed(1)}px`);
   };
 
   let queued = false;
@@ -94,7 +101,39 @@ function init(root: HTMLElement) {
     }
   }
 
-  // 右侧刻度：哪一段占据视口中线就点亮哪一个
+  if ("IntersectionObserver" in window) {
+    // 以区块进入屏幕为起点，入场时长与滚轮速度无关。完全离开后再滚回来可以重播。
+    const entrance = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          // 慢滚时，等蜂巢露出约四分之一再拼合。已拼好的蜂巢滑出时不回退。
+          if (
+            entry.target === apiary &&
+            entry.isIntersecting &&
+            entry.intersectionRatio < 0.25 &&
+            entry.boundingClientRect.height < window.innerHeight * 3
+          )
+            continue;
+          entry.target.classList.toggle("hl-in-view", entry.isIntersecting);
+        }
+      },
+      { threshold: [0, 0.25] },
+    );
+    root
+      .querySelectorAll(".hl-h2, .hl-apiary, .hl-tier, .hl-ask, .hl-channels, .hl-step, .hl-links")
+      .forEach((item) => entrance.observe(item));
+    apiary?.classList.add("hl-observed");
+    setupRail(root);
+    // 实景演示依赖可见性检测，缺少该 API 时保留静态窗口。
+    setupDemo(root);
+  }
+
+  setupCopy(root);
+  setupSwipe(root);
+}
+
+// 右侧刻度：哪一段占据视口中线就点亮哪一个
+function setupRail(root: HTMLElement) {
   const dots = new Map(
     [...root.querySelectorAll<HTMLAnchorElement>("[data-hl-dot]")].map((dot) => [
       dot.dataset.hlDot!,
@@ -121,10 +160,6 @@ function init(root: HTMLElement) {
     const section = document.getElementById(id);
     if (section) observer.observe(section);
   });
-
-  setupDemo(root);
-  setupCopy(root);
-  setupSwipe(root);
 }
 
 /**
