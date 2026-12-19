@@ -147,6 +147,11 @@ export function InvocationDetails({
   onJump?: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const navigating = useRef(false);
+  const navigate = (action: () => void) => () => {
+    navigating.current = true;
+    action();
+  };
   const descriptionId = useId();
   const [now, setNow] = useState(Date.now);
   // 弹窗跨零点开着：「23:59:58」过了零点变成「昨天 23:59:58」
@@ -191,6 +196,11 @@ export function InvocationDetails({
     return () => {
       dialog?.close?.();
       document.body.style.overflow = overflow;
+      // 主动跳转由消息列表接管焦点。补拉时即使浏览器自动回焦，也不能让回车再次打开详情。
+      if (navigating.current) {
+        if (trigger instanceof HTMLElement && activeElement() === trigger) trigger.blur();
+        return;
+      }
       if (trigger instanceof HTMLElement && trigger.isConnected) {
         trigger.focus({ preventScroll: true });
       } else if (id && (scope instanceof ShadowRoot || scope instanceof Document)) {
@@ -308,7 +318,7 @@ export function InvocationDetails({
           <div className="invocation-details-origin">
             <span>{context?.from ?? t("{0} 发起", { 0: invocation.requesterName })}</span>
             {onSource && (
-              <Button variant="link" onClick={onSource}>
+              <Button variant="link" onClick={navigate(onSource)}>
                 {t("原消息 #{0}", { 0: context?.seq })}
               </Button>
             )}
@@ -535,12 +545,12 @@ export function InvocationDetails({
             </Tooltip>
           )}
           {onQuestion ? (
-            <Button variant="primary" onClick={onQuestion}>
+            <Button variant="primary" onClick={navigate(onQuestion)}>
               {pending?.kind === "approval" ? t("查看申请") : t("查看提问")}
             </Button>
           ) : (
             onJump && (
-              <Button variant="primary" onClick={onJump}>
+              <Button variant="primary" onClick={navigate(onJump)}>
                 {t("查看回复")}
               </Button>
             )

@@ -30,7 +30,7 @@ export type FlashTargets = {
 const EMPTY_FLASH: FlashTargets = { messageIds: new Set(), invocationIds: new Set() };
 
 type JumpOptions = { focus?: boolean };
-type JumpTarget = { id: string } & JumpOptions;
+type JumpTarget = { id: string; options?: JumpOptions };
 
 /** 从详情主动跳出时，焦点跟到消息本身，不能留在屏外入口或选中「允许」等可直接提交的按钮。 */
 function focusMessage(target: HTMLElement) {
@@ -154,6 +154,19 @@ export function useMessageJump({
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
 
+  // 同一次跳转沿用同一份 options，等快照、补拉、展开历史到目标挂载都不能重置用户的选择。
+  const focusRequest = attentionJump?.options ?? pendingLocate?.options ?? pendingJump?.options;
+  const focusMoved = useRef(false);
+  useEffect(() => {
+    if (!focusRequest?.focus) return;
+    focusMoved.current = false;
+    const cancelFocus = () => {
+      focusMoved.current = true;
+    };
+    document.addEventListener("focusin", cancelFocus, { capture: true, once: true });
+    return () => document.removeEventListener("focusin", cancelFocus, true);
+  }, [focusRequest]);
+
   function locateAttention(invocation: Invocation, triggerSeq?: number, options?: JumpOptions) {
     if (window.matchMedia?.("(max-width: 1100px)").matches) closeMobilePanel(false);
     setAttentionJump({ invocation, options, ...(triggerSeq === undefined ? {} : { triggerSeq }) });
@@ -258,14 +271,14 @@ export function useMessageJump({
         return;
       }
       setMessages(combined);
-      setPendingLocate({ id: target.id, ...attentionJump.options });
+      setPendingLocate({ id: target.id, options: attentionJump.options });
     };
     void resolve().catch((reason: unknown) => {
       if (!valid()) return;
       setAttentionJump(undefined);
       setError(reason instanceof Error ? reason.message : String(reason));
       const trigger = messagesRef.current.find((message) => message.id === invocation.messageId);
-      if (trigger) setPendingLocate({ id: trigger.id, ...attentionJump.options });
+      if (trigger) setPendingLocate({ id: trigger.id, options: attentionJump.options });
     });
     return () => {
       cancelled = true;
@@ -299,7 +312,7 @@ export function useMessageJump({
     bottomAnimationRef.current = 0;
     detachAnimationCancelRef.current?.();
     nearBottomRef.current = false;
-    if (pendingJump.focus) focusMessage(target);
+    if (pendingJump.options?.focus && !focusMoved.current) focusMessage(target);
     const reduce =
       document.documentElement.dataset.reduceMotion === "true" ||
       window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -367,12 +380,14 @@ export function useMessageJump({
   useEffect(() => {
     if (!pendingLocate || !messages.some((message) => message.id === pendingLocate.id)) return;
     setPendingLocate(undefined);
-    jumpToMessage(pendingLocate.id, pendingLocate);
+    jumpToMessage(pendingLocate.id, pendingLocate.options);
   });
 
   function jumpToMessage(messageId: string, options?: JumpOptions) {
     const index = messages.findIndex((message) => message.id === messageId);
     if (index < 0) return;
+    // 等提问补拉时又选了原消息或回复，以后一次主动跳转为准。
+    if (attentionJump?.options?.focus) setAttentionJump(undefined);
     setOpenMachineIds((current) => new Set(current).add(messageId));
     // 跳到折起来的群闲聊：先把那一段展开（搜索结果、引用、#message 链接都走这里）
     if (isGroupChatter(messages[index]!))
@@ -380,7 +395,7 @@ export function useMessageJump({
     if (currentTopic && index < currentTopic.index) setExpandedTopicId(currentTopic.id);
     const needed = messages.length - index;
     if (needed > visibleLimit) setVisibleLimit(needed + 10);
-    setPendingJump({ id: messageId, focus: options?.focus });
+    setPendingJump({ id: messageId, options });
   }
 
   /**
