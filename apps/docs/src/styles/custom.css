@@ -24,7 +24,6 @@
   --docs-button-bg: var(--sl-color-white);
   --docs-button-text: var(--docs-ink);
   --docs-button-hover: #ffffff;
-  --docs-focus-ring: rgb(255 255 255 / 0.5);
   --docs-image-bg: #f2f2ee;
   /* 滚动条滑块：和网页（apps/web tokens.css）同一套半透明值 */
   --docs-scrollbar-thumb: rgb(255 255 255 / 0.18);
@@ -53,7 +52,6 @@
   --docs-button-bg: var(--docs-ink);
   --docs-button-text: #ffffff;
   --docs-button-hover: #383934;
-  --docs-focus-ring: rgb(0 0 0 / 0.48);
   --docs-scrollbar-thumb: rgb(0 0 0 / 0.18);
   --docs-scrollbar-thumb-hover: rgb(0 0 0 / 0.34);
 }
@@ -230,17 +228,30 @@ html {
   height: 1.25rem;
 }
 
-:focus-visible {
-  outline: 2px solid var(--docs-focus-ring);
-  outline-offset: 3px;
-}
-
 #starlight__search input:focus {
   --pagefind-ui-border: var(--sl-color-gray-4);
 }
 
-#starlight__search .pagefind-ui__search-clear:focus {
-  outline: 1px solid var(--docs-focus-ring);
+/* 正文、首页演示和导航菜单共用键盘短线。搜索结果沿用 Starlight 的选中底色。
+   强制配色会移除背景图，保留系统键盘轮廓。 */
+@media (forced-colors: none) {
+  :focus-visible,
+  #starlight__search .pagefind-ui__search-clear:focus,
+  #starlight__search :is(.pagefind-ui__result-title, .pagefind-ui__result-nested):focus-within {
+    outline: none;
+  }
+
+  :is(a[href], button, summary, select, [tabindex="0"]):focus-visible:not(img) {
+    background-image: linear-gradient(currentColor 0 0) !important;
+    background-position: center bottom !important;
+    background-size: min(50%, 32px) 2px !important;
+    background-repeat: no-repeat !important;
+  }
+
+  /* 截图会遮住自己的背景图层，把键盘标记放到图片下面。 */
+  .sl-markdown-content img.zoomable:focus-visible {
+    box-shadow: 0 3px var(--sl-color-accent);
+  }
 }
 
 @media (prefers-reduced-motion: no-preference) {
