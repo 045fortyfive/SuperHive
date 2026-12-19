@@ -384,6 +384,7 @@ test("renderer is locked down", async () => {
     "ready",
     "remote",
     "server",
+    "showWindow",
     "terminal",
     "titlebar",
     "updates",
