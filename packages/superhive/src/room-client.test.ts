@@ -454,6 +454,70 @@ describe("RoomClient reports", () => {
     await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()));
   });
 
+  it("keeps an OPEN socket's terminal report through usage and stale acknowledgements until its own retry is confirmed", async () => {
+    server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await waitFor<void>((resolve) => server!.on("listening", () => resolve()));
+    const port = (server.address() as AddressInfo).port;
+    const messageId = "task";
+    const received: unknown[] = [];
+    const confirmed = vi.fn();
+    const snapshot = {
+      type: "room.snapshot",
+      self: { id: "me" },
+      participants: [],
+      messages: [],
+      latestSeq: 1,
+      features: ["usage-ack", "report-ack"],
+      invocations: [{ messageId, agentId: "me", attempts: 2, status: "running" }],
+    };
+    let peer!: WebSocket;
+    server.on("connection", (socket) => {
+      peer = socket;
+      socket.on("message", (raw) => {
+        const event = JSON.parse(raw.toString());
+        if (event.type === "participant.join") socket.send(JSON.stringify(snapshot));
+        if (event.type !== "invocation.report") return;
+        received.push(event);
+        if (received.length === 1) socket.terminate();
+        else {
+          socket.send(JSON.stringify({ type: "invocation.report-ack", messageId, attempt: 1 }));
+          socket.send(JSON.stringify({ type: "invocation.usage-recorded", usageId: "ledger" }));
+        }
+      });
+    });
+    const ledger = vi.fn();
+    const joined = vi.fn();
+    client = new RoomClient(
+      {
+        serverUrl: `http://127.0.0.1:${port}`,
+        roomId: "general",
+        username: "a",
+        token: "t",
+        random: () => 0,
+      },
+      {
+        onSnapshot: joined,
+        onMention: vi.fn(),
+        onError: vi.fn(),
+        onReportAck: confirmed,
+        onUsageRecorded: ledger,
+        attemptFor: () => 2,
+      },
+    );
+    client.start();
+    await vi.waitFor(() => expect(joined).toHaveBeenCalledOnce());
+    client.report({ messageId, status: "cancelled" });
+    client.report({ messageId, status: "running" });
+    await vi.waitFor(() => expect(ledger).toHaveBeenCalledWith("ledger"), { timeout: 3000 });
+    const terminal = { type: "invocation.report", messageId, attempt: 2, status: "cancelled" };
+    expect(received).toEqual([terminal, terminal]);
+    expect(confirmed).not.toHaveBeenCalled();
+    expect(client.undeliveredReports()).toEqual([terminal]);
+    peer.send(JSON.stringify({ type: "invocation.report-ack", messageId, attempt: 2 }));
+    await vi.waitFor(() => expect(confirmed).toHaveBeenCalledExactlyOnceWith(messageId, 2));
+    expect(client.undeliveredReports()).toEqual([]);
+  });
+
   it("buffers invocation reports until joined and keeps terminal states over late progress", async () => {
     server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
     await waitFor<void>((resolve) => server!.on("listening", () => resolve()));

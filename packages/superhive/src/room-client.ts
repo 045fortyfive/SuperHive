@@ -80,6 +80,9 @@ export type Snapshot = {
 export type RoomClientHandlers = {
   onSnapshot: (snapshot: Snapshot) => void | Promise<void>;
   onUsageRecorded?: (usageId: string) => void;
+  attemptFor?: (messageId: string) => number | undefined;
+  onReportPending?: (report: Omit<InvocationReport, "type">) => void;
+  onReportAck?: (messageId: string, attempt: number) => void;
   onMention: (
     message: ChatMessage,
     latestSeq: number,
@@ -96,6 +99,7 @@ export type RoomClientHandlers = {
     effort?: string,
     /** 服务端标的这条提及落在哪一道会话（Invocation.laneKey）；老服务端没有 */
     laneKey?: string,
+    attempt?: number,
   ) => void;
   onCancel?: (messageId: string, turn?: string[]) => void;
   /** 人批了 / 拒了执行中申请的权限；提问（带 choices / text）的答案在 answer 里 */
@@ -126,6 +130,20 @@ type PendingSend = {
   timer: NodeJS.Timeout;
 };
 
+function terminal(report: InvocationReport): boolean {
+  return !report.usageOnly && report.status !== "received" && report.status !== "running";
+}
+
+/** 内存重发和读盘恢复共用判断。无轮次的旧记录仅能补给首轮，不能碰重新排队的任务。 */
+export function canReplayTerminal(
+  report: Pick<InvocationReport, "attempt">,
+  current: Invocation,
+): boolean {
+  if (current.resolution || (report.attempt ?? 1) !== current.attempts) return false;
+  if (current.status === "queued") return report.attempt !== undefined;
+  return ["running", "cancelling", "timed_out", "waiting_human"].includes(current.status);
+}
+
 export class RoomClient {
   private socket?: WebSocket;
   private stopped = false;
@@ -133,11 +151,12 @@ export class RoomClient {
   private reconnectTimer?: NodeJS.Timeout;
   private heartbeatTimer?: NodeJS.Timeout;
   private readonly pending = new Map<string, PendingSend>();
-  /** 断线期间产生的状态回报，按消息只保留最新一条，重新加入房间后补发 */
+  /** 断线期间的进度和已发送但服务端尚未确认的终态。用量有独立的补报记录。 */
   private readonly outbox = new Map<string, InvocationReport>();
   private joined = false;
   private syncing: Promise<void> | undefined;
   private serverConfirmsUsage = false;
+  private serverConfirmsReports = false;
   /** 旧版服务端的快照没有 invocations，也不认识 invocation.report，向它发送会触发错误 */
   private serverTracksInvocations = true;
   /** 服务端能接收执行过程（旧版服务端不认识这个事件，会回错误） */
@@ -192,27 +211,36 @@ export class RoomClient {
     this.sendRaw({ type: "agent.typing", active });
   }
 
-  /** 回报调用进展；连接不可用时进入 outbox，重连后补发（终态不会因断线丢失） */
+  /** OPEN 只说明本地还可以写，支持确认的服务端收到终态后才允许出队。 */
   report(report: Omit<InvocationReport, "type">): void {
-    const event: InvocationReport = { type: "invocation.report", ...report };
     if (this.joined && !this.serverTracksInvocations) return;
-    if (this.joined && this.socket?.readyState === WebSocket.OPEN) {
-      this.socket.send(JSON.stringify(event));
+    const event: InvocationReport = { type: "invocation.report", ...report };
+    const online = this.joined && this.socket?.readyState === WebSocket.OPEN;
+    if (event.usageOnly) {
+      if (online) this.sendRaw(event);
       return;
     }
-    const previous = this.outbox.get(report.messageId);
-    // 已有终态时，不让迟到的中间状态覆盖它
-    if (previous && previous.status !== "received" && previous.status !== "running") {
-      if (report.status === "received" || report.status === "running") return;
+    const attempt =
+      event.attempt ??
+      this.handlers.attemptFor?.(event.messageId) ??
+      (this.serverConfirmsReports ? 1 : undefined);
+    if (attempt !== undefined) event.attempt = attempt;
+    const previous = this.outbox.get(event.messageId);
+    if (previous && terminal(previous)) {
+      // 同轮的迟到心跳、停止询问都不能冲掉已知终态。新派发的重试不受旧回报阻塞。
+      if ((event.attempt ?? 1) <= (previous.attempt ?? 1)) return;
+      this.outbox.delete(event.messageId);
     }
-    this.outbox.set(report.messageId, event);
+    if (this.serverConfirmsReports && attempt && terminal(event)) {
+      this.outbox.set(event.messageId, event);
+      this.handlers.onReportPending?.({ ...report, attempt });
+    } else if (!online) this.outbox.set(event.messageId, event);
+    if (online) this.sendRaw(event);
   }
 
   /** 还在 outbox 里没送达的终态回报：进程退出前由 Bridge 落盘，下次加入时补发 */
   undeliveredReports(): InvocationReport[] {
-    return [...this.outbox.values()].filter(
-      (report) => report.status !== "received" && report.status !== "running",
-    );
+    return [...this.outbox.values()].filter(terminal);
   }
 
   /** 上报执行过程：只是实时状态，连接不可用就直接丢掉，不进 outbox */
@@ -371,6 +399,10 @@ export class RoomClient {
     return this.serverConfirmsUsage;
   }
 
+  get supportsReportReceipts(): boolean {
+    return this.serverConfirmsReports;
+  }
+
   /** TCP 已接通不代表已经恢复了撤回和停止状态。调用方在挑选回复对象之前也要等。 */
   async waitForSnapshot(): Promise<void> {
     const socket = this.socket;
@@ -386,7 +418,7 @@ export class RoomClient {
   }
 
   async sendMessage(
-    input: Omit<AgentReplyEvent, "type" | "requireActiveParent">,
+    input: Omit<AgentReplyEvent, "type" | "requireActiveParent" | "parentAttempt">,
   ): Promise<ChatMessage> {
     await this.waitForSnapshot();
     const promise = new Promise<ChatMessage>((resolve, reject) => {
@@ -396,10 +428,12 @@ export class RoomClient {
       }, 15_000);
       this.pending.set(input.clientMessageId, { resolve, reject, timer });
     });
+    const parentAttempt = this.handlers.attemptFor?.(input.parentMessageId);
     this.sendRaw({
       type: "message.send",
       ...input,
       requireActiveParent: true,
+      ...(parentAttempt !== undefined ? { parentAttempt } : {}),
     } satisfies AgentReplyEvent);
     return promise;
   }
@@ -457,6 +491,7 @@ export class RoomClient {
       this.joined = true;
       this.serverTracksInvocations = Array.isArray(event.invocations);
       this.serverConfirmsUsage = event.features?.includes("usage-ack") === true;
+      this.serverConfirmsReports = event.features?.includes("report-ack") === true;
       this.serverAcceptsTrace = event.features?.includes("trace") === true;
       this.serverAcceptsApproval = event.features?.includes("approval") === true;
       this.serverAcceptsAsk = event.features?.includes("ask") === true;
@@ -475,10 +510,24 @@ export class RoomClient {
         this.sendRaw({ type: "agent.tools", ...this.hiveTools });
       }
       if (this.typing) this.sendRaw({ type: "agent.typing", active: true });
-      if (this.serverTracksInvocations) {
-        for (const report of this.outbox.values()) this.sendRaw(report);
+      const own = new Map(
+        event.invocations?.filter((i) => i.agentId === event.self.id).map((i) => [i.messageId, i]),
+      );
+      for (const [id, report] of this.outbox) {
+        const current = own.get(id);
+        const replay = terminal(report)
+          ? current
+            ? canReplayTerminal(report, current)
+            : !this.serverConfirmsReports
+          : !current || (report.attempt ?? 1) === current.attempts;
+        if (!this.serverTracksInvocations || !replay) {
+          this.outbox.delete(id);
+          continue;
+        }
+        if (this.serverConfirmsReports && terminal(report)) report.attempt ??= 1;
+        else this.outbox.delete(id);
+        this.sendRaw(report);
       }
-      this.outbox.clear();
       // 补拉漏掉的消息要再请求服务端：服务端正好重启时会失败。不能让这个 Promise 无人接住
       // （Node 会把整个 Agent 进程崩掉，正在干的活全变成「结果未知」）；断开连接，重连后拿新快照再补一次
       const socket = this.socket;
@@ -502,6 +551,14 @@ export class RoomClient {
       this.handlers.onUsageRecorded?.(event.usageId);
       return;
     }
+    if (event.type === "invocation.report-ack") {
+      const pending = this.outbox.get(event.messageId);
+      if (pending && terminal(pending) && pending.attempt === event.attempt) {
+        this.outbox.delete(event.messageId);
+        this.handlers.onReportAck?.(event.messageId, event.attempt);
+      }
+      return;
+    }
     if (event.type === "agent.mentioned") {
       this.handlers.onMention(
         event.message,
@@ -514,6 +571,7 @@ export class RoomClient {
         event.resume === true,
         event.effort,
         event.laneKey,
+        event.attempt,
       );
       return;
     }

@@ -129,6 +129,27 @@ describe("whiteboard lifecycle wire compatibility", () => {
 });
 
 describe("automatic delivery and usage confirmation", () => {
+  it("scopes reports, automatic replies and terminal acknowledgements to a positive dispatch attempt", () => {
+    const messageId = "00000000-0000-4000-8000-000000000001";
+    const report = { type: "invocation.report", messageId, attempt: 2, status: "completed" };
+    const ack = { type: "invocation.report-ack", messageId, attempt: 2 };
+    const reply = {
+      type: "message.send",
+      clientMessageId: "r",
+      content: "ok",
+      parentMessageId: messageId,
+      parentAttempt: 2,
+    };
+    expect(clientEventSchema.parse(report)).toEqual(report);
+    expect(serverEventSchema.parse(ack)).toEqual(ack);
+    expect(clientEventSchema.parse(reply)).toEqual(reply);
+    for (const attempt of [0, -1, 1.5, "2"]) {
+      expect(clientEventSchema.safeParse({ ...report, attempt }).success).toBe(false);
+      expect(serverEventSchema.safeParse({ ...ack, attempt }).success).toBe(false);
+      expect(clientEventSchema.safeParse({ ...reply, parentAttempt: attempt }).success).toBe(false);
+    }
+  });
+
   it("keeps the parent guard and validates the per-turn usage id in both directions", () => {
     const id = "00000000-0000-4000-8000-000000000021";
     const reply = {

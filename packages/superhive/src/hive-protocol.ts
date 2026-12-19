@@ -249,11 +249,13 @@ export type AgentReplyEvent = {
   parentMessageId: string;
   attachmentIds?: string[];
   requireActiveParent?: boolean;
+  parentAttempt?: number;
 };
 
 export type InvocationReport = {
   type: "invocation.report";
   messageId: string;
+  attempt?: number;
   status: "received" | "running" | "completed" | "failed" | "cancelled" | "uncertain";
   detail?: string;
   /** detail 的结构化文案（键见 bridge-text.ts） */
@@ -304,6 +306,7 @@ export type ServerEvent =
   | {
       type: "agent.mentioned";
       message: ChatMessage;
+      attempt?: number;
       latestSeq: number;
       retry?: boolean;
       /** 人要求把这条插进正在执行的当前任务（不排队） */
@@ -350,6 +353,7 @@ export type ServerEvent =
   | { type: "agent.new-session"; requestId: string }
   | { type: "invocation.updated"; invocation: Invocation }
   | { type: "invocation.usage-recorded"; usageId: string }
+  | { type: "invocation.report-ack"; messageId: string; attempt: number }
   | { type: "presence.changed"; participant: Participant }
   | { type: "rooms.changed"; room: RoomSummary }
   /** 房间被房主彻底删除：在这个房间的连接离开，不再重连 */

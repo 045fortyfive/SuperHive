@@ -75,6 +75,7 @@ const self: Participant = {
 /** 记录 Bridge 对房间的所有调用，并允许测试直接触发服务端事件 */
 class FakeRoom {
   supportsUsageReceipts = false;
+  supportsReportReceipts = false;
   async waitForSnapshot() {}
   handlers!: RoomClientHandlers;
   messages: ChatMessage[] = [];
@@ -1778,6 +1779,7 @@ describe("AgentBridge", () => {
 
   it.each([
     ["REPLY_STOPPED", "cancelled"],
+    ["REPLY_SUPERSEDED", "cancelled"],
     ["REPLY_RECALLED", "completed"],
   ] as const)(
     "selects a remaining parent after %s and settles each message independently",
@@ -2735,6 +2737,139 @@ describe("AgentBridge", () => {
         expect(responder.calls).toHaveLength(1);
       },
     );
+
+    it.each([1, undefined])(
+      "does not restore a saved terminal from attempt %s over a running retry",
+      async (attempt) => {
+        const mention = chat();
+        room.supportsReportReceipts = true;
+        room.supportsUsageReceipts = true;
+        const messageId = mention.id;
+        await startBridge(
+          {
+            ...baseState(),
+            processedMessageIds: [messageId],
+            undeliveredReports: {
+              [messageId]: { messageId, status: "completed", ...(attempt ? { attempt } : {}) },
+            },
+            pendingUsage: { old: { messageId, usage: usageFor(100) } },
+          },
+          [invocationFor(mention, "running", { attempts: 2 })],
+        );
+        expect(room.reports).toEqual([
+          expect.objectContaining({ usageOnly: true, usageId: "old" }),
+        ]);
+        expect((await store.load())?.undeliveredReports).toBeUndefined();
+        expect(responder.calls).toHaveLength(0);
+      },
+    );
+
+    it("does not resume a crashed attempt after another process has started a retry", async () => {
+      const mention = chat();
+      room.messages.push(mention);
+      await startBridge(
+        {
+          ...baseState(),
+          inflight: crashed([mention.id], { attempts: { [mention.id]: 2 } }),
+        },
+        [invocationFor(mention, "running", { attempts: 3 })],
+      );
+      expect(room.reports).toHaveLength(0);
+      expect(responder.calls).toHaveLength(0);
+      expect((await store.load())?.processedMessageIds).toContain(mention.id);
+    });
+
+    it("keeps each dispatched attempt through batching, usage acknowledgement and stale terminal confirmation", async () => {
+      room.supportsReportReceipts = true;
+      room.supportsUsageReceipts = true;
+      const messages = [chat(), chat()];
+      room.messages.push(...messages);
+      const invocations = messages.map((m, i) => invocationFor(m, "queued", { attempts: i + 1 }));
+      await startBridge(baseState(), invocations);
+      await waitUntil(() => responder.calls.length === 1);
+      const [first, second] = messages.map((m) => m.id) as [string, string];
+      expect((await store.load())?.inflight?.attempts).toEqual({ [first]: 1, [second]: 2 });
+      responder.finish("NO_REPLY", "silent", usageFor(100));
+      await waitUntil(() => room.statuses(second).includes("completed"));
+      const usageId = room.reports.find((r) => r.usageId)?.usageId;
+      expect(usageId).toBeTruthy();
+      room.handlers.onUsageRecorded!(usageId!);
+      room.handlers.onReportAck!(second, 1);
+      room.handlers.onReportAck!(first, 1);
+      await vi.waitFor(async () => {
+        const state = await store.load();
+        expect(state?.pendingUsage).toBeUndefined();
+        expect(state?.undeliveredReports).toEqual({
+          [second]: expect.objectContaining({ status: "completed", attempt: 2 }),
+        });
+      });
+      room.handlers.onReportAck!(second, 2);
+      await vi.waitFor(async () =>
+        expect((await store.load())?.undeliveredReports).toBeUndefined(),
+      );
+    });
+
+    it("preserves a saved stop when a reconnect cancellation arrives before snapshot processing", async () => {
+      room.supportsReportReceipts = true;
+      const mention = chat();
+      const messageId = mention.id;
+      const stop = { messageId, status: "cancelled" as const, attempt: 2 };
+      vi.spyOn(room, "start").mockImplementationOnce(() => room.handlers.onCancel!(messageId));
+      await startBridge(
+        {
+          ...baseState(),
+          processedMessageIds: [messageId],
+          undeliveredReports: { [messageId]: stop },
+        },
+        [invocationFor(mention, "cancelling", { attempts: 2 })],
+      );
+      expect(room.reports).toEqual([stop]);
+      expect((await store.load())?.undeliveredReports?.[messageId]).toEqual(stop);
+      expect(responder.calls).toHaveLength(0);
+    });
+
+    it("saves a rejected delivery with the original dispatch before reporting the result", async () => {
+      room.supportsReportReceipts = true;
+      room.supportsUsageReceipts = true;
+      await startBridge(baseState());
+      const mention = chat();
+      room.messages.push(mention);
+      vi.spyOn(room, "sendMessage").mockRejectedValueOnce(
+        new RoomClientError("denied", "FORBIDDEN"),
+      );
+      room.handlers.onMention(
+        mention,
+        mention.seq,
+        true,
+        false,
+        false,
+        false,
+        undefined,
+        true,
+        undefined,
+        undefined,
+        2,
+      );
+      await waitUntil(() => responder.calls.length === 1);
+      await room.handlers.onSnapshot({
+        self,
+        participants: [self],
+        latestSeq: mention.seq,
+        messages: [mention],
+        invocations: [invocationFor(mention, "running", { attempts: 3 })],
+      });
+      expect(room.handlers.attemptFor?.(mention.id)).toBe(2);
+      responder.finish("answer", "thread", usageFor(100));
+      await waitUntil(() => room.statuses(mention.id).includes("uncertain"));
+      const saved = await store.load();
+      expect(saved?.processedMessageIds).toContain(mention.id);
+      expect(saved?.undeliveredReports?.[mention.id]).toMatchObject({
+        attempt: 2,
+        status: "uncertain",
+      });
+      expect(saved?.inflight).toBeUndefined();
+      expect(responder.calls).toHaveLength(1);
+    });
 
     it("keeps usage on disk through delivery and resends only the ledger entry until confirmed", async () => {
       room.supportsUsageReceipts = true;

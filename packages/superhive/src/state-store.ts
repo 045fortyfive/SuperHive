@@ -45,6 +45,8 @@ export type AgentState = {
    */
   inflight?: ToolHistory & {
     messageIds: string[];
+    /** 同批的每条消息可以处于不同的服务端重试轮次。旧记录只按首轮恢复。 */
+    attempts?: Record<string, number>;
     startedAt: string;
     /** 这些提及里最小的 seq：重启后补拉原文从它之前开始，不受 lastProcessedSeq 已越过它影响 */
     minSeq?: number;

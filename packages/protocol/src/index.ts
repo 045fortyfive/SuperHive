@@ -588,6 +588,8 @@ export const messageSendEventSchema = z.object({
   parentMessageId: z.string().uuid().optional(),
   /** Bridge 代发最终答复时，原消息已撤回或调用在停止就不再写入。 */
   requireActiveParent: z.boolean().optional(),
+  /** 自动回复对应的派发轮次，避免旧进程的回复间接结束新一轮。 */
+  parentAttempt: z.number().int().positive().optional(),
   /** 引用回复：同房间、未撤回的消息才记下，否则当作没引用，消息照常发出 */
   quotedMessageId: z.string().uuid().optional(),
   /** 发送并引导：@ 到的 Agent 正在执行任务时，把这条用来引导当前任务而不是排队（只对人发的消息有效） */
@@ -1299,6 +1301,8 @@ export const agentToolsEventSchema = z.object({
 export const invocationReportEventSchema = z.object({
   type: z.literal("invocation.report"),
   messageId: z.string().uuid(),
+  /** 派发时的 Invocation.attempts。人点重试后消息 ID 不变，旧轮只能补账。 */
+  attempt: z.number().int().positive().optional(),
   status: z.enum(["received", "running", "completed", "failed", "cancelled", "uncertain"]),
   detail: z.string().trim().max(500).optional(),
   /** detail 的结构化版本（Bridge 写的说明，例如上游出错、连续失败），网页按语言渲染 */
@@ -1492,6 +1496,7 @@ export const messagesPrunedEventSchema = z.object({
 export const agentMentionedEventSchema = z.object({
   type: z.literal("agent.mentioned"),
   message: chatMessageSchema,
+  attempt: z.number().int().positive().optional(),
   latestSeq: z.number().int().nonnegative(),
   /** 人在 UI 中显式重试：Agent 应忽略本地"已处理"记录重新执行 */
   retry: z.boolean().optional(),
@@ -1531,6 +1536,12 @@ export const invocationUpdatedEventSchema = z.object({
 export const usageRecordedEventSchema = z.object({
   type: z.literal("invocation.usage-recorded"),
   usageId: z.string().uuid(),
+});
+/** 这一轮的终态已处理（含已落定或已被重试取代），不必再发。只回给上报连接。 */
+export const reportAckEventSchema = z.object({
+  type: z.literal("invocation.report-ack"),
+  messageId: z.string().uuid(),
+  attempt: z.number().int().positive(),
 });
 export const whiteboardUpdatedEventSchema = z.object({
   type: z.literal("whiteboard.updated"),
@@ -1895,6 +1906,7 @@ export const serverEventSchema = z.discriminatedUnion("type", [
   agentNewSessionRequestEventSchema,
   invocationUpdatedEventSchema,
   usageRecordedEventSchema,
+  reportAckEventSchema,
   whiteboardUpdatedEventSchema,
   todoUpdatedEventSchema,
   todoRemovedEventSchema,

@@ -2139,6 +2139,10 @@ export const serverTexts = {
     zh: "这个房间里没有这条消息。",
     en: "There's no such message in this room.",
   },
+  "error.message.replySuperseded": {
+    zh: "任务已开始新一轮，未发送旧回复。",
+    en: "The task was retried. The previous reply was not sent.",
+  },
   "error.message.replyStopped": {
     zh: "任务已请求停止，未发送回复。",
     en: "A stop was requested for this task. The reply was not sent.",

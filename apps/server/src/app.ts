@@ -3651,10 +3651,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   ): void {
     const target = onlineAgent(message.roomId, agent.username);
     if (!target) return;
-    const laneKey = database.getInvocationFor(message.id, agent.id)?.laneKey;
+    const invocation = database.getInvocationFor(message.id, agent.id);
+    const laneKey = invocation?.laneKey;
     send(target.socket, {
       type: "agent.mentioned",
       message,
+      ...(invocation ? { attempt: invocation.attempts } : {}),
       ...(laneKey ? { laneKey } : {}),
       latestSeq: database.latestSeq(message.roomId),
       ...(retry ? { retry: true } : {}),
@@ -7094,10 +7096,15 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     report: Extract<ClientEvent, { type: "invocation.report" }>,
   ): void {
     let invocation = database.getInvocationFor(report.messageId, agent.id);
-    if (report.usageOnly) {
+    const differentAttempt =
+      report.attempt !== undefined && report.attempt !== (invocation?.attempts ?? 1);
+    if (report.usageOnly || differentAttempt) {
       // 重连只补这一笔账。即使原任务已落定或有人点了重试，也不碰状态和当前会话。
       if (!invocation || !report.usageId || !report.usage) return;
-      const updated = database.recordUsage(invocation, report.usage, undefined, report);
+      const updated = database.recordUsage(invocation, report.usage, undefined, {
+        usageId: report.usageId,
+        usageOnly: true,
+      });
       send(socket, { type: "invocation.usage-recorded", usageId: report.usageId });
       if (updated !== invocation) broadcastAll({ type: "invocation.updated", invocation: updated });
       return;
@@ -11576,6 +11583,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           "ask",
           "approval-context",
           "usage-ack",
+          "report-ack",
           "session",
           "tools",
           "room.switch",
@@ -12215,6 +12223,19 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
               throw new HiveError("FORBIDDEN", serverText("error.auth.agentsReportOnly"));
             }
             handleReport(socket, participant, event);
+            // 用量入账早于终态写入，两者独立确认。旧轮或已落定的终态也无需再投。
+            if (
+              event.attempt &&
+              !event.usageOnly &&
+              event.status !== "running" &&
+              event.status !== "received"
+            ) {
+              send(socket, {
+                type: "invocation.report-ack",
+                messageId: event.messageId,
+                attempt: event.attempt,
+              });
+            }
             return;
           }
           if (participant.type !== "human") {
@@ -12333,8 +12354,13 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         // 仅约束 Bridge 自动交付的新回复。已入库的同编号回复即使后来撤回也要确认；
         // 手动发言仍按 completeFromReply 的规则保留消息、停止后不再派发。
         if (participant.type === "agent" && event.requireActiveParent && event.parentMessageId) {
-          const status = database.getInvocationFor(event.parentMessageId, participant.id)?.status;
-          if (status === "cancelling" || status === "cancelled")
+          const invocation = database.getInvocationFor(event.parentMessageId, participant.id);
+          if (
+            event.parentAttempt !== undefined &&
+            event.parentAttempt !== (invocation?.attempts ?? 1)
+          )
+            throw new HiveError("REPLY_SUPERSEDED", serverText("error.message.replySuperseded"));
+          if (invocation?.status === "cancelling" || invocation?.status === "cancelled")
             throw new HiveError("REPLY_STOPPED", serverText("error.message.replyStopped"));
           const parent = database.getMessage(event.parentMessageId);
           if (parent?.roomId === participant.roomId && parent.deletedAt)
