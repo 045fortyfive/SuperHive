@@ -392,6 +392,7 @@ export class HiveError extends Error {
   constructor(
     public readonly code: string,
     message: string | ServerText,
+    public readonly retryAfterMs?: number,
   ) {
     super(typeof message === "string" ? message : zhText(message));
     this.name = "HiveError";
@@ -2291,14 +2292,17 @@ export class HiveDatabase {
     const hopCount = parent ? parent.hopCount + 1 : 0;
     // 子任务回执由服务端以被委派方名义代发、主 Agent 变动的提示由服务端以新主 Agent 名义代发，都不是它在发言，不占它每分钟的条数
     if (sender.type === "agent" && input.kind !== "receipt" && input.kind !== "notice") {
-      const since = new Date(Date.now() - 60_000).toISOString();
-      const recentCount = this.db
+      const now = Date.now();
+      const since = new Date(now - 60_000).toISOString();
+      const recent = this.db
         .prepare(
-          "SELECT COUNT(*) AS count FROM messages WHERE sender_id = ? AND sender_type = 'agent' AND created_at >= ? AND (kind IS NULL OR kind NOT IN ('receipt', 'notice'))",
+          "SELECT COUNT(*) AS count, MIN(created_at) AS oldest FROM messages WHERE sender_id = ? AND sender_type = 'agent' AND created_at >= ? AND (kind IS NULL OR kind NOT IN ('receipt', 'notice'))",
         )
-        .get(sender.id, since) as { count: number };
-      if (recentCount.count >= LIMITS.maxAgentRepliesPerMinute) {
-        throw new HiveError("RATE_LIMIT", serverText("error.message.rateLimit"));
+        .get(sender.id, since) as { count: number; oldest: string | null };
+      if (recent.count >= LIMITS.maxAgentRepliesPerMinute) {
+        // 窗口含左端点，最早一条满 60 秒后的下一毫秒才释放额度。返回相对时间，避免跨设备比时。
+        const retryAfterMs = recent.oldest ? Date.parse(recent.oldest) + 60_001 - now : undefined;
+        throw new HiveError("RATE_LIMIT", serverText("error.message.rateLimit"), retryAfterMs);
       }
     }
 

@@ -1,5 +1,6 @@
 import type {
   AgentQuotaEvent,
+  ApprovalRequestEvent,
   ChatMessage,
   Invocation,
   InvocationReport,
@@ -24,6 +25,7 @@ export class RoomClientError extends Error {
   constructor(
     message: string,
     readonly code: string,
+    readonly retryAfterMs?: number,
   ) {
     super(message);
     this.name = "RoomClientError";
@@ -140,6 +142,7 @@ export class RoomClient {
   private serverAcceptsApproval = false;
   /** 服务端能不能在执行中向人提问（审批带 choices / text），见 approvalRequestEventSchema */
   private serverAcceptsAsk = false;
+  private serverSupportsApprovalContext = false;
   private serverAcceptsSession = false;
   private serverAcceptsTools = false;
   private serverAcceptsQuota = false;
@@ -210,19 +213,17 @@ export class RoomClient {
 
   /** 上报执行过程：只是实时状态，连接不可用就直接丢掉，不进 outbox */
   /** 把执行中的权限申请交给服务端转给人批；连不上或服务端不支持时返回 false（调用方按拒绝处理） */
-  requestApproval(request: {
-    messageId: string;
-    requestId: string;
-    tool: string;
-    summary: string;
-    detail?: string;
-    /** 请人从中选一项（2～10 项）；服务端不支持提问时返回 false */
-    choices?: string[];
-    /** 请人写一段文字；服务端不支持提问时返回 false */
-    text?: boolean;
-  }): boolean {
+  requestApproval(request: Omit<ApprovalRequestEvent, "type">): boolean {
     if (!this.serverAcceptsApproval || this.socket?.readyState !== WebSocket.OPEN) return false;
-    if ((request.choices || request.text) && !this.serverAcceptsAsk) return false;
+    const ask = request.choices || request.text;
+    if (ask && !this.serverAcceptsAsk) return false;
+    // 旧服务端会把权限路径里的 @ 换成全角、把短时问题显示为 10 分钟。不能让人按错误的信息作答。
+    if (
+      !this.serverSupportsApprovalContext &&
+      (request.timeoutMs !== undefined ||
+        (!ask && (request.summary.includes("@") || request.detail?.includes("@"))))
+    )
+      return false;
     this.socket.send(JSON.stringify({ type: "approval.request", ...request }));
     return true;
   }
@@ -436,6 +437,7 @@ export class RoomClient {
       this.serverAcceptsTrace = event.features?.includes("trace") === true;
       this.serverAcceptsApproval = event.features?.includes("approval") === true;
       this.serverAcceptsAsk = event.features?.includes("ask") === true;
+      this.serverSupportsApprovalContext = event.features?.includes("approval-context") === true;
       this.serverAcceptsSession = event.features?.includes("session") === true;
       this.serverAcceptsNewSession = event.features?.includes("new-session") === true;
       this.sendNewSessionApplied();
@@ -547,11 +549,16 @@ export class RoomClient {
       return;
     }
     if (event.type === "error") {
-      const error = new RoomClientError(`${event.code}: ${event.message}`, event.code);
+      const error = new RoomClientError(
+        `${event.code}: ${event.message}`,
+        event.code,
+        event.retryAfterMs,
+      );
       if (event.code === "SESSION_PAUSED") this.paused = true;
-      const first = this.pending.entries().next().value as [string, PendingSend] | undefined;
-      if (first) {
-        const [clientMessageId, pending] = first;
+      // 有消息编号时只拒绝对应的那一条。旧服务端没有编号，仍按发送顺序处理。
+      const clientMessageId = event.clientMessageId ?? this.pending.keys().next().value;
+      const pending = clientMessageId && this.pending.get(clientMessageId);
+      if (clientMessageId && pending) {
         clearTimeout(pending.timer);
         this.pending.delete(clientMessageId);
         pending.reject(error);

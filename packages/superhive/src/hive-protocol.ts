@@ -259,6 +259,19 @@ export type InvocationReport = {
   stopDeferred?: boolean;
 };
 
+/** 服务端 approvalRequestEventSchema 对应的请求。 */
+export type ApprovalRequestEvent = {
+  type: "approval.request";
+  messageId: string;
+  requestId: string;
+  tool: string;
+  summary: string;
+  detail?: string;
+  choices?: string[];
+  text?: boolean;
+  timeoutMs?: number;
+};
+
 export type ServerEvent =
   | {
       type: "room.snapshot";
@@ -328,7 +341,13 @@ export type ServerEvent =
   | { type: "rooms.changed"; room: RoomSummary }
   /** 房间被房主彻底删除：在这个房间的连接离开，不再重连 */
   | { type: "room.deleted"; roomId: string; fallbackRoomId: string }
-  | { type: "error"; code: string; message: string; clientMessageId?: string };
+  | {
+      type: "error";
+      code: string;
+      message: string;
+      clientMessageId?: string;
+      retryAfterMs?: number;
+    };
 
 /**
  * Bridge 认得「房主给它换新会话」（agent.new-session）：加入房间时上报，和 @superhive/protocol 的

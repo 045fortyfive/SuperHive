@@ -48,6 +48,8 @@ export type HumanQuestion = {
   summary: string;
   detail?: string;
   choices?: string[];
+  /** 运行时留给这次回答的时间，服务端仍会限制最长等待时间。 */
+  timeoutMs?: number;
   /** 不用再答了（例如人已经在浏览器里登录完）：收回提问，resolve(undefined) */
   signal?: AbortSignal;
 };

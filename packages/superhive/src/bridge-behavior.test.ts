@@ -1668,6 +1668,92 @@ describe("AgentBridge", () => {
     expect(room.statuses(mention.id)).not.toContain("failed");
   });
 
+  it("retries only the same reply when the interleaved approval cards exhaust the message budget", async () => {
+    await startBridge(baseState());
+    const mention = chat();
+    room.messages.push(mention);
+    const send = vi
+      .spyOn(room, "sendMessage")
+      .mockRejectedValueOnce(new RoomClientError("wait", "RATE_LIMIT"))
+      .mockRejectedValueOnce(new RoomClientError("wait", "RATE_LIMIT"));
+    room.handlers.onMention(mention, mention.seq, false);
+    await waitUntil(() => responder.calls.length === 1);
+    responder.finish("表单已交付");
+    await waitUntil(
+      () => room.statuses(mention.id).includes("completed") || responder.calls.length > 1,
+    );
+    expect(responder.calls).toHaveLength(1);
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(new Set(send.mock.calls.map(([input]) => input.clientMessageId)).size).toBe(1);
+    expect(room.sent).toEqual([expect.objectContaining({ content: "表单已交付" })]);
+    expect(room.reports.some((r) => r.progress?.includes("等待发送"))).toBe(true);
+    expect((await store.load())?.inflight).toBeUndefined();
+  });
+
+  it.each(["rate", "offline", "permanent", "fetch"] as const)(
+    "does not re-execute on %s delivery failure",
+    async (kind) => {
+      extraTuning = { offlineRetryMs: 30 };
+      await startBridge(baseState());
+      const mention = chat();
+      room.messages.push(mention);
+      room.handlers.onMention(mention, mention.seq, false);
+      await waitUntil(() => responder.calls.length === 1);
+      const failed =
+        kind === "offline"
+          ? room.offlineError()
+          : new RoomClientError("detail", kind === "rate" ? "RATE_LIMIT" : "FORBIDDEN");
+      if (kind === "fetch") vi.spyOn(room, "fetchMessages").mockRejectedValue(failed);
+      else vi.spyOn(room, "sendMessage").mockRejectedValue(failed);
+      responder.finish("done");
+      await waitUntil(
+        () => room.statuses(mention.id).includes("uncertain") || responder.calls.length > 1,
+      );
+      expect(responder.calls).toHaveLength(1);
+      expect(room.statuses(mention.id)).toContain("uncertain");
+      expect((await store.load())?.processedMessageIds).toContain(mention.id);
+      expect(room.sent).toHaveLength(0);
+    },
+  );
+
+  it("honors the server wait and stops delivery on cancellation without repeating the turn", async () => {
+    extraTuning = { offlineRetryMs: 90_000 };
+    await startBridge(baseState());
+    const mention = chat();
+    room.messages.push(mention);
+    const send = vi
+      .spyOn(room, "sendMessage")
+      .mockRejectedValueOnce(new RoomClientError("wait", "RATE_LIMIT", 60_000));
+    room.handlers.onMention(mention, mention.seq, false);
+    await waitUntil(() => responder.calls.length === 1);
+    responder.finish("done");
+    await waitUntil(() => send.mock.calls.length === 1);
+    expect((await store.load())?.inflight?.delivering).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    room.handlers.onCancel?.(mention.id);
+    await waitUntil(() => room.statuses(mention.id).includes("cancelled"));
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(responder.calls).toHaveLength(1);
+  });
+
+  it("does not send a rate-limited reply after the trigger was recalled", async () => {
+    await startBridge(baseState());
+    const mention = chat();
+    room.messages.push(mention);
+    const send = vi.spyOn(room, "sendMessage").mockImplementationOnce(async () => {
+      room.handlers.onMessageDeleted?.(mention);
+      throw new RoomClientError("wait", "RATE_LIMIT", 10);
+    });
+    room.handlers.onMention(mention, mention.seq, false);
+    await waitUntil(() => responder.calls.length === 1);
+    responder.finish("done");
+    await waitUntil(() => bridgeLogs.some((line) => line.includes(`已处理 #${mention.seq}`)));
+    expect((await store.load())?.processedMessageIds).toContain(mention.id);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(responder.calls).toHaveLength(1);
+    expect(room.sent).toHaveLength(0);
+  });
+
   /** RoomClient 读请求到时限放弃时抛的错误（AbortSignal.timeout） */
   const requestTimeout = () =>
     new DOMException("The operation was aborted due to timeout", "TimeoutError");
@@ -2540,6 +2626,18 @@ describe("AgentBridge", () => {
       ...extra,
     });
 
+    it("does not start the model after the bridge exits during delivery", async () => {
+      const mention = chat();
+      room.messages.push(mention);
+      await startBridge(
+        { ...baseState(), inflight: crashed([mention.id], { delivering: true, threadId: "old" }) },
+        [invocationFor(mention, "running")],
+      );
+      await flush();
+      expect(room.statuses(mention.id)).toContain("uncertain");
+      expect(responder.calls).toHaveLength(0);
+      expect((await store.load())?.processedMessageIds).toContain(mention.id);
+    });
     it("reruns a side-effect-free turn after a crash and says so on the card", async () => {
       const mention = chat();
       room.messages.push(mention);

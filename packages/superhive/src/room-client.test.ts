@@ -108,6 +108,54 @@ describe("RoomClient", () => {
     1_000,
   );
 
+  it("only rejects the matching pending reply and forwards the server's retry delay", async () => {
+    server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await waitFor<void>((resolve) => server!.on("listening", () => resolve()));
+    const port = (server.address() as AddressInfo).port;
+    server.on("connection", (socket) =>
+      socket.on("message", (raw) => {
+        const event = JSON.parse(raw.toString());
+        if (event.type === "participant.join")
+          socket.send(
+            JSON.stringify({
+              type: "room.snapshot",
+              self: { id: "self" },
+              participants: [],
+              messages: [],
+              latestSeq: 0,
+            }),
+          );
+        if (event.clientMessageId === "second") {
+          socket.send(
+            JSON.stringify({
+              type: "error",
+              code: "RATE_LIMIT",
+              message: "wait",
+              clientMessageId: "second",
+              retryAfterMs: 3456,
+            }),
+          );
+          socket.send(
+            JSON.stringify({ type: "message.created", message: { clientMessageId: "first" } }),
+          );
+        }
+      }),
+    );
+    await waitFor<void>((resolve) => {
+      client = new RoomClient(
+        { serverUrl: `http://127.0.0.1:${port}`, roomId: "general", username: "a", token: "t" },
+        { onSnapshot: () => resolve(), onMention: () => undefined, onError: () => undefined },
+      );
+      client.start();
+    });
+    const send = (id: string) =>
+      client!.sendMessage({ clientMessageId: id, parentMessageId: "root", content: id });
+    await Promise.all([
+      expect(send("first")).resolves.toMatchObject({ clientMessageId: "first" }),
+      expect(send("second")).rejects.toMatchObject({ code: "RATE_LIMIT", retryAfterMs: 3456 }),
+    ]);
+  });
+
   it("reports a failed snapshot catch-up instead of crashing, then reconnects for a fresh snapshot", async () => {
     server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
     await waitFor<void>((resolve) => server!.on("listening", () => resolve()));
@@ -470,6 +518,43 @@ describe("RoomClient with an older server", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(received.map((event) => event.type)).toEqual(["participant.join"]);
   });
+
+  it.each([false, true])(
+    "only sends literal approvals and timed questions when supported (%s)",
+    async (supported) => {
+      server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+      await waitFor<void>((resolve) => server!.on("listening", () => resolve()));
+      const port = (server.address() as AddressInfo).port;
+      server.on("connection", (socket) =>
+        socket.once("message", () =>
+          socket.send(
+            JSON.stringify({
+              type: "room.snapshot",
+              self: { id: "self" },
+              participants: [],
+              messages: [],
+              latestSeq: 0,
+              features: ["approval", "ask", ...(supported ? ["approval-context"] : [])],
+            }),
+          ),
+        ),
+      );
+      const ready = waitFor<void>((resolve) => {
+        client = new RoomClient(
+          { serverUrl: `http://127.0.0.1:${port}`, roomId: "general", username: "a", token: "t" },
+          { onSnapshot: () => resolve(), onMention: () => undefined, onError: () => undefined },
+        );
+        client.start();
+      });
+      await ready;
+      const base = { messageId: "m", requestId: "r", tool: "permissions", summary: "read" };
+      expect(client!.requestApproval(base)).toBe(true);
+      expect(client!.requestApproval({ ...base, text: true })).toBe(true);
+      expect(client!.requestApproval({ ...base, text: true, timeoutMs: 400 })).toBe(supported);
+      expect(client!.requestApproval({ ...base, detail: "/pkg/@scope" })).toBe(supported);
+      expect(client!.requestApproval({ ...base, summary: "/pkg/@scope" })).toBe(supported);
+    },
+  );
 
   it("reports the provider session after joining a server that supports it, and again on reconnect", async () => {
     server = new WebSocketServer({ host: "127.0.0.1", port: 0 });

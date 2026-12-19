@@ -2095,10 +2095,36 @@ describe("Codex server requests", () => {
     );
     send(inputMethod, { questions: [choice], autoResolutionMs: 10 });
     await vi.waitFor(() => expect(server.responseTo("q")?.result).toEqual({ answers: {} }));
+    expect(askHuman.mock.calls[0]![0].timeoutMs).toBeGreaterThan(0);
+    expect(askHuman.mock.calls[0]![0].timeoutMs).toBeLessThanOrEqual(10);
     expect(askHuman.mock.calls[0]![0].signal?.aborted).toBe(true);
     late("Blue");
     await flush();
     expect(server.sent.filter((m) => m.id === "q")).toHaveLength(1);
+    await close();
+  });
+  it("carries the remaining deadline into later questions in the same request", async () => {
+    const { send, askHuman, close } = await start();
+    let next!: (answer: string) => void;
+    askHuman
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            next = resolve;
+          }),
+      )
+      .mockResolvedValueOnce("Blue");
+    send(inputMethod, {
+      questions: [choice, { ...choice, id: "second" }],
+      autoResolutionMs: 10_000,
+    });
+    await flush();
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    next("Blue");
+    await flush();
+    const [first, second] = askHuman.mock.calls.map(([q]) => q.timeoutMs!);
+    expect(second).toBeGreaterThan(0);
+    expect(second).toBeLessThan(first!);
     await close();
   });
   it("stops a multi-question prompt when the server no longer needs it", async () => {
@@ -2245,6 +2271,77 @@ describe("Codex server requests", () => {
       expect(server.responseTo(id)?.result).toEqual({ decision: "decline" });
     for (const id of ["url", "password"])
       expect(server.responseTo(id)?.result.action).toBe("decline");
+    await close();
+  });
+  it.each([
+    "Enter your passcode",
+    "Pass-code",
+    "请输入动态口令",
+    "动态密碼",
+    "loginPin",
+    "OTPCode",
+    "one–time code",
+    "PIN",
+    "oneTimeCode",
+    "verification_code",
+    "ＰＡＳＳＣＯＤＥ",
+    "短信校验码",
+    "安全码",
+    "２ＦＡ",
+  ])("keeps %s out of public native and MCP questions", async (value) => {
+    const { server, send, askHuman, requestApproval, close } = await start();
+    send(
+      inputMethod,
+      { questions: [choice, { ...choice, id: "extra", question: value }] },
+      "native",
+    );
+    for (const [id, properties] of [
+      ["name", { [value]: { type: "string" } }],
+      ["title", { label: { type: "boolean" }, prompt: { type: "string", title: value } }],
+      ["description", { another: { type: "string", description: value } }],
+    ] as const)
+      send(mcpMethod, { ...form, requestedSchema: { type: "object", properties } }, id);
+    await flush();
+    expect(askHuman).not.toHaveBeenCalled();
+    expect(requestApproval).not.toHaveBeenCalled();
+    expect(server.responseTo("native")?.result).toEqual({ answers: {} });
+    for (const id of ["name", "title", "description"])
+      expect(server.responseTo(id)?.result.action).toBe("decline");
+    await close();
+  });
+  it("preserves ordinary input containing the letters pin", async () => {
+    const { server, send, askHuman, close } = await start();
+    askHuman.mockResolvedValueOnce("Blue");
+    send(inputMethod, { questions: [{ ...choice, question: "Shipping method?" }] });
+    await flush();
+    expect(server.responseTo("q")?.result.answers.color.answers).toEqual(["Blue"]);
+    await close();
+  });
+  it("labels terminal input separately and shows both working directory and environment", async () => {
+    const { send, requestApproval, server, close } = await start();
+    for (const kind of ["command", "humanCommand", "writeStdin", "future"])
+      send(
+        approvalMethod,
+        { kind, environmentId: "local", cwd: "/workspace", command: "echo fixture", reason: "why" },
+        kind,
+      );
+    send(approvalMethod, { kind: "writeStdin" }, "blank");
+    send(approvalMethod, { kind: "command", command: "echo fixture", cwd: "a\nb" }, "badDir");
+    send(approvalMethod, { kind: "command", command: ["echo", {}] }, "badCommand");
+    await flush();
+    expect(requestApproval.mock.calls.map(([r]) => r.tool)).toEqual([
+      "command",
+      "humanCommand",
+      "writeStdin",
+    ]);
+    for (const [r] of requestApproval.mock.calls) {
+      expect(r.detail).toContain("local");
+      expect(r.detail).toContain("/workspace");
+      expect(r.detail).toContain("why");
+    }
+    expect(requestApproval.mock.calls[2]![0].summary).toContain("终端");
+    for (const id of ["future", "blank", "badDir", "badCommand"])
+      expect(server.responseTo(id)?.result).toEqual({ decision: "decline" });
     await close();
   });
   it("shows the exact requested network and paths, and never grants session scope", async () => {

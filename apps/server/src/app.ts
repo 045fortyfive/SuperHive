@@ -4686,14 +4686,31 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       invocation,
       ...database.invocationAncestors(invocation.id),
     ]);
-    const minutes = Math.round(LIMITS.approvalTimeoutMs / 60_000);
+    const timeoutMs = Math.min(
+      LIMITS.approvalTimeoutMs,
+      (event.choices || event.text) && event.timeoutMs ? event.timeoutMs : LIMITS.approvalTimeoutMs,
+    );
+    const timed = timeoutMs < LIMITS.approvalTimeoutMs;
+    // 权限目标不能把 @ 改成全角，也不能让 Markdown 改写路径。用比内容更长的围栏，
+    // 正文与网页卡片都显示原文，房间的提及解析也会跳过整段。
+    const detail = event.detail ? `\n${event.detail}` : "";
+    const literal =
+      !event.choices && !event.text && /[@`*_[\]<>~\\]| {2}/.test(event.summary + detail);
+    const fence = literal ? fenceFor([event.summary, detail]) : "";
+    if (detail.length > 4000 || fence.length > 4000) {
+      deny("申请内容过长，无法完整展示。");
+      return;
+    }
     const common = {
       asker: root?.type === "human" ? `@${root.username} ` : "",
       agent: agent.username,
       tool: quoteWithoutMentions(event.tool, 64),
-      summary: quoteWithoutMentions(event.summary, 1000),
-      detail: event.detail ? `\n${quoteWithoutMentions(event.detail, 4000)}` : "",
-      minutes,
+      summary: literal ? event.summary : quoteWithoutMentions(event.summary, 1000),
+      detail: literal ? detail : quoteWithoutMentions(detail, 4000),
+      // 正常时限按十分之一秒显示，避免把发题消耗的几毫秒写成冗长小数。
+      ...(timed
+        ? { seconds: timeoutMs < 100 ? timeoutMs / 1000 : Math.round(timeoutMs / 100) / 10 }
+        : { minutes: Math.round(timeoutMs / 60_000) }),
     };
     // 执行中要人回答的问题（Bee 扩展的选择框、输入框）：选项按显示长度截断，答案按序号交回，原文不用经过这里
     const ask: PendingApproval["ask"] = event.choices
@@ -4719,7 +4736,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
               { key: "B", label: "拒绝" },
             ];
     const approvalText = ask
-      ? serverText("approval.ask", {
+      ? serverText(timed ? "approval.askTimed" : "approval.ask", {
           ...common,
           choices: options
             ? serverText("question.choices", {
@@ -4731,7 +4748,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
             : "",
           hint: serverText(options ? "approval.askHintChoice" : "approval.askHintText"),
         })
-      : serverText("approval.request", common);
+      : literal
+        ? serverText("approval.requestLiteral", { ...common, fence })
+        : serverText("approval.request", common);
     let question: ChatMessage;
     try {
       question = createAndDispatchMessage(
@@ -4755,10 +4774,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       deny(`没能把申请发给人：${error instanceof Error ? error.message : String(error)}`);
       return;
     }
-    const timer = setTimeout(
-      () => settleApproval(event.requestId, "expired"),
-      LIMITS.approvalTimeoutMs,
-    );
+    const timer = setTimeout(() => settleApproval(event.requestId, "expired"), timeoutMs);
     timer.unref?.();
     approvals.set(event.requestId, {
       requestId: event.requestId,
@@ -11544,6 +11560,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           "trace",
           "approval",
           "ask",
+          "approval-context",
           "session",
           "tools",
           "room.switch",
@@ -12332,6 +12349,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         send(socket, {
           type: "error",
           code: hiveError?.code ?? "MESSAGE_FAILED",
+          ...(hiveError?.retryAfterMs ? { retryAfterMs: hiveError.retryAfterMs } : {}),
           ...wsText(
             hiveError?.text ?? (hiveError ? hiveError.message : serverText("error.ws.sendFailed")),
           ),
@@ -12515,6 +12533,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     }
     connections.clear();
     onlineByName.clear();
+    // 运行时可指定很短的提问时限。数据库关闭后不能让回调再去读取已失效的申请。
+    for (const pending of approvals.values()) clearTimeout(pending.timer);
+    approvals.clear();
+    approvalByQuestion.clear();
     databaseClosed = true;
     database.close();
   });

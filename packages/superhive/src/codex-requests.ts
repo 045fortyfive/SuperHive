@@ -14,14 +14,17 @@ function validText(value: unknown, max: number): value is string {
   );
 }
 
-const commandText = (command: unknown): string =>
-  Array.isArray(command)
-    ? command.map(String).join(" ")
-    : typeof command === "string"
-      ? command
-      : "";
+function commandText(command: unknown): string | undefined {
+  if (typeof command === "string") return command;
+  if (!Array.isArray(command) || !command.every((part) => part === "" || validText(part, 1000)))
+    return;
+  // 旧版传 argv，保留空参数和含空格的参数边界。
+  return command
+    .map((part: string) => (/^[a-zA-Z0-9_./:@+=,-]+$/.test(part) ? part : JSON.stringify(part)))
+    .join(" ");
+}
 
-/** 审批请求给人看的摘要；不是审批类请求（或无法问人的 MCP 表单）返回 undefined */
+/** 审批请求给人看的摘要。命令、终端输入和网络连接要能区分。 */
 function codexApprovalRequest(method: string, params: any): ApprovalRequest | undefined {
   const reason =
     typeof params?.reason === "string" && params.reason.trim() ? params.reason : undefined;
@@ -35,22 +38,35 @@ function codexApprovalRequest(method: string, params: any): ApprovalRequest | un
         return;
       // 普通确认框没有展示额外权限的地方，不能连带批准。
       if (params?.additionalPermissions != null) return;
+      if (reason && !validText(reason, 4000)) return;
+      const kind = params?.kind ?? "command";
+      if (!["command", "humanCommand", "writeStdin"].includes(kind)) return;
+      if (params.environmentId != null && !validText(params.environmentId, 200)) return;
+      if (params.cwd != null && !validText(params.cwd, 3900)) return;
+      const context = [
+        params.environmentId && `环境 ${params.environmentId}`,
+        params.cwd && `目录 ${params.cwd}`,
+        reason,
+      ]
+        .filter(Boolean)
+        .join("\n");
+      if (context.length > 4000) return;
       const network = params?.networkApprovalContext;
       if (network != null) {
+        if (kind === "writeStdin") return;
         if (!validText(network.host, 500) || !validText(network.protocol, 32)) return;
         return {
           tool: "network",
           summary: `连接 ${network.protocol}://${network.host}`,
-          ...(reason ? { detail: reason } : {}),
+          ...(context ? { detail: context } : {}),
         };
       }
       const command = commandText(params?.command);
-      if (command && !validText(command, 1000)) return;
+      if (!validText(command, 1000)) return;
       return {
-        tool: "command",
-        summary: command || reason || "运行沙箱外的命令",
-        ...(reason && command ? { detail: reason } : {}),
-        ...(typeof params?.cwd === "string" && !reason ? { detail: `目录：${params.cwd}` } : {}),
+        tool: kind,
+        summary: kind === "writeStdin" ? `向已有终端输入「${command}」` : command,
+        ...(context ? { detail: context } : {}),
       };
     }
     case "item/fileChange/requestApproval":
@@ -219,8 +235,21 @@ export class CodexRequests {
   }
 
   private async answer(method: string, params: any, signal: AbortSignal) {
-    if (method === "item/tool/requestUserInput")
-      return this.ask && codexUserInput(params.questions, this.ask, signal);
+    if (method === "item/tool/requestUserInput") {
+      const ask = this.ask;
+      if (!ask) return;
+      if (params.autoResolutionMs == null) return codexUserInput(params.questions, ask, signal);
+      // 旧版 Codex 为整组问题共用一个计时器，后续问题只能使用剩余时间。
+      const deadline = Date.now() + params.autoResolutionMs;
+      return codexUserInput(
+        params.questions,
+        (question) => {
+          const timeoutMs = deadline - Date.now();
+          return timeoutMs > 0 ? ask({ ...question, timeoutMs }) : Promise.resolve(undefined);
+        },
+        signal,
+      );
+    }
     if (!this.workspace) return;
     if (method === "mcpServer/elicitation/request")
       return codexElicitation(params, this.ask, this.approve, signal);
@@ -231,7 +260,9 @@ export class CodexRequests {
     if (
       !request ||
       !validText(request.summary, 1000) ||
-      (request.detail && !validText(request.detail, 4000))
+      (request.detail &&
+        (request.detail.length > 4000 ||
+          !request.detail.split("\n").every((line) => validText(line, 4000))))
     )
       return;
     const allow = await this.approve({ ...request, signal });

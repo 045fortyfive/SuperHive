@@ -6,7 +6,15 @@ import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import { LIMITS, type ChatMessage, type Schedule, type ServerEvent } from "@superhive/protocol";
+import {
+  LIMITS,
+  parseMentions,
+  questionBodyText,
+  renderServerText,
+  type ChatMessage,
+  type Schedule,
+  type ServerEvent,
+} from "@superhive/protocol";
 import { buildApp } from "./app.js";
 import { HiveDatabase } from "./database.js";
 import { Peer } from "./test-peer.js";
@@ -1515,6 +1523,52 @@ describe("progress messages", () => {
 });
 
 describe("runtime approvals", () => {
+  it("keeps permission paths verbatim without mentioning anyone except the requester", async () => {
+    const { alice, helper, trigger } = await executingRoom();
+    const requestId = "00000000-0000-4000-8000-00000000c001";
+    const detail = "读取 /sample/@example/package\n写入 /sample/@helper/```unsafe\n@other";
+    helper.send({
+      type: "approval.request",
+      messageId: trigger.id,
+      requestId,
+      tool: "permissions",
+      summary: "允许 @other 的文件？",
+      detail,
+    });
+    const { message } = (await alice.next(
+      (e) => e.type === "message.created" && e.message.approval?.requestId === requestId,
+    )) as Extract<ServerEvent, { type: "message.created" }>;
+    for (const body of [message.content, renderServerText(questionBodyText(message.text), "en")!]) {
+      expect(body).toContain(detail);
+      expect(body).toContain("允许 @other 的文件？");
+      expect(parseMentions(body)).toEqual(["Alice"]);
+    }
+    expect(message.mentions).toEqual(["Alice"]);
+  });
+
+  it("shows and enforces the shorter runtime deadline on the full question and card", async () => {
+    const { alice, helper, trigger } = await executingRoom();
+    const requestId = "00000000-0000-4000-8000-00000000c002";
+    helper.send({
+      type: "approval.request",
+      messageId: trigger.id,
+      requestId,
+      tool: "Codex",
+      summary: "Now?",
+      choices: ["Yes", "No"],
+      timeoutMs: 400,
+    });
+    const { message } = (await alice.next(
+      (e) => e.type === "message.created" && e.message.approval?.requestId === requestId,
+    )) as Extract<ServerEvent, { type: "message.created" }>;
+    expect(message.content).toContain("0.4 秒");
+    expect(renderServerText(questionBodyText(message.text), "en")).toContain("0.4 s");
+    await alice.next((e) => e.type === "approval.updated" && e.state === "expired");
+    expect(
+      await helper.next((e) => e.type === "approval.decision" && e.requestId === requestId),
+    ).toMatchObject({ allow: false });
+  });
+
   it("asks the task's human to approve, and hands the decision back to the running turn", async () => {
     const { alice, helper, trigger } = await executingRoom();
     const ask = (requestId: string, summary: string) =>

@@ -671,9 +671,17 @@ export const serverTexts = {
     zh: "{asker}🔐 {agent} 申请权限（{tool}）：{summary}{detail}\nA. 允许\nB. 拒绝\n（点选，或回复这条消息「允许 / 拒绝」；{minutes} 分钟内没人批按拒绝处理）",
     en: "{asker}🔐 {agent} is requesting permission ({tool}): {summary}{detail}\nA. Allow\nB. Deny\n(Pick one, or reply Allow / Deny to this message. It's denied if no one decides within {minutes} min.)",
   },
+  "approval.requestLiteral": {
+    zh: "{asker}🔐 {agent} 申请权限（{tool}）\n{fence}\n{summary}{detail}\n{fence}\nA. 允许\nB. 拒绝\n（点选，或回复这条消息「允许 / 拒绝」；{minutes} 分钟内没人批按拒绝处理）",
+    en: "{asker}🔐 {agent} is requesting permission ({tool})\n{fence}\n{summary}{detail}\n{fence}\nA. Allow\nB. Deny\n(Pick one, or reply Allow / Deny to this message. It's denied if no one decides within {minutes} min.)",
+  },
   "approval.ask": {
     zh: "{asker}❓ {agent} 执行中要你回答（{tool}）：{summary}{detail}{choices}\n（{hint}；{minutes} 分钟内没人答，就按没回答接着做）",
     en: "{asker}❓ {agent} needs your answer while working ({tool}): {summary}{detail}{choices}\n({hint}. If no one answers within {minutes} min, it carries on without an answer.)",
+  },
+  "approval.askTimed": {
+    zh: "{asker}❓ {agent} 执行中要你回答（{tool}）：{summary}{detail}{choices}\n（{hint}；{seconds} 秒内没人答，就按没回答接着做）",
+    en: "{asker}❓ {agent} needs your answer while working ({tool}): {summary}{detail}{choices}\n({hint}. If no one answers within {seconds} s, it carries on without an answer.)",
   },
   "approval.askHintChoice": {
     zh: "点选一项，或回复这条消息写选项字母",
@@ -688,6 +696,14 @@ export const serverTexts = {
   "approval.body": {
     zh: "{asker}🔐 {agent} 申请权限（{tool}）：{summary}{detail}\n（{minutes} 分钟内没人批按拒绝处理）",
     en: "{asker}🔐 {agent} is requesting permission ({tool}): {summary}{detail}\n(It's denied if no one decides within {minutes} min.)",
+  },
+  "approval.literalBody": {
+    zh: "{asker}🔐 {agent} 申请权限（{tool}）\n{fence}\n{summary}{detail}\n{fence}\n（{minutes} 分钟内没人批按拒绝处理）",
+    en: "{asker}🔐 {agent} is requesting permission ({tool})\n{fence}\n{summary}{detail}\n{fence}\n(It's denied if no one decides within {minutes} min.)",
+  },
+  "approval.askTimedBody": {
+    zh: "{asker}❓ {agent} 执行中要你回答（{tool}）：{summary}{detail}\n（{seconds} 秒内没人答，就按没回答接着做）",
+    en: "{asker}❓ {agent} needs your answer while working ({tool}): {summary}{detail}\n(If no one answers within {seconds} s, it carries on without an answer.)",
   },
   "approval.askBody": {
     zh: "{asker}❓ {agent} 执行中要你回答（{tool}）：{summary}{detail}\n（{minutes} 分钟内没人答，就按没回答接着做）",
@@ -3247,16 +3263,16 @@ export function questionBodyText(text: WireServerText | undefined): ServerText |
       names.flatMap((name) => (params[name] === undefined ? [] : [[name, params[name]!]])),
     );
   if (text?.key === "question.ask") return serverText("question.body", pick(["asker", "question"]));
-  if (text?.key === "approval.request") {
+  if (text?.key === "approval.request" || text?.key === "approval.requestLiteral") {
     return serverText(
-      "approval.body",
-      pick(["asker", "agent", "tool", "summary", "detail", "minutes"]),
+      text.key === "approval.requestLiteral" ? "approval.literalBody" : "approval.body",
+      pick(["asker", "agent", "tool", "summary", "detail", "minutes", "fence"]),
     );
   }
-  if (text?.key === "approval.ask") {
+  if (text?.key === "approval.ask" || text?.key === "approval.askTimed") {
     return serverText(
-      "approval.askBody",
-      pick(["asker", "agent", "tool", "summary", "detail", "minutes"]),
+      text.key === "approval.askTimed" ? "approval.askTimedBody" : "approval.askBody",
+      pick(["asker", "agent", "tool", "summary", "detail", "minutes", "seconds"]),
     );
   }
   return undefined;

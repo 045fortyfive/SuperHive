@@ -5,8 +5,26 @@ import { redactTrace } from "./trace.js";
 type Ask = NonNullable<AgentReplyInput["askHuman"]>;
 
 // 提问和回答都会出现在房间。不能用普通输入框代收秘密，不能把截断后无法区分的选项交给人选。
-const sensitive =
-  /(?:passw(?:or)?d|passphrase|secret|credential|api[_ -]?key|private[_ -]?key|token|(?:^|\W|_)otp(?:$|\W|_)|one.time.code|密码|密钥|令牌|验证码)/i;
+function sensitive(value: string) {
+  // 字段名也常用 loginPin、one_time_code，标题还可能是全角文字。只归一化检查，不改变原文。
+  const text = value
+    .normalize("NFKC")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .toLowerCase();
+  if (/(?:^|[^a-z])(?:pin|otp|totp|hotp|2fa|mfa|pwd)(?:$|[^a-z])/.test(text)) return true;
+  const compact = text.replace(/[^\p{L}\p{N}]+/gu, "");
+  return (
+    /pass(?:w(?:or)?d|phrase|code|key)|secret|credential|apikey|privatekey|token/.test(compact) ||
+    /(?:login|security|account|card|payment|verification)pin|pincode/.test(compact) ||
+    /(?:onetime|verification|security|recovery|backup|login|authentication|auth|sms|confirmation|access)code/.test(
+      compact,
+    ) ||
+    /密[码碼钥鑰]|口令|令牌|(?:[验驗][证證]|校[验驗]|安全|短[信訊]|[动動][态態]|[认認][证證]|授[权權]|登[录錄]|[备備]用|一次性)[码碼]/.test(
+      compact,
+    )
+  );
+}
 const visible = (max: number) =>
   z
     .string()
@@ -16,7 +34,7 @@ const visible = (max: number) =>
       (s) =>
         s === s.trim() &&
         !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(s) &&
-        !sensitive.test(s) &&
+        !sensitive(s) &&
         redactTrace(s, "") === s,
     );
 const key = visible(120).refine((s) => !["__proto__", "prototype", "constructor"].includes(s));

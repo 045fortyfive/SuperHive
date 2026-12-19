@@ -7555,7 +7555,11 @@ export class ImHub {
               : cards
                 ? "im.ask.choiceCards"
                 : "im.ask.choiceReply",
-            { minutes: ask.minutes },
+            {
+              duration: ask.seconds
+                ? t("im.ask.seconds", { seconds: ask.seconds })
+                : t("im.ask.minutes", { minutes: ask.minutes }),
+            },
           )
         : t(
             !message.question
@@ -8389,10 +8393,13 @@ const QUESTION_CLOSED_LABELS: Record<QuestionClosed, ImTextKey> = {
  */
 function askOf(
   message: ChatMessage,
-): { kind: "choice" | "text"; text: string; minutes: string } | undefined {
+): { kind: "choice" | "text"; text: string; minutes: string; seconds: string } | undefined {
   const kind = message.approval?.ask;
   if (!kind) return undefined;
-  const params = message.text?.key === "approval.ask" ? (message.text.params ?? {}) : {};
+  const params =
+    message.text?.key === "approval.ask" || message.text?.key === "approval.askTimed"
+      ? (message.text.params ?? {})
+      : {};
   const value = (name: string) => {
     const item = params[name];
     return typeof item === "string" || typeof item === "number" ? String(item) : "";
@@ -8400,6 +8407,7 @@ function askOf(
   return {
     kind,
     text: `${value("summary")}${value("detail")}`.trim(),
+    seconds: value("seconds"),
     minutes: value("minutes") || String(Math.round(LIMITS.approvalTimeoutMs / 60_000)),
   };
 }
@@ -8439,12 +8447,15 @@ function approvalLayout(
       icon: "close_outlined",
     },
   ];
-  if (message.text?.key === "approval.request") {
-    const details = `${value("summary")}${value("detail")}`.trim();
+  if (message.text?.key === "approval.request" || message.text?.key === "approval.requestLiteral") {
+    const raw = `${value("summary")}${value("detail")}`;
+    // 灰底引用不走卡片的真提及替换。保留原围栏以便与网页逐字核对权限目标。
+    const fence = value("fence");
+    const details = fence ? `${fence}\n${raw}\n${fence}` : plain(raw.trim());
     return {
       fields: [{ label: t("im.field.action"), value: plain(value("tool")) }],
       ...(details
-        ? { quote: { label: t("im.field.details"), text: plain(details), afterFields: true } }
+        ? { quote: { label: t("im.field.details"), text: details, afterFields: true } }
         : {}),
       actions,
       note: t("im.approval.note", { minutes: value("minutes") }),

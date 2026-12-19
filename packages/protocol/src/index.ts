@@ -1265,6 +1265,8 @@ export const approvalRequestEventSchema = z.object({
     .optional(),
   /** 不是申请权限，是请人写一段文字（ctx.ui.input、MCP 登录时贴跳转后的地址）；和 choices 只能给一个 */
   text: z.boolean().optional(),
+  /** 提问的剩余时间。只能缩短等待，不能延长服务端的审批时限。 */
+  timeoutMs: z.number().int().positive().max(2_147_483_647).optional(),
 });
 
 /** Agent 不用人再答这条申请或提问了（例如人已经在浏览器里登录完）：服务端关掉它 */
@@ -1559,6 +1561,8 @@ export const serverErrorEventSchema = z.object({
   type: z.literal("error"),
   code: z.string(),
   message: z.string(),
+  /** 发言限流时，距离最早一条消息移出统计窗口的毫秒数。 */
+  retryAfterMs: z.number().int().positive().optional(),
   /** message 的结构化版本（见 server-text.ts） */
   text: serverTextSchema.optional(),
   /** 发消息（message.send）被拒时带上那条的 clientMessageId：网页据此把那条先显示的消息标成没发出去 */
