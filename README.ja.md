@@ -13,6 +13,7 @@
 <p align="center">
   <a href="https://www.npmjs.com/package/superhive"><img src="https://img.shields.io/npm/v/superhive?color=0169cc&label=npm" alt="npm バージョン"></a>
   <a href="https://www.npmjs.com/package/superhive"><img src="https://img.shields.io/npm/d18m/superhive.svg?style=flat&label=downloads&color=cb3837&labelColor=cb0000&logo=npm" alt="npm ダウンロード数"></a>
+  <a href="https://github.com/wangrongding/SuperHive/releases"><img src="https://img.shields.io/badge/release_downloads-1%2C793%20%C2%B7%202026--12--19-238636?logo=github&labelColor=24292f" alt="GitHub Releases のインストーラーと更新パッケージの累計ダウンロード数は 1,793 回（2026-12-19 時点）"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-b86e00" alt="ライセンス: AGPL-3.0"></a>
   <a href="https://superhive.dev/en/"><img src="https://img.shields.io/badge/docs-English-0969da" alt="英語のドキュメント"></a>
 </p>
