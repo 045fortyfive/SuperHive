@@ -19,6 +19,7 @@ import type {
   Participant,
   RemoteSource,
   RoomSummary,
+  Todo,
   WorkspaceOverview,
 } from "@superhive/protocol";
 import { RemoteContentProvider } from "./remote-content";
@@ -50,7 +51,7 @@ import { Button } from "./button";
 import { Icon } from "./app-icons";
 import { Pressable } from "./pressable";
 import { getLocale, t } from "./i18n";
-import { TodoPanel } from "./todos";
+import { TodoPanel, useTodoHandoffs } from "./todos";
 import { todoApi, todoFromMessage } from "./todo-api";
 import { useMessageActions } from "./use-message-actions";
 import { splitMentions } from "./machine-message";
@@ -1087,6 +1088,24 @@ export function RoomWorkspace({
   );
   const openOnPeer = remoteView?.openOnPeer;
   const remoteContent = useMemo(() => (openOnPeer ? { openOnPeer } : undefined), [openOnPeer]);
+  const todoProps = {
+    todos: [...room.todos.values()],
+    members: participants,
+    recordTodoEpoch,
+    viewerId: participants.find(
+      (member) => member.username.toLocaleLowerCase() === username.toLocaleLowerCase(),
+    )?.id,
+    canManage: isOwner && !readOnly && connectionState === "online",
+    actions: todosApi,
+    onLocate: (todo: Todo) => {
+      if (todo.sourceMessageId && todo.sourceMessageSeq)
+        locateMessageFromMarkdown({
+          messageId: todo.sourceMessageId,
+          messageSeq: todo.sourceMessageSeq,
+        });
+    },
+  };
+  const handoffs = useTodoHandoffs(todoProps, room);
   const view = (
     <>
       <section
@@ -1334,27 +1353,12 @@ export function RoomWorkspace({
       <SidePanel
         readOnly={readOnly}
         openProgressOverview={openProgressOverview}
-        todoCount={[...room.todos.values()].filter((todo) => !todo.completed).length}
+        todoCount={todoProps.todos.filter((todo) => !todo.completed).length}
         todoPanel={
           <TodoPanel
-            key={currentRoomId}
-            todos={[...room.todos.values()]}
-            members={participants}
-            recordTodoEpoch={recordTodoEpoch}
-            viewerId={
-              participants.find(
-                (member) => member.username.toLocaleLowerCase() === username.toLocaleLowerCase(),
-              )?.id
-            }
-            canManage={isOwner && !readOnly && connectionState === "online"}
-            actions={todosApi}
-            onLocate={(todo) => {
-              if (todo.sourceMessageId && todo.sourceMessageSeq)
-                locateMessageFromMarkdown({
-                  messageId: todo.sourceMessageId,
-                  messageSeq: todo.sourceMessageSeq,
-                });
-            }}
+            key={JSON.stringify([currentRoomId, todoProps.viewerId])}
+            {...todoProps}
+            handoffs={handoffs}
           />
         }
         roomWorkspace={currentRoom?.workspace}

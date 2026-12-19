@@ -5657,6 +5657,117 @@ describe("App mention autocomplete", () => {
     await waitFor(() => expect(within(board).getByText(entry.summary)).toBeTruthy());
   });
 
+  it.each([
+    ["返回进展", "保存", "成功"],
+    ["切到成员", "保存", "失败"],
+    ["返回进展", "派发", "未确认"],
+    ["切到成员", "派发", "失败"],
+  ])("待办%s后仍能处理%s阶段的请求，派发结果%s", async (navigation, stage, result) => {
+    const originalFetch = globalThis.fetch;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const patch = vi.fn(async () => {
+      if (stage === "保存") await gate;
+      return jsonResponse({});
+    });
+    const handoff = vi.fn<(body: string) => Promise<Response>>(async () => {
+      if (stage === "派发") await gate;
+      if (handoff.mock.calls.length === 1) {
+        if (result === "未确认") throw new TypeError("lost response");
+        if (result === "失败") return jsonResponse({}, 503);
+      }
+      return jsonResponse({});
+    });
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/handoff")) return handoff(String(init?.body));
+      if (init?.method === "PATCH" && String(input).includes("/todos/")) return patch();
+      return originalFetch(input, init);
+    });
+    localStorage.setItem("superhive.username", "Alice");
+    render(<App />);
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const socket = FakeWebSocket.instances[0]!;
+    const self = participant("00000000-0000-4000-8000-000000000001", "Alice", "human");
+    const agent = participant("00000000-0000-4000-8000-000000000002", "Cedar", "agent");
+    const todo = {
+      id: "00000000-0000-4000-8000-0000000000b1",
+      roomId: "general",
+      title: "Before",
+      notes: "",
+      creatorId: self.id,
+      creatorName: self.username,
+      creatorType: "human" as const,
+      assigneeId: null,
+      assigneeName: null,
+      sourceMessageId: null,
+      sourceMessageSeq: null,
+      completed: false,
+      createdAt: self.joinedAt,
+      updatedAt: self.joinedAt,
+      completedAt: null,
+    };
+    act(() => {
+      socket.open();
+      socket.serverEvent({
+        type: "room.snapshot",
+        self,
+        participants: [self, agent],
+        messages: [],
+        latestSeq: 0,
+        todos: [todo],
+      });
+    });
+    const showList = () => fireEvent.click(screen.getByRole("button", { name: /待办清单/ }));
+    const progress = screen.getByRole("tab", { name: /进展/ });
+    fireEvent.click(progress);
+    showList();
+    if (navigation === "切到成员")
+      fireEvent.change(screen.getByLabelText("搜索待办"), { target: { value: todo.title } });
+    fireEvent.click(screen.getByText(todo.title));
+    fireEvent.click(screen.getByRole("button", { name: /待办操作：Before/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "编辑待办" }));
+    fireEvent.change(screen.getByLabelText("待办标题"), { target: { value: "After" } });
+    fireEvent.change(screen.getByLabelText("待办备注"), { target: { value: "Details" } });
+    fireEvent.click(screen.getByRole("combobox", { name: "负责人" }));
+    fireEvent.click(screen.getByRole("option", { name: /Cedar/ }));
+    fireEvent.click(screen.getByText("保存并派给 Agent"));
+    await screen.findByText(stage === "保存" ? "正在保存…" : "待办已保存，正在派发…");
+    act(() =>
+      socket.serverEvent({
+        type: "todo.updated",
+        todo: { ...todo, title: "After", notes: "Details" },
+      }),
+    );
+    fireEvent.click(
+      navigation === "切到成员"
+        ? screen.getByRole("tab", { name: /成员/ })
+        : screen.getByRole("button", { name: "返回进展" }),
+    );
+    expect(screen.queryByLabelText("待办标题")).toBeNull();
+    await act(async () => release());
+    expect(handoff).toHaveBeenCalledTimes(1);
+    if (navigation === "切到成员") fireEvent.click(progress);
+    showList();
+    if (result !== "成功") {
+      expect(screen.getByText(new RegExp("派发.*" + result))).toBeTruthy();
+      expect(screen.getByLabelText<HTMLTextAreaElement>("待办备注").value).toBe("Details");
+      expect(screen.getByRole("combobox", { name: "负责人" }).textContent).toContain("Cedar");
+      fireEvent.click(screen.getByText("重试派发"));
+      await screen.findByText("已派给 Cedar");
+      expect(handoff).toHaveBeenCalledTimes(2);
+      expect(handoff.mock.calls[1]).toEqual(handoff.mock.calls[0]);
+    }
+    expect(screen.queryByLabelText("待办标题")).toBeNull();
+    expect(patch).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(handoff.mock.calls[0]![0])).toMatchObject({
+      agentId: agent.id,
+      clientMessageId: expect.any(String),
+      expectedAssigneeId: null,
+    });
+  });
+
   it("keeps the to-do count and list synchronized with snapshots and changes", async () => {
     const user = userEvent.setup();
     localStorage.setItem("superhive.username", "Alice");

@@ -5,6 +5,7 @@ import { Pressable } from "./pressable";
 import { Icon } from "./app-icons";
 import { t } from "./i18n";
 import type { todoApi } from "./todo-api";
+import type { RoomData } from "./use-room-data";
 import { createClientMessageId } from "./client-id";
 import { anchoredMenuPoint, ContextMenu, type ContextMenuState } from "./context-menu";
 import { ConfirmPopover } from "./confirm-popover";
@@ -34,6 +35,134 @@ function memberOption(member: Participant) {
   };
 }
 
+export type TodoPanelProps = {
+  todos: Todo[];
+  viewerId?: string | undefined;
+  recordTodoEpoch?: number;
+  members: Participant[];
+  canManage: boolean;
+  actions: TodoActions;
+  onLocate: (todo: Todo) => void;
+};
+
+type Delivery = {
+  agentId: string;
+  clientMessageId: string;
+  expectedAssigneeId: string | null;
+};
+
+type Submission = {
+  draft?: TodoInput;
+  delivery: Delivery;
+  step: "save" | "handoff";
+  error?: string;
+};
+
+// 清单随导航卸载，已提交的请求留在房间工作区。未提交的编辑仍只属于待办行。
+export function useTodoHandoffs(
+  { actions, canManage, todos, members, viewerId }: TodoPanelProps,
+  room?: Pick<RoomData, "socketRef" | "roomEpochRef" | "activeRoomIdRef">,
+) {
+  const [pending, setPending] = useState(() => new Map<string, Submission>());
+  const running = useRef(new Map<string, { id: string; send: Delivery; allowed: boolean }>());
+  // 切房再回来也能用原标识确认，但别的房间或用户不能看到、重试这份草稿。
+  const key = (todo: Todo) => JSON.stringify([todo.roomId, viewerId, todo.id]);
+  function put(id: string, entry?: Submission) {
+    setPending((current) => {
+      const next = new Map(current);
+      if (entry) next.set(id, entry);
+      else next.delete(id);
+      return next;
+    });
+  }
+
+  // 保存开始后失去过资格，即使回执前已恢复，也等用户手动重试。
+  useLayoutEffect(
+    () => () => {
+      for (const job of running.current.values()) job.allowed = false;
+    },
+    [actions, canManage, viewerId],
+  );
+  useLayoutEffect(() => {
+    for (const job of running.current.values()) {
+      const todo = todos.find((item) => item.id === job.id);
+      if (
+        !todo ||
+        todo.completed ||
+        todo.assigneeId !== job.send.expectedAssigneeId ||
+        !members.some((member) => member.id === job.send.agentId && member.type === "agent")
+      )
+        job.allowed = false;
+    }
+  }, [todos, members]);
+
+  async function submit(todo: Todo, agentId: string, draft?: TodoInput) {
+    const id = key(todo);
+    if (!canManage || todo.completed || running.current.has(id)) return;
+    if (room && room.activeRoomIdRef.current !== todo.roomId) return;
+    const previous = pending.get(id);
+    const retry = previous?.step === "handoff";
+    // 保存成功后的重试只确认原派发，不能写回旧字段，也不能覆盖后来改派的负责人。
+    const send = retry
+      ? previous.delivery
+      : {
+          agentId,
+          clientMessageId: createClientMessageId(),
+          expectedAssigneeId: todo.assigneeId,
+        };
+    const job = { id: todo.id, send, allowed: true };
+    running.current.set(id, job);
+    let step: Submission["step"] = draft && !retry ? "save" : "handoff";
+    try {
+      if (draft && step === "save") {
+        const socket = room?.socketRef.current;
+        const epoch = room?.roomEpochRef.current;
+        put(id, { draft, delivery: send, step });
+        await actions.update(todo.id, { title: draft.title, notes: draft.notes });
+        step = "handoff";
+        if (
+          !job.allowed ||
+          (room &&
+            (room.roomEpochRef.current !== epoch ||
+              room.socketRef.current !== socket ||
+              socket?.readyState !== WebSocket.OPEN))
+        ) {
+          put(id, { draft, delivery: send, step, error: t("待办已保存，尚未派发。") });
+          return;
+        }
+      }
+      put(id, { draft, delivery: send, step });
+      await actions.handoff(todo.id, send.agentId, send.clientMessageId, send.expectedAssigneeId);
+      put(id);
+    } catch (reason) {
+      const detail = todoError(reason);
+      if (step === "save") {
+        put(id, { draft, delivery: send, step, error: detail });
+        return;
+      }
+      const message =
+        reason instanceof TypeError || reason instanceof DOMException
+          ? t("派发结果未确认。")
+          : t("派发失败。{0}", {
+              0: detail === t("待办操作失败，请重试。") ? "" : detail,
+            }).trim();
+      put(id, {
+        draft,
+        delivery: send,
+        step,
+        error: draft ? t("待办已保存。{0}", { 0: message }) : message,
+      });
+    } finally {
+      running.current.delete(id);
+    }
+  }
+  return {
+    get: (todo: Todo) => pending.get(key(todo)),
+    submit,
+    cancel: (todo: Todo) => put(key(todo)),
+  };
+}
+
 export function TodoPanel({
   todos,
   viewerId,
@@ -42,15 +171,8 @@ export function TodoPanel({
   canManage,
   actions,
   onLocate,
-}: {
-  todos: Todo[];
-  viewerId?: string | undefined;
-  recordTodoEpoch?: number;
-  members: Participant[];
-  canManage: boolean;
-  actions: TodoActions;
-  onLocate: (todo: Todo) => void;
-}) {
+  handoffs,
+}: TodoPanelProps & { handoffs: ReturnType<typeof useTodoHandoffs> }) {
   const [filter, setFilter] = useState<"open" | "mine" | "done">("open");
   const [query, setQuery] = useState("");
   const [showAdd, setShowAdd] = useState(false);
@@ -58,7 +180,9 @@ export function TodoPanel({
   const list = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const focusedRow = useRef<HTMLElement | null>(null);
-  const [forms, setForms] = useState<Set<string>>(() => new Set());
+  const [forms, setForms] = useState(
+    () => new Set(todos.filter(handoffs.get).map((todo) => todo.id)),
+  );
   const [notice, setNotice] = useState<string>();
   const feedback = useRef<HTMLParagraphElement>(null);
   const addButton = useRef<HTMLButtonElement>(null);
@@ -153,6 +277,7 @@ export function TodoPanel({
       canMoveDown={reorder && index < open.length - 1}
       moving={moving}
       onMove={(direction) => void move(todo, direction)}
+      handoffs={handoffs}
       outsideFilter={index < retained.length}
       onOpen={() => {
         setError(undefined);
@@ -308,6 +433,7 @@ function TodoItem({
   moving,
   onMove,
   outsideFilter,
+  handoffs,
   onOpen,
   onClose,
 }: {
@@ -321,44 +447,38 @@ function TodoItem({
   moving: boolean;
   onMove: (direction: "up" | "down") => void;
   outsideFilter: boolean;
+  handoffs: ReturnType<typeof useTodoHandoffs>;
   onOpen: () => void;
   onClose: (message?: string) => void;
 }) {
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState<TodoInput>(todo);
+  const submitted = handoffs.get(todo);
+  const [editing, setEditing] = useState(!!submitted?.draft);
+  const [draft, setDraft] = useState<TodoInput>(submitted?.draft ?? todo);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [menu, setMenu] = useState<ContextMenuState>();
   const [menuOpen, setMenuOpen] = useState(false);
   const disclosure = useRef<HTMLDetailsElement>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
-  const [assigning, setAssigning] = useState(false);
-  const [agentId, setAgentId] = useState("");
-  const [delivery, setDelivery] = useState<{
-    agentId: string;
-    clientMessageId: string;
-    expectedAssigneeId: string | null;
-  }>();
-  const [busy, setBusy] = useState(false);
+  const [assigning, setAssigning] = useState(!!submitted && !submitted.draft);
+  const [agentId, setAgentId] = useState(submitted?.delivery.agentId ?? "");
+  const delivery = submitted?.step === "handoff";
+  const [working, setWorking] = useState(false);
+  const busy = working || (!!submitted && !submitted.error);
   // 下拉不套在 <label> 里（点标签文字会直接打开下拉）：用 role="group" + aria-labelledby 起名
   const fieldId = useId();
-  const [error, setError] = useState<string>();
-  const canSend = useRef(false);
+  const [localError, setError] = useState<string>();
+  const error = submitted?.error ?? localError;
   const retry = useRef<HTMLButtonElement>(null);
-  useLayoutEffect(() => {
-    canSend.current = canManage && !todo.completed;
-    return () => {
-      canSend.current = false;
-    };
-  }, [canManage, todo.completed]);
-  useLayoutEffect(() => {
-    if (!error || !delivery) return;
+  // 返回清单时先让父级完成筛选和滚动复位，再露出原待办的操作和反馈。
+  useEffect(() => {
+    if (!submitted) return;
     if (disclosure.current) disclosure.current.open = true;
-    if (document.activeElement === document.body) retry.current?.focus();
+    if (submitted.error && document.activeElement === document.body) retry.current?.focus();
     retry.current?.scrollIntoView?.({ block: "nearest" });
-  }, [error, delivery]);
+  }, [submitted]);
   async function run(action: () => Promise<void>, after?: () => void) {
     if (busy) return;
-    setBusy(true);
+    setWorking(true);
     setError(undefined);
     try {
       await action();
@@ -366,14 +486,15 @@ function TodoItem({
     } catch (reason) {
       setError(todoError(reason));
     } finally {
-      setBusy(false);
+      setWorking(false);
     }
   }
   const agents = members.filter((member) => member.type === "agent");
   // 打开「交给 Agent」时焦点直接放到选 Agent 的下拉上（原来原生 select 的 autoFocus）
   const handoffRef = useRef<HTMLFormElement>(null);
   useEffect(() => {
-    if (assigning) handoffRef.current?.querySelector<HTMLElement>(".select-trigger")?.focus();
+    if (assigning && !submitted)
+      handoffRef.current?.querySelector<HTMLElement>(".select-trigger")?.focus();
   }, [assigning]);
   // 保存中按钮仍禁用，等请求结束、表单收起再回焦。
   const returnToMenu = useRef(false);
@@ -390,59 +511,42 @@ function TodoItem({
     returnToMenu.current = true;
     setAssigning(false);
     setEditing(false);
-    setDelivery(undefined);
+    if (submitted) handoffs.cancel(todo);
     setError(undefined);
     onClose(message);
   }
+  // 在请求结束前重新进入清单的行，也要在成功时退出编辑并回焦。
+  const previous = useRef(submitted);
+  useLayoutEffect(() => {
+    const last = previous.current;
+    previous.current = submitted;
+    if (last && !last.error && !submitted) {
+      const agent = agents.find((member) => member.id === last.delivery.agentId);
+      closeForm(agent ? t("已派给 {0}", { 0: agent.username }) : undefined);
+    }
+  }, [submitted]);
+
   function submit() {
     if (!canManage || busy) return;
-    const agent = agents.find((member) => member.id === agentId);
-    if (agentId && !agent) return;
-    const send =
-      delivery ??
-      (agent && !todo.completed
-        ? {
-            agentId: agent.id,
-            clientMessageId: createClientMessageId(),
-            expectedAssigneeId: todo.assigneeId,
-          }
-        : undefined);
-    if (send && todo.completed) return;
-    void run(
-      async () => {
-        // 编辑和派发是两个独立请求。保存成功后只重试原派发，不能写回后来已变化的字段。
-        if (editing && !delivery) {
-          await actions.update(todo.id, {
+    if (agentId && !agents.some((member) => member.id === agentId)) return;
+    if (delivery && todo.completed) return;
+    if (agentId && !todo.completed) {
+      setError(undefined);
+      void handoffs.submit(todo, agentId, editing ? draft : undefined);
+    } else if (editing) {
+      if (submitted) handoffs.cancel(todo);
+      void run(
+        () =>
+          actions.update(todo.id, {
             title: draft.title,
             notes: draft.notes,
-            ...(!send ? { assigneeId: draft.assigneeId } : {}),
-          });
-        }
-        if (!send) return;
-        setDelivery(send);
-        if (!canSend.current) throw new Error(t("待办已保存，尚未派发。"));
-        try {
-          await actions.handoff(
-            todo.id,
-            send.agentId,
-            send.clientMessageId,
-            send.expectedAssigneeId,
-          );
-        } catch (reason) {
-          const detail = todoError(reason);
-          const message =
-            reason instanceof TypeError || reason instanceof DOMException
-              ? t("派发结果未确认。")
-              : t("派发失败。{0}", {
-                  0: detail === t("待办操作失败，请重试。") ? "" : detail,
-                }).trim();
-          throw new Error(editing ? t("待办已保存。{0}", { 0: message }) : message);
-        }
-      },
-      () => closeForm(send && agent ? t("已派给 {0}", { 0: agent.username }) : undefined),
-    );
+            assigneeId: draft.assigneeId,
+          }),
+        () => closeForm(),
+      );
+    }
   }
-  const locked = busy || !!delivery || !canManage;
+  const locked = busy || delivery || !canManage;
   const unavailable = !canManage
     ? t("修改待办需要房主权限和在线连接")
     : (delivery || assigning) && todo.completed
@@ -594,7 +698,7 @@ function TodoItem({
               <label>
                 {t("待办标题")}
                 <Input
-                  autoFocus
+                  autoFocus={!submitted}
                   readOnly={locked}
                   value={draft.title}
                   required

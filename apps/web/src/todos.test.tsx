@@ -9,8 +9,13 @@ import {
   type Participant,
   type ChatMessage,
 } from "@superhive/protocol";
-import { TodoPanel } from "./todos";
+import { TodoPanel as TodoList, useTodoHandoffs, type TodoPanelProps } from "./todos";
 import { todoApi, todoFromMessage } from "./todo-api";
+
+function TodoPanel({ visible = true, ...props }: TodoPanelProps & { visible?: boolean }) {
+  const handoffs = useTodoHandoffs(props);
+  return visible ? <TodoList key={props.viewerId} {...props} handoffs={handoffs} /> : null;
+}
 
 afterEach(() => {
   cleanup();
@@ -263,6 +268,135 @@ describe("to-do panel", () => {
     expect(search.value).toBe(todo.title);
     await waitFor(() => expect(document.activeElement).toBe(search));
     expect(api.handoff).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["offline", "completed", "reassigned", "agent-left", "switched rooms"])(
+    "requires manual confirmation if eligibility changed while away (%s)",
+    async (reason) => {
+      const api = actions();
+      let release!: () => void;
+      api.update.mockReturnValueOnce(
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+      );
+      const props = {
+        todos: [todo],
+        viewerId: "human",
+        members: [agent],
+        actions: api,
+        canManage: true,
+        onLocate: vi.fn(),
+      };
+      const { rerender } = render(<TodoPanel {...props} />);
+      openAction("编辑待办");
+      choose("负责人", "worker 在线");
+      fireEvent.click(screen.getByText("保存并派给 Agent"));
+      const other = actions();
+      const changed = {
+        ...todo,
+        roomId: reason === "switched rooms" ? "other" : todo.roomId,
+        completed: reason === "completed",
+        assigneeId: reason === "reassigned" ? "other" : null,
+      };
+      rerender(
+        <TodoPanel
+          {...props}
+          visible={reason === "switched rooms"}
+          todos={[changed]}
+          actions={reason === "switched rooms" ? other : api}
+          members={reason === "agent-left" ? [] : [agent]}
+          canManage={reason !== "offline"}
+        />,
+      );
+      expect(screen.queryByLabelText("待办标题")).toBeNull();
+      rerender(<TodoPanel {...props} visible={false} />);
+      await act(async () => release());
+      rerender(<TodoPanel {...props} />);
+      expect(screen.getByRole("alert").textContent).toBe("待办已保存，尚未派发。");
+      expect(api.handoff).not.toHaveBeenCalled();
+      expect(other.handoff).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByText("重试派发"));
+      await screen.findByText("已派给 worker");
+      expect(api.handoff).toHaveBeenCalledExactlyOnceWith("a", "agent", expect.any(String), null);
+      expect(api.update).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("recovers a failed save and its editable draft after reopening the list", async () => {
+    const api = actions();
+    let reject!: (reason: Error) => void;
+    api.update.mockReturnValueOnce(
+      new Promise<void>((_, fail) => {
+        reject = fail;
+      }),
+    );
+    const view = (visible: boolean) => (
+      <TodoPanel
+        visible={visible}
+        todos={[todo]}
+        members={[agent]}
+        canManage
+        actions={api}
+        onLocate={vi.fn()}
+      />
+    );
+    const { rerender } = render(view(true));
+    openAction("编辑待办");
+    fireEvent.change(screen.getByLabelText("待办标题"), { target: { value: "New draft" } });
+    choose("负责人", "worker 在线");
+    fireEvent.click(screen.getByText("保存并派给 Agent"));
+    rerender(view(false));
+    await act(async () => reject(new Error("Cannot save")));
+    rerender(view(true));
+    expect(screen.getByRole("alert").textContent).toBe("Cannot save");
+    const title = screen.getByLabelText<HTMLInputElement>("待办标题");
+    expect(title.value).toBe("New draft");
+    expect(title.readOnly).toBe(false);
+    expect(api.handoff).not.toHaveBeenCalled();
+    fireEvent.change(title, { target: { value: "Updated again" } });
+    fireEvent.click(screen.getByText("保存并派给 Agent"));
+    await screen.findByText("已派给 worker");
+    expect(api.update).toHaveBeenLastCalledWith("a", { title: "Updated again", notes: todo.notes });
+    expect(api.handoff).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps an unconfirmed direct handoff isolated and reuses it after navigation", async () => {
+    const api = actions();
+    let reject!: () => void;
+    api.handoff.mockReturnValueOnce(
+      new Promise<void>((_, fail) => {
+        reject = () => fail(new TypeError("lost"));
+      }),
+    );
+    const view = (visible: boolean, viewerId = "human") => (
+      <TodoPanel
+        visible={visible}
+        todos={[todo]}
+        viewerId={viewerId}
+        members={[agent]}
+        canManage
+        actions={api}
+        onLocate={vi.fn()}
+      />
+    );
+    const { rerender } = render(view(true));
+    openAction("交给 Agent");
+    choose("选择 Agent", "worker 在线");
+    fireEvent.click(screen.getByText("发送任务"));
+    rerender(view(false));
+    await act(async () => reject());
+    rerender(view(true, "another viewer"));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("combobox")).toBeNull();
+    rerender(view(true));
+    expect(screen.getByRole("alert").textContent).toBe("派发结果未确认。");
+    expect(screen.getByRole("combobox").textContent).toContain("worker");
+    fireEvent.click(screen.getByText("重试派发"));
+    await screen.findByText("已派给 worker");
+    expect(api.handoff).toHaveBeenCalledTimes(2);
+    expect(api.handoff.mock.calls[1]).toEqual(api.handoff.mock.calls[0]);
+    expect(api.update).not.toHaveBeenCalled();
   });
 
   it("负责人已经离开房间：编辑时下拉照样写名字，不显示成一串 id", () => {
