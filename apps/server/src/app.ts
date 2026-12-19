@@ -4693,7 +4693,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     const timed = timeoutMs < LIMITS.approvalTimeoutMs;
     // 权限目标不能把 @ 改成全角，也不能让 Markdown 改写路径。用比内容更长的围栏，
     // 正文与网页卡片都显示原文，房间的提及解析也会跳过整段。
-    const detail = event.detail ? `\n${event.detail}` : "";
+    const detail = event.detail ?? "";
     const literal =
       !event.choices && !event.text && /[@`*_[\]<>~\\]| {2}/.test(event.summary + detail);
     const fence = literal ? fenceFor([event.summary, detail]) : "";
@@ -4701,11 +4701,14 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       deny("申请内容过长，无法完整展示。");
       return;
     }
+    // 模板和 IM 都直接拼接摘要与详情。换行放在最多 1000 字的摘要末尾，
+    // 让详情完整使用结构化文案每个参数的 4000 字额度。
+    const summary = literal ? event.summary : quoteWithoutMentions(event.summary, 1000);
     const common = {
       asker: root?.type === "human" ? `@${root.username} ` : "",
       agent: agent.username,
       tool: quoteWithoutMentions(event.tool, 64),
-      summary: literal ? event.summary : quoteWithoutMentions(event.summary, 1000),
+      summary: detail ? `${summary}\n` : summary,
       detail: literal ? detail : quoteWithoutMentions(detail, 4000),
       // 正常时限按十分之一秒显示，避免把发题消耗的几毫秒写成冗长小数。
       ...(timed

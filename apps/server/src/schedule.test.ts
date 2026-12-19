@@ -8,9 +8,11 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import {
   LIMITS,
+  approvalRequestEventSchema,
   parseMentions,
   questionBodyText,
   renderServerText,
+  serverEventSchema,
   type ChatMessage,
   type Schedule,
   type ServerEvent,
@@ -1523,6 +1525,52 @@ describe("progress messages", () => {
 });
 
 describe("runtime approvals", () => {
+  it.each([
+    { length: 3999, prefix: "" },
+    { length: 4000, prefix: "" },
+    { length: 4000, prefix: "/sample/@other/" },
+    { length: 4001, prefix: "" },
+  ])(
+    "applies the wire limit before formatting a $length-unit detail ($prefix)",
+    async ({ length, prefix }) => {
+      const { alice, helper, trigger } = await executingRoom();
+      const requestId = "00000000-0000-4000-8000-00000000c003";
+      const summary = "echo sample";
+      const detail = prefix.padEnd(length, "示");
+      const request = {
+        type: "approval.request",
+        messageId: trigger.id,
+        requestId,
+        tool: "command",
+        summary,
+        detail,
+      };
+      if (length > 4000) {
+        expect(approvalRequestEventSchema.safeParse(request).success).toBe(false);
+        return;
+      }
+      helper.send(approvalRequestEventSchema.parse(request));
+      const created = await alice.next(
+        (e) => e.type === "message.created" && e.message.approval?.requestId === requestId,
+      );
+      const event = serverEventSchema.parse(created);
+      if (event.type !== "message.created") throw new Error("Missing approval card");
+      const { message } = event;
+      expect(message.mentions).toEqual(["Alice"]);
+      for (const body of [message.content, renderServerText(questionBodyText(message.text), "en")!])
+        expect(body).toContain(`${summary}\n${detail}`);
+      alice.send({
+        type: "question.answer",
+        questionMessageId: message.id,
+        selected: ["A"],
+        clientMessageId: "approve-full",
+      });
+      expect(
+        await helper.next((e) => e.type === "approval.decision" && e.requestId === requestId),
+      ).toMatchObject({ allow: true });
+    },
+  );
+
   it("keeps permission paths verbatim without mentioning anyone except the requester", async () => {
     const { alice, helper, trigger } = await executingRoom();
     const requestId = "00000000-0000-4000-8000-00000000c001";
