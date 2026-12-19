@@ -1576,7 +1576,7 @@
   overflow: hidden;
   padding: 2px;
   border-radius: var(--radius-pill);
-  background: var(--bg-hover);
+  background: var(--bg-muted);
 }
 
 /* 选中标签底下的滑块（位置由 App.tsx 的 fitSideTabs 量出）：切换标签时平滑滑过去 */
@@ -1588,18 +1588,12 @@
   width: var(--tab-indicator-width, 0);
   border-radius: var(--radius-pill);
   background: var(--bg-main);
-  box-shadow:
-    0 1px 3px rgb(0 0 0 / 0.12),
-    0 0 0 1px var(--border-light);
   content: "";
   transform: translateX(var(--tab-indicator-x, 0));
 }
 
 :root[data-theme="dark"] .side-tabs::before {
   background: var(--bg-active);
-  box-shadow:
-    0 1px 3px rgb(0 0 0 / 0.4),
-    0 0 0 1px var(--border);
 }
 
 .side-tabs.tab-indicator-ready::before {
@@ -1627,8 +1621,12 @@
   transition:
     background var(--duration),
     color var(--duration),
-    box-shadow var(--duration),
     transform var(--duration-fast) var(--ease-out);
+}
+
+/* 标签栏会裁掉外侧的焦点框，把键盘焦点留在标签内。 */
+.side-tabs button:focus-visible {
+  outline-offset: -2px;
 }
 
 /* 放不下时（见 fitSideTabs）：未选中的标签只显示图标与计数，选中的照常带文字 */
@@ -1722,9 +1720,8 @@
   flex: 0 0 auto;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 10px;
+  padding: 8px 10px 4px;
   margin-inline: 8px;
-  border-bottom: 1px solid var(--chat-line);
 }
 
 .member-summary .member-section {
