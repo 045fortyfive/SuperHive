@@ -1,8 +1,9 @@
 import { UsageAccumulator, codexBuckets } from "./usage.js";
-import { ThinkingTrace, isHiveProgress, redactTrace } from "./trace.js";
+import { ThinkingTrace, isHiveProgress, redactTrace, TRACE_TEXT_MAX } from "./trace.js";
 import type { AgentUsage, TraceStep } from "./hive-protocol.js";
 import { codexStartupFailure, isMissingCodexThread } from "./codex-errors.js";
-import { codexQuota, quotaReporter } from "./quota.js";
+import { codexQuotaReporter } from "./quota.js";
+import { CodexRequests, declinedRequest } from "./codex-requests.js";
 import { classifyCodex } from "./failure.js";
 import { createRequire } from "node:module";
 import {
@@ -22,7 +23,6 @@ import {
   type AgentAccessMode,
   type AgentReply,
   type AgentReplyInput,
-  type ApprovalRequest,
   type AgentResponder,
 } from "./responder.js";
 import {
@@ -83,6 +83,16 @@ const NON_TOOL_ITEMS = new Set([
   "plan",
   "contextCompaction",
 ]);
+const TURN_NOTIFICATIONS = new Set([
+  "turn/started",
+  "model/rerouted",
+  "item/started",
+  "item/completed",
+  "item/agentMessage/delta",
+  "item/reasoning/summaryTextDelta",
+  "thread/tokenUsage/updated",
+  "turn/completed",
+]);
 const DEFAULT_INTERRUPT_GRACE_MS = 10_000;
 
 function packageVersion(): string {
@@ -108,87 +118,6 @@ function codexAccess(access: AgentAccessMode = "read-only") {
     return { sandbox: "danger-full-access", approvalPolicy: "never" } as const;
   }
   return { sandbox: "read-only", approvalPolicy: "on-request" } as const;
-}
-
-const commandText = (command: unknown): string =>
-  Array.isArray(command)
-    ? command.map(String).join(" ")
-    : typeof command === "string"
-      ? command
-      : "";
-
-/** 审批请求给人看的摘要；不是审批类请求（或无法问人的 MCP 表单）返回 undefined */
-export function codexApprovalRequest(method: string, params: any): ApprovalRequest | undefined {
-  const reason =
-    typeof params?.reason === "string" && params.reason.trim() ? params.reason : undefined;
-  switch (method) {
-    case "item/commandExecution/requestApproval":
-    case "execCommandApproval": {
-      const command = commandText(params?.command);
-      return {
-        tool: "command",
-        summary: command || reason || "运行沙箱外的命令",
-        ...(reason && command ? { detail: reason } : {}),
-        ...(typeof params?.cwd === "string" && !reason ? { detail: `目录：${params.cwd}` } : {}),
-      };
-    }
-    case "item/fileChange/requestApproval":
-    case "applyPatchApproval": {
-      const files =
-        params?.fileChanges && typeof params.fileChanges === "object"
-          ? Object.keys(params.fileChanges)
-          : [];
-      return {
-        tool: "fileChange",
-        summary:
-          files.length > 0
-            ? `修改 ${files.slice(0, 3).join("、")}${files.length > 3 ? ` 等 ${files.length} 个文件` : ""}`
-            : reason || "修改沙箱外的文件",
-        ...(reason && files.length > 0 ? { detail: reason } : {}),
-        ...(typeof params?.grantRoot === "string"
-          ? { detail: `申请可写目录：${params.grantRoot}` }
-          : {}),
-      };
-    }
-    case "mcpServer/elicitation/request": {
-      // 只能答「允许 / 拒绝」：要填字段的表单问不了人，照旧拒绝
-      const schema = params?.requestedSchema;
-      const fields =
-        schema &&
-        typeof schema === "object" &&
-        schema.properties &&
-        typeof schema.properties === "object"
-          ? Object.keys(schema.properties)
-          : [];
-      if (fields.length > 0) return undefined;
-      const server = typeof params?.serverName === "string" ? params.serverName : "MCP";
-      return {
-        tool: `mcp:${server}`.slice(0, 64),
-        summary:
-          typeof params?.message === "string" && params.message.trim()
-            ? params.message
-            : `${server} 请求确认`,
-      };
-    }
-    default:
-      return undefined;
-  }
-}
-
-export function codexApprovalResponse(method: string, allow: boolean): unknown {
-  switch (method) {
-    case "execCommandApproval":
-    case "applyPatchApproval":
-      return allow
-        ? { decision: "approved" }
-        : { decision: { denied: { rejection: "人没有批准这个操作（拒绝或超时）。" } } };
-    case "mcpServer/elicitation/request":
-      return allow
-        ? { action: "accept", content: {}, _meta: null }
-        : { action: "decline", content: null, _meta: null };
-    default:
-      return { decision: allow ? "accept" : "decline" };
-  }
 }
 
 /** app-server 返回的 JSON-RPC 错误 */
@@ -241,6 +170,8 @@ type Session = {
   /** 本进程已加载（start/resume 过）的线程，避免重复 resume */
   loadedThreads: Set<string>;
   openAIThreads: Set<string>;
+  modelDefaults?: Map<string, string>;
+  defaultModel?: string;
   quotaReadAt?: number;
   ready: Promise<void>;
   initialized: boolean;
@@ -251,7 +182,7 @@ type Session = {
   hiveMcp?: { status: "connected" | "unavailable"; detail?: string };
 };
 
-type AgentMessage = { text: string; phase: string | null; turnId?: string };
+type AgentMessage = { text: string; phase: string | null };
 
 type ActiveTurn = {
   session?: Session;
@@ -263,16 +194,19 @@ type ActiveTurn = {
   onProgress?: ((progress: string) => void) | undefined;
   onTrace?: ((step: TraceStep) => void) | undefined;
   onHiveTools?: AgentReplyInput["onHiveTools"];
-  quota: ReturnType<typeof quotaReporter>;
-  /** 工作区档的审批请求交给人批 */
-  requestApproval?: AgentReplyInput["requestApproval"];
+  quota: ReturnType<typeof codexQuotaReporter>;
+  requests: CodexRequests;
   /** 已开始的执行过程条目（按 item id），完成时据此补全 */
   traceSteps: Map<string, TraceStep>;
   /** 推理摘要：按条目 id 累积成思考正文 */
   thinking: ThinkingTrace;
   /** 每个推理条目当前写到第几段摘要（换段时空一行） */
   summaryIndex: Map<string, number>;
+  /** turn/start 的应答才确认本轮 ID；resume 可能在这之前回放上一轮的通知。 */
+  early: Array<{ method: string; params: any }>;
+  earlySize: number;
   messages: AgentMessage[];
+  draft?: { id: string; startedAt: string; preview?: string; length: number; reportedAt: number };
   reasoningReported: boolean;
   /** 这一轮里出现过 contextCompaction：交给 Bridge，下一轮改发全量成员和白板 */
   compacted?: boolean;
@@ -283,6 +217,7 @@ type ActiveTurn = {
   reject: (error: Error) => void;
   settled: boolean;
   usage: UsageAccumulator;
+  usageSequence: number;
   onUsage?: ((usage: AgentUsage) => void) | undefined;
 };
 
@@ -392,16 +327,24 @@ function traceStatus(item: any): NonNullable<TraceStep["status"]> {
   return "ok";
 }
 
-function agentMessageOf(item: any): AgentMessage | undefined {
-  if (item?.type !== "agentMessage" || typeof item.text !== "string") return undefined;
-  return { text: item.text, phase: typeof item.phase === "string" ? item.phase : null };
+function visibleMessage(item: any): boolean {
+  const display = item.moderation?.display;
+  return item.delivery == null && (display == null || display.mode === "show");
 }
 
-/** 优先取最后一条 final_answer，否则取最后一条非空 agentMessage */
+function agentMessageOf(item: any): AgentMessage | undefined {
+  if (item?.type !== "agentMessage" || typeof item.text !== "string") return undefined;
+  if (!visibleMessage(item) || (item.phase != null && typeof item.phase !== "string"))
+    return undefined;
+  return { text: item.text, phase: item.phase ?? null };
+}
+
+/** 只有未标注阶段的旧模型可以用普通消息兜底；进度和部分答案不能交付。 */
 function pickReplyText(messages: AgentMessage[]): string {
-  const nonEmpty = messages.filter((message) => message.text.trim());
-  const final = nonEmpty.filter((message) => message.phase === "final_answer").at(-1);
-  return (final ?? nonEmpty.at(-1))?.text.trim() ?? "";
+  const final = messages.filter((message) => message.phase === "final_answer").at(-1);
+  if (final) return final.text.trim();
+  const last = messages.filter((message) => message.text.trim()).at(-1);
+  return last?.phase === null ? last.text.trim() : "";
 }
 
 function textInput(text: string) {
@@ -418,8 +361,6 @@ export class CodexAppServerResponder implements AgentResponder {
   private readonly threadEfforts = new Map<string, string | null>();
   /** 这一轮之前用 turn/start 改过思考强度、还没改回去的会话 */
   private readonly effortChanged = new Set<string>();
-  /** model/list 里各模型的默认思考强度（会话原值为 null 时改回去用） */
-  private modelDefaultEfforts: Map<string, string> | undefined;
   private active: ActiveTurn | undefined;
   private executionUncertain = false;
   private readonly log: (message: string) => void;
@@ -461,9 +402,33 @@ export class CodexAppServerResponder implements AgentResponder {
       session = await this.ensureSession();
       this.throwIfAborted(input.signal);
       threadId = await this.openThread(session, input);
-      input.onSession?.(threadId);
       this.throwIfAborted(input.signal);
-      effort = await this.turnEffort(session, threadId, input.effort);
+      effort = input.effort;
+      if (!effort && this.effortChanged.has(threadId)) {
+        const model = input.model ?? this.options.model ?? this.threadModels.get(threadId);
+        effort =
+          this.threadEfforts.get(threadId) ??
+          (model ? (await this.defaultEfforts(session)).get(model) : undefined);
+        this.throwIfAborted(input.signal);
+        if (!effort) {
+          // 传 null 也会保留上次的 effort。只在无法确定默认值时，用原模型从磁盘恢复同一线程。
+          if (!this.threadModels.get(threadId) && !this.options.model) {
+            throw new AgentNonRetryableError(
+              "Codex 没有返回原模型，无法恢复默认思考强度。请在 Agent 设置中指定思考强度。",
+            );
+          }
+          this.log("[hive] 模型没有公布默认思考强度，重新续接同一会话以恢复 CLI 设置。");
+          this.teardown(session, new Error("恢复 Codex 默认思考强度"));
+          session.transport.kill();
+          session = await this.ensureSession();
+          this.throwIfAborted(input.signal);
+          threadId = await this.openThread(session, input);
+        }
+      }
+      input.onSession?.(threadId);
+      input.onRuntimeEvent?.({ kind: "capabilities", usage: true });
+      // 启动期间的 MCP 通知可能早于当前回合。
+      if (session.hiveMcp) input.onHiveTools?.(session.hiveMcp.status, session.hiveMcp.detail);
       this.throwIfAborted(input.signal);
     } catch (error) {
       if (this.active === placeholder) {
@@ -484,17 +449,17 @@ export class CodexAppServerResponder implements AgentResponder {
         onProgress: input.onProgress,
         onTrace: input.onTrace,
         onHiveTools: input.onHiveTools,
-        quota: quotaReporter(input.onQuota),
-        requestApproval: input.requestApproval,
+        quota: codexQuotaReporter(input.onQuota),
+        requests: new CodexRequests(
+          this.options.access === "workspace",
+          input.requestApproval,
+          input.askHuman,
+        ),
         traceSteps: new Map(),
-        thinking: new ThinkingTrace((step) => {
-          try {
-            turn.onTrace?.(step);
-          } catch {
-            // 进度回调异常不影响回合
-          }
-        }),
+        thinking: new ThinkingTrace((step) => this.emitTrace(turn, step)),
         summaryIndex: new Map(),
+        early: [],
+        earlySize: 0,
         messages: [],
         reasoningReported: false,
         cancelled: false,
@@ -503,16 +468,14 @@ export class CodexAppServerResponder implements AgentResponder {
         resolve,
         reject,
         usage: new UsageAccumulator(),
+        usageSequence: 0,
         onUsage: input.onUsage,
       };
-      input.onRuntimeEvent?.({ kind: "capabilities", usage: true });
-      // hive MCP 在开会话、开线程时就启动了：把已知的状态转告 Bridge；之后变了在通知里再报
-      if (session.hiveMcp) input.onHiveTools?.(session.hiveMcp.status, session.hiveMcp.detail);
-      turn.usage.setModel(this.threadModels.get(threadId) ?? this.options.model);
       this.active = turn;
 
       const onAbort = () => {
         turn.cancelled = true;
+        turn.requests.clear();
         this.sendInterrupt(turn);
         // Only a terminal event acknowledges stop; an elapsed grace period is not proof.
         turn.graceTimer = setTimeout(() => {
@@ -544,9 +507,7 @@ export class CodexAppServerResponder implements AgentResponder {
       if (effort) params.effort = effort;
       // 用量里记下这一轮实际的强度：传了就是传的；没传、会话也没被改过时是会话原来的（Codex 按配置定的，
       // 没配是 null、按模型默认，不知道是哪一档就不记），网页拿它对照「跟随 CLI」读出来的档位
-      turn.usage.setEffort(
-        effort ?? (this.effortChanged.has(threadId) ? undefined : this.threadEfforts.get(threadId)),
-      );
+      turn.usage.setEffort(effort ?? this.threadEfforts.get(threadId));
       const onResult = (result: any) => {
         const turnId = result?.turn?.id;
         if (typeof turnId !== "string" || !turnId) {
@@ -556,7 +517,16 @@ export class CodexAppServerResponder implements AgentResponder {
           );
           return;
         }
-        if (!turn.turnId) turn.turnId = turnId;
+        if (turn.settled || this.active !== turn) return;
+        turn.turnId = turnId;
+        // 只有请求被接受后才改变基线的恢复状态。显式传过模型默认值后，换模型也要重新取默认值。
+        if (effort && effort !== this.threadEfforts.get(threadId)) this.effortChanged.add(threadId);
+        else this.effortChanged.delete(threadId);
+        for (const event of turn.early) {
+          this.handleNotification(event.method, event.params);
+          if (turn.settled) return;
+        }
+        turn.early.length = 0;
         if (turn.cancelled) this.sendInterrupt(turn);
         // 只在官方线程、已有进程上读；不阻塞请求，通知先到时不能被较早的快照覆盖。
         if (
@@ -574,17 +544,28 @@ export class CodexAppServerResponder implements AgentResponder {
           )
             .then((reply) => {
               if (this.active === turn)
-                turn.quota(
-                  codexQuota(reply?.rateLimitsByLimitId?.codex ?? reply?.rateLimits),
-                  "fill",
-                );
+                turn.quota(reply?.rateLimitsByLimitId?.codex ?? reply?.rateLimits, "fill");
             })
             .catch(() => undefined);
         }
       };
       this.request(session, "turn/start", params, true, onResult).then(
         () => undefined,
-        () => {
+        (error) => {
+          // JSON-RPC 明确拒绝了请求本身，且未见执行事件。resume 返回的上轮用量不代表已开始。
+          if (
+            error instanceof AppServerRpcError &&
+            [-32600, -32601, -32602].includes(error.code ?? 0) &&
+            !turn.early.some((event) => event.method !== "thread/tokenUsage/updated")
+          ) {
+            this.finishTurn(
+              turn,
+              new AgentNonRetryableError(
+                `Codex 拒绝了本轮请求（错误码 ${error.code}），请检查 CLI 版本、模型和思考强度。`,
+              ),
+            );
+            return;
+          }
           this.finishTurn(
             turn,
             new AgentExecutionUncertainError(
@@ -603,12 +584,13 @@ export class CodexAppServerResponder implements AgentResponder {
       return false;
     }
     try {
-      await this.request(
+      const result = await this.request(
         session,
         "turn/steer",
         { threadId: turn.threadId, expectedTurnId: turn.turnId, input: textInput(prompt) },
         true,
       );
+      if (result?.turnId !== turn.turnId) throw new Error("引导回执的回合不匹配");
       return true;
     } catch (error) {
       if (error instanceof AppServerRpcError) return false;
@@ -648,6 +630,7 @@ export class CodexAppServerResponder implements AgentResponder {
     if (turn.settled) return;
     if (turn.onTrace) turn.thinking.endAll();
     turn.settled = true;
+    turn.requests.clear();
     if (turn.graceTimer) clearTimeout(turn.graceTimer);
     if (this.active === turn) {
       this.active = undefined;
@@ -680,6 +663,13 @@ export class CodexAppServerResponder implements AgentResponder {
 
     if (input.threadId) {
       if (session.loadedThreads.has(input.threadId)) return input.threadId;
+      // resume 默认会带回上一次临时选的模型和强度。显式给原模型，让 CLI 重新应用配置。
+      const model =
+        this.options.model ??
+        this.threadModels.get(input.threadId) ??
+        (await this.configuredModel(session));
+      if (model) common.model = model;
+      this.throwIfAborted(input.signal);
       try {
         const result = await this.request(
           session,
@@ -687,7 +677,9 @@ export class CodexAppServerResponder implements AgentResponder {
           { threadId: input.threadId, ...common, excludeTurns: true },
           true,
         );
-        const threadId = typeof result?.thread?.id === "string" ? result.thread.id : input.threadId;
+        const threadId = input.threadId;
+        if (result?.thread?.id !== threadId)
+          throw new AgentNonRetryableError("Codex 续接返回的会话不匹配，未发送本轮请求。");
         session.loadedThreads.add(threadId);
         if (result?.modelProvider === "openai") session.openAIThreads.add(threadId);
         if (typeof result?.model === "string") this.threadModels.set(threadId, result.model);
@@ -702,6 +694,7 @@ export class CodexAppServerResponder implements AgentResponder {
         if (!input.refreshInstructions) {
           throw new AgentSessionInvalidError(redactTrace(truncate(error.message, 240)));
         }
+        if (!this.options.model) delete common.model;
         this.log("[hive] Codex 旧会话恢复不了，在发送执行请求前创建新会话。");
       }
     }
@@ -724,50 +717,41 @@ export class CodexAppServerResponder implements AgentResponder {
     this.effortChanged.delete(threadId);
   }
 
-  /**
-   * 这一轮传给 turn/start 的思考强度。turn/start 的 effort 会沿用到这个会话的后续回合，
-   * 所以没指定的回合要显式改回会话原来的强度（「换个模型重试」才只管这一次）；
-   * 原来没设（null，按模型默认）时用 model/list 里这个模型的默认强度，查不到就不传。
-   */
-  private async turnEffort(
-    session: Session,
-    threadId: string,
-    wanted: string | undefined,
-  ): Promise<string | undefined> {
-    const original = this.threadEfforts.get(threadId);
-    if (wanted) {
-      if (wanted === original) this.effortChanged.delete(threadId);
-      else this.effortChanged.add(threadId);
-      return wanted;
+  /** Bridge 自己也重启过时没有内存基线。只取当前工作目录的模型名，不记录配置正文。 */
+  private async configuredModel(session: Session): Promise<string | undefined> {
+    try {
+      const { config } = await this.request(
+        session,
+        "config/read",
+        { cwd: this.options.cwd, includeLayers: false },
+        true,
+      );
+      if (typeof config?.model === "string" && config.model) return config.model;
+      if (config?.model === null) {
+        await this.defaultEfforts(session);
+        return session.defaultModel;
+      }
+    } catch {
+      // 旧 CLI 没有 config/read 时仍可按原有行为续接。
     }
-    if (!this.effortChanged.has(threadId)) return undefined;
-    let restore = original ?? undefined;
-    if (!restore) {
-      const model = this.threadModels.get(threadId) ?? this.options.model;
-      restore = model ? (await this.defaultEfforts(session)).get(model) : undefined;
-    }
-    if (!restore) {
-      this.log("[hive] Codex 会话原来的思考强度未知，这一轮沿用上一轮的强度。");
-      return undefined;
-    }
-    this.effortChanged.delete(threadId);
-    return restore;
+    return undefined;
   }
 
   private async defaultEfforts(session: Session): Promise<Map<string, string>> {
-    if (this.modelDefaultEfforts) return this.modelDefaultEfforts;
+    if (session.modelDefaults) return session.modelDefaults;
     const defaults = new Map<string, string>();
     try {
-      const result = await this.request(session, "model/list", {}, true);
+      const result = await this.request(session, "model/list", { includeHidden: true }, true);
       for (const item of Array.isArray(result?.data) ? result.data : []) {
+        if (item?.isDefault && typeof item.model === "string") session.defaultModel = item.model;
         const effort = item?.defaultReasoningEffort;
         if (typeof effort !== "string" || !effort) continue;
         for (const name of [item?.model, item?.id])
           if (typeof name === "string" && name) defaults.set(name, effort);
       }
-      this.modelDefaultEfforts = defaults;
+      session.modelDefaults = defaults;
     } catch {
-      // 查不到就不传，沿用上一轮的强度；下次再查
+      // 未知的模型和暂时拿不到列表时都交给 CLI 重新读取配置。
     }
     return defaults;
   }
@@ -793,7 +777,11 @@ export class CodexAppServerResponder implements AgentResponder {
     this.idleTimer = undefined;
     const session = this.session;
     // 期间又有回合或请求在跑（比如正在引导）：不动，等它结束再重新计时
-    if (!session || session.dead || this.active || session.pending.size > 0) return;
+    if (!session || session.dead || this.active) return;
+    if (session.pending.size > 0) {
+      this.scheduleIdleRetire();
+      return;
+    }
     this.log(
       `[hive] Codex app-server 已空闲 ${idleText(this.idleTimeoutMs)}，先关掉；下次被叫到再启动并续接会话`,
     );
@@ -892,7 +880,13 @@ export class CodexAppServerResponder implements AgentResponder {
         }, this.requestTimeoutMs);
       }
       session.pending.set(id, pending);
-      session.transport.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
+      try {
+        session.transport.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
+      } catch (error) {
+        session.pending.delete(id);
+        if (pending.timer) clearTimeout(pending.timer);
+        reject(error);
+      }
     });
   }
 
@@ -944,10 +938,14 @@ export class CodexAppServerResponder implements AgentResponder {
     }
     if (typeof message.method === "string") {
       if (message.method === "account/rateLimits/updated") {
-        // 账号级增量通知没有 threadId。只接受当前会话的，不能走 matchesActive。
+        // 账号级通知没有 threadId，只接受当前进程的读数。
         const turn = this.active;
         if (turn && !turn.settled && turn.session === session) {
-          turn.quota(codexQuota(message.params?.rateLimits));
+          try {
+            turn.quota(message.params?.rateLimits);
+          } catch {
+            // 额度上报失败不影响执行。
+          }
         }
         return;
       }
@@ -955,62 +953,67 @@ export class CodexAppServerResponder implements AgentResponder {
         this.noteMcpStartup(session, message.params);
         return;
       }
+      const turn = this.active;
+      if (
+        !turn ||
+        turn.settled ||
+        turn.session !== session ||
+        message.params?.threadId !== turn.threadId
+      )
+        return;
+      if (message.method === "serverRequest/resolved") {
+        turn.requests.withdraw(message.params.requestId);
+        return;
+      }
+      if (!turn.turnId) {
+        // turn/started 也可能属于旧回合。等待本次 RPC 回执后再按 ID 处理，不能提前结束或审批。
+        if (!TURN_NOTIFICATIONS.has(message.method)) return;
+        turn.earlySize += line.length;
+        if (turn.early.length >= 512 || turn.earlySize > 4_000_000) {
+          this.finishTurn(
+            turn,
+            new AgentExecutionUncertainError("Codex 确认回合前返回过多事件，执行结果未知。"),
+          );
+          return;
+        }
+        turn.early.push({ method: message.method, params: message.params });
+        return;
+      }
       this.handleNotification(message.method, message.params);
     }
   }
 
-  /**
-   * Codex 的审批请求：工作区档交给人批（Bridge 转成「允许 / 拒绝」的提问），批了才放行；
-   * 只读档、没有人可问、或要填表单的 MCP 确认，一律拒绝。
-   */
-  private handleServerRequest(session: Session, id: unknown, method: string, params: any) {
-    const turn = this.active;
-    const ask =
-      (this.options.access ?? "read-only") === "workspace" && turn && !turn.settled
-        ? turn.requestApproval
-        : undefined;
-    const request = ask ? codexApprovalRequest(method, params) : undefined;
-    if (ask && request) {
-      void ask(request).then(
-        (allow) => this.respond(session, id, codexApprovalResponse(method, allow)),
-        () => this.respond(session, id, codexApprovalResponse(method, false)),
+  private handleServerRequest(session: Session, id: string | number, method: string, params: any) {
+    const denied = declinedRequest(method);
+    if (denied === undefined) {
+      session.transport.write(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32601, message: `SuperHive 不支持的请求：${method}` },
+        }),
       );
       return;
     }
-    switch (method) {
-      case "item/commandExecution/requestApproval":
-      case "item/fileChange/requestApproval":
-        this.respond(session, id, { decision: "decline" });
-        return;
-      case "execCommandApproval":
-      case "applyPatchApproval":
-        this.respond(session, id, {
-          decision: { denied: { rejection: "SuperHive 代理以非交互方式运行，不接受审批请求。" } },
-        });
-        return;
-      case "mcpServer/elicitation/request":
-        this.respond(session, id, { action: "decline", content: null, _meta: null });
-        return;
-      default:
-        void params;
-        session.transport.write(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id,
-            error: { code: -32601, message: `SuperHive 不支持的请求：${method}` },
-          }),
-        );
-    }
-  }
-
-  private matchesActive(params: any): ActiveTurn | undefined {
     const turn = this.active;
-    if (!turn || turn.settled || !turn.threadId || params?.threadId !== turn.threadId) {
-      return undefined;
+    // v1 审批只有 conversationId；MCP 的 turnId 按协议可空。其余请求必须匹配到本轮。
+    const legacy = method === "execCommandApproval" || method === "applyPatchApproval";
+    const optionalTurn = legacy || method === "mcpServer/elicitation/request";
+    if (
+      !turn?.turnId ||
+      turn.session !== session ||
+      turn.settled ||
+      turn.cancelled ||
+      (legacy ? params?.conversationId : params?.threadId) !== turn.threadId ||
+      (params?.turnId !== turn.turnId && !(optionalTurn && params?.turnId == null))
+    ) {
+      this.respond(session, id, denied);
+      return;
     }
-    const turnId = params.turnId ?? params.turn?.id;
-    if (turn.turnId && typeof turnId === "string" && turnId !== turn.turnId) return undefined;
-    return turn;
+    turn.requests.handle(id, method, params, denied, (result) => {
+      if (!session.dead && this.active === turn && !turn.cancelled && !turn.settled)
+        this.respond(session, id, result);
+    });
   }
 
   /** hive MCP 的启动状态：ready 记为连上，failed 记为连不上（带 app-server 给的原因）；其余状态不管 */
@@ -1029,51 +1032,87 @@ export class CodexAppServerResponder implements AgentResponder {
         : undefined;
     session.hiveMcp = { status, ...(detail ? { detail } : {}) };
     const turn = this.active;
-    if (turn && !turn.settled && turn.session === session) turn.onHiveTools?.(status, detail);
+    if (turn && !turn.settled && turn.session === session) {
+      try {
+        turn.onHiveTools?.(status, detail);
+      } catch {
+        // MCP 状态回调异常不影响执行。
+      }
+    }
   }
 
   private handleNotification(method: string, params: any) {
+    const turn = this.active;
+    if (!turn?.turnId || turn.settled || turn.threadId !== params?.threadId) return;
+    if (method === "turn/completed") {
+      if (params.turn?.id != null && params.turn.id !== turn.turnId) return;
+      this.completeTurn(turn, params.turn);
+      return;
+    }
+    if (params.turnId !== turn.turnId) return;
+    if (method === "item/started" || method === "item/completed") {
+      if (!NON_TOOL_ITEMS.has(params.item?.type)) turn.toolStarted = true;
+      if (params.item?.type === "contextCompaction") turn.compacted = true;
+    }
     switch (method) {
-      case "turn/started": {
-        const turn = this.matchesActive(params);
-        if (turn && !turn.turnId && typeof params.turn?.id === "string") {
-          turn.turnId = params.turn.id;
-          if (turn.cancelled) this.sendInterrupt(turn);
+      case "model/rerouted":
+        turn.usage.setModel(params.toModel);
+        return;
+      case "item/started": {
+        const item = params.item;
+        const reasoning = item?.type === "reasoning" && typeof item.id === "string";
+        if (turn.onTrace && reasoning) turn.thinking.start(item.id);
+        if (item?.type === "agentMessage" && typeof item.id === "string" && visibleMessage(item)) {
+          // 只在过程里逐段显示明确标记的中间消息。最终回复须通过 Bridge 的发送和附件检查。
+          const preview = item.phase === "commentary" || item.phase === "partial_answer";
+          turn.draft = {
+            id: item.id,
+            startedAt: new Date().toISOString(),
+            length: 0,
+            reportedAt: 0,
+            ...(preview ? { preview: "" } : {}),
+          };
         }
+        const step =
+          turn.onTrace && !reasoning ? traceForItem(item, new Date().toISOString()) : undefined;
+        if (step && turn.traceSteps.size < 1024) {
+          turn.traceSteps.set(step.id, step);
+          this.emitTrace(turn, step);
+        }
+        const progress = progressForItem(item, turn);
+        if (progress) this.emitProgress(turn, redactTrace(progress));
         return;
       }
-      case "item/started": {
-        const turn = this.matchesActive(params);
-        const reasoning = params.item?.type === "reasoning" && typeof params.item.id === "string";
-        if (turn && !NON_TOOL_ITEMS.has(params.item?.type)) turn.toolStarted = true;
-        if (turn && params.item?.type === "contextCompaction") turn.compacted = true;
-        if (turn?.onTrace && reasoning) turn.thinking.start(params.item.id);
-        const step =
-          turn?.onTrace && !reasoning
-            ? traceForItem(params.item, new Date().toISOString())
-            : undefined;
-        if (turn && step && turn.traceSteps.size < 1024) {
-          turn.traceSteps.set(step.id, step);
-          try {
-            turn.onTrace!(step);
-          } catch {
-            // 进度回调异常不影响回合
-          }
-        }
-        if (!turn?.onProgress) return;
-        const progress = progressForItem(params.item, turn);
-        if (progress) {
-          try {
-            turn.onProgress(progress);
-          } catch {
-            // 进度回调异常不影响回合
-          }
+      case "item/agentMessage/delta": {
+        const draft = turn.draft;
+        if (
+          !draft ||
+          draft.id !== params.itemId ||
+          typeof params.delta !== "string" ||
+          !params.delta ||
+          turn.cancelled
+        )
+          return;
+        draft.length += params.delta.length;
+        if (draft.preview !== undefined && draft.preview.length < TRACE_TEXT_MAX)
+          draft.preview = (draft.preview + params.delta).slice(0, TRACE_TEXT_MAX);
+        const now = Date.now();
+        if (now - draft.reportedAt < 1000) return;
+        draft.reportedAt = now;
+        if (draft.preview !== undefined) {
+          this.emitTrace(turn, {
+            kind: "text",
+            id: draft.id,
+            startedAt: draft.startedAt,
+            text: redactTrace(draft.preview),
+          });
+        } else {
+          this.emitProgress(turn, `正在生成回复（${draft.length} 字）`);
         }
         return;
       }
       case "item/reasoning/summaryTextDelta": {
-        const turn = this.matchesActive(params);
-        if (!turn?.onTrace || typeof params.itemId !== "string" || typeof params.delta !== "string")
+        if (!turn.onTrace || typeof params.itemId !== "string" || typeof params.delta !== "string")
           return;
         const index = typeof params.summaryIndex === "number" ? params.summaryIndex : 0;
         const previous = turn.summaryIndex.get(params.itemId);
@@ -1085,79 +1124,72 @@ export class CodexAppServerResponder implements AgentResponder {
         return;
       }
       case "item/completed": {
-        const turn = this.matchesActive(params);
-        if (
-          turn?.onTrace &&
-          params.item?.type === "reasoning" &&
-          typeof params.item.id === "string"
-        ) {
-          const summary = Array.isArray(params.item.summary)
-            ? params.item.summary.filter((part: unknown) => typeof part === "string").join("\n\n")
+        const item = params.item;
+        if (turn.onTrace && item?.type === "reasoning" && typeof item.id === "string") {
+          const summary = Array.isArray(item.summary)
+            ? item.summary.filter((part: unknown) => typeof part === "string").join("\n\n")
             : "";
-          turn.thinking.end(params.item.id, summary);
-          turn.summaryIndex.delete(params.item.id);
+          turn.thinking.end(item.id, summary);
+          turn.summaryIndex.delete(item.id);
         }
-        const started =
-          turn && typeof params.item?.id === "string"
-            ? turn.traceSteps.get(params.item.id)
+        const at = new Date().toISOString();
+        const started = turn.traceSteps.get(item?.id);
+        const latest =
+          turn.onTrace && item?.type !== "reasoning"
+            ? traceForItem(item, started?.startedAt ?? at)
             : undefined;
-        if (turn && started) {
-          turn.traceSteps.delete(started.id);
-          const latest = traceForItem(params.item, started.startedAt);
-          try {
-            turn.onTrace?.({
-              ...started,
-              ...(latest?.summary ? { summary: latest.summary } : {}),
-              status: traceStatus(params.item),
-              endedAt: new Date().toISOString(),
-            });
-          } catch {
-            // 进度回调异常不影响回合
-          }
+        if (started || latest) {
+          turn.traceSteps.delete(item.id);
+          this.emitTrace(turn, {
+            ...(started ?? latest!),
+            ...(latest?.summary ? { summary: latest.summary } : {}),
+            status: traceStatus(item),
+            endedAt: at,
+          });
         }
-        const message = turn ? agentMessageOf(params.item) : undefined;
-        // 中途说的话（不是最终回复）也放进执行过程
-        if (turn?.onTrace && message && message.phase !== "final_answer" && message.text.trim()) {
-          const at = new Date().toISOString();
-          try {
-            turn.onTrace({
-              id: typeof params.item?.id === "string" ? params.item.id : `text:${at}`,
-              kind: "text",
-              text: message.text,
-              startedAt: at,
-              endedAt: at,
-            });
-          } catch {
-            // 进度回调异常不影响回合
-          }
-        }
-        if (turn && message) {
-          // 回合 ID 未知时也先收下，完成时再按回合 ID 过滤
-          turn.messages.push({
-            ...message,
-            ...(typeof params.turnId === "string" ? { turnId: params.turnId } : {}),
+        if (item?.type !== "agentMessage") return;
+        const draft = turn.draft?.id === item.id ? turn.draft : undefined;
+        if (draft) delete turn.draft;
+        const message = agentMessageOf(item);
+        if (!message) return;
+        turn.messages.push(message);
+        if (message.phase !== "final_answer" && message.text.trim()) {
+          this.emitTrace(turn, {
+            id: typeof item.id === "string" ? item.id : `text:${at}`,
+            kind: "text",
+            text: message.text,
+            startedAt: draft?.startedAt ?? at,
+            endedAt: at,
           });
         }
         return;
       }
       case "thread/tokenUsage/updated": {
-        // 每次模型响应后推送一次；last 是这一次响应的用量，total 的累计值可唯一标识这次响应
-        const turn = this.matchesActive(params);
-        const usage = params?.tokenUsage;
+        // last 是本次响应，total 的累计值标识同一响应的重复通知。
+        const usage = params.tokenUsage;
         const buckets = codexBuckets(usage?.last);
-        if (!turn || !buckets) return;
-        const key = String(usage?.total?.totalTokens ?? `update-${Date.now()}`);
+        if (!buckets) return;
+        const key = String(usage?.total?.totalTokens ?? `update-${turn.usageSequence++}`);
         turn.usage.request(key, buckets);
         turn.usage.setContextWindow(usage?.modelContextWindow);
         return;
       }
-      case "turn/completed": {
-        const turn = this.matchesActive(params);
-        if (turn) this.completeTurn(turn, params.turn);
-        return;
-      }
-      default:
-        return;
+    }
+  }
+
+  private emitTrace(turn: ActiveTurn, step: TraceStep) {
+    try {
+      turn.onTrace?.(step);
+    } catch {
+      // 进度回调异常不影响回合。
+    }
+  }
+
+  private emitProgress(turn: ActiveTurn, text: string) {
+    try {
+      turn.onProgress?.(text);
+    } catch {
+      // 进度回调异常不影响回合。
     }
   }
 
@@ -1170,10 +1202,10 @@ export class CodexAppServerResponder implements AgentResponder {
       );
       return;
     }
-    if (turn.cancelled && typeof result?.id !== "string") {
+    if (!turn.turnId || result?.id !== turn.turnId) {
       this.finishTurn(
         turn,
-        new AgentExecutionUncertainError("Codex 结束事件缺少回合标识，不能确认停止。"),
+        new AgentExecutionUncertainError("Codex 结束事件缺少匹配的回合标识，不能确认执行结果。"),
       );
       return;
     }
@@ -1181,6 +1213,9 @@ export class CodexAppServerResponder implements AgentResponder {
       this.finishTurn(turn, new AgentCancelledError());
       return;
     }
+    const items: any[] = Array.isArray(result.items) ? result.items : [];
+    if (items.some((item) => !NON_TOOL_ITEMS.has(item?.type))) turn.toolStarted = true;
+    if (items.some((item) => item?.type === "contextCompaction")) turn.compacted = true;
     if (status === "failed" && result?.error) {
       const message =
         typeof result.error.message === "string" && result.error.message.trim()
@@ -1222,21 +1257,16 @@ export class CodexAppServerResponder implements AgentResponder {
       );
       return;
     }
-    let messages = turn.messages.filter(
-      (message) => !message.turnId || !turn.turnId || message.turnId === turn.turnId,
-    );
-    if (!messages.length && Array.isArray(result?.items)) {
-      messages = result.items
-        .map((item: unknown) => agentMessageOf(item))
-        .filter((item: AgentMessage | undefined): item is AgentMessage => Boolean(item));
-    }
-    const text = pickReplyText(messages);
+    const messages = items
+      .map(agentMessageOf)
+      .filter((item): item is AgentMessage => Boolean(item));
+    const text = pickReplyText([...turn.messages, ...messages]);
     if (!text) {
       this.finishTurn(
         turn,
-        new AgentExecutionUncertainError(
-          "Codex 已结束但没有返回可发送的文本，结果未知；禁止自动重放。",
-        ),
+        new AgentExecutionUncertainError("Codex 已结束本轮，但没有返回最终回复。", {
+          settled: true,
+        }),
       );
       return;
     }

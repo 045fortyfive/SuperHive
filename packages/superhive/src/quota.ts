@@ -5,10 +5,17 @@ type Report = (quota: QuotaWindow[]) => void;
 
 /** 同一来源的增量通知按窗口合并。默认只在本轮生效，重复读数每分钟最多更新一次。 */
 export function quotaReporter(report?: Report, windows = new Map<Reading["kind"], QuotaWindow>()) {
-  return (readings: Reading[], mode: "update" | "fill" = "update") => {
-    if (!report || !readings.length) return;
+  return (
+    readings: Reading[],
+    mode: "update" | "fill" = "update",
+    remove?: Set<Reading["kind"]>,
+  ) => {
+    if (!report) return;
     const now = Date.now();
     let changed = false;
+    remove?.forEach((kind) => {
+      if (windows.delete(kind)) changed = true;
+    });
     for (const reading of readings) {
       const prev = windows.get(reading.kind);
       if (mode === "fill" && prev) continue;
@@ -24,7 +31,7 @@ export function quotaReporter(report?: Report, windows = new Map<Reading["kind"]
       windows.set(reading.kind, { ...reading, at: new Date(now).toISOString() });
       changed = true;
     }
-    if (changed) report([...windows.values()]);
+    if (changed && windows.size) report([...windows.values()]);
   };
 }
 
@@ -66,6 +73,45 @@ export function codexQuota(snapshot: unknown): Reading[] {
     });
   }
   return result;
+}
+
+/** Codex 的 primary/secondary 是位置，不是固定的 5 小时/每周。
+ * 缺字段保留原值，显式 null 移除该窗口。迟到的 read 不得补回已移除或换过位置的周期。
+ */
+export function codexQuotaReporter(report?: Report) {
+  const windows = new Map<Reading["kind"], QuotaWindow>();
+  const merge = quotaReporter(report, windows);
+  const absent = new Set<Reading["kind"]>();
+  return (snapshot: unknown, mode: "update" | "fill" = "update") => {
+    const value = record(snapshot);
+    if (!report || !value || (value.limitId != null && value.limitId !== "codex")) return;
+    const provided = codexQuota(value);
+    const readings = provided.filter(
+      (reading, i, all) =>
+        !reading.minutes || all.findIndex((r) => r.minutes === reading.minutes) === i,
+    );
+    if (mode === "fill") {
+      merge(
+        readings.filter(
+          (r) =>
+            !absent.has(r.kind) &&
+            (!r.minutes || ![...windows.values()].some((w) => w.minutes === r.minutes)),
+        ),
+        mode,
+      );
+      return;
+    }
+    for (const kind of ["primary", "secondary"] as const) {
+      if (readings.some((r) => r.kind === kind)) absent.delete(kind);
+      else if (
+        value[kind] === null ||
+        provided.some((r) => r.kind === kind) ||
+        readings.some((r) => r.minutes && r.minutes === windows.get(kind)?.minutes)
+      )
+        absent.add(kind);
+    }
+    merge(readings, mode, absent);
+  };
 }
 
 const claudeWindows = {

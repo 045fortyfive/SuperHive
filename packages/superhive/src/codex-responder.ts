@@ -18,7 +18,7 @@ import { AGENT_CLI_MIN_VERSIONS } from "./cli-min-versions.js";
  */
 export const CODEX_MIN_VERSION = AGENT_CLI_MIN_VERSIONS.codex;
 /** 实际连 Hive 跑通过的最新版本；更新的版本照常用，出了协议错误时提示可能是 CLI 改了协议 */
-export const CODEX_TESTED_VERSION = "0.171.0";
+export const CODEX_TESTED_VERSION = "0.179.0";
 
 export function parseCodexVersion(output: string): string | undefined {
   return /\b(\d+\.\d+\.\d+(?:-[\w.]+)?)\b/.exec(output)?.[1];
