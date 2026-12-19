@@ -94,9 +94,21 @@ function ConfirmDialog({
   const messageId = useId();
 
   useEffect(() => {
-    (danger ? cancelRef : confirmRef).current?.focus({ preventScroll: true });
+    const initial = danger && !acknowledge ? cancelRef : confirmRef;
+    initial.current?.focus({ preventScroll: true });
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.isComposing || !isTop()) return;
+      if (event.isComposing || event.defaultPrevented || !isTop()) return;
+      // 点到标题、说明后，Tab 仍从打开时的安全位置开始，不穿透到下层弹窗。
+      if (
+        event.key === "Tab" &&
+        (event.target === dialogRef.current || event.target === document.body)
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        initial.current?.focus({ preventScroll: true });
+        return;
+      }
+      if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
       onCancel();
@@ -115,10 +127,12 @@ function ConfirmDialog({
         className={`confirm-dialog${danger ? " danger" : ""}`}
         role="alertdialog"
         aria-modal="true"
+        tabIndex={-1}
         aria-labelledby={titleId}
         {...(message ? { "aria-describedby": messageId } : {})}
         onKeyDown={(event) => {
-          if (event.key === "Tab") trapTab(event, dialogRef.current);
+          if (event.key === "Tab" && !event.defaultPrevented && !event.nativeEvent.isComposing)
+            trapTab(event, dialogRef.current);
         }}
       >
         <h2 id={titleId}>{title}</h2>

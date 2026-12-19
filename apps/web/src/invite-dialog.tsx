@@ -326,6 +326,12 @@ export type InvitingGuest = {
 
 type InviteView = "invite" | "sent";
 
+function focusInviteTab(dialog: HTMLElement | null) {
+  dialog
+    ?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+    ?.focus({ preventScroll: true });
+}
+
 /** 标题右边的两个页签：邀请（主视图）、已发的邀请（N）。←→ 切换，Tab 只停在选中的那个 */
 function InviteTabs({
   view,
@@ -455,9 +461,7 @@ export function InviteDialog({
   useEffect(() => {
     const opener = document.activeElement;
     const dialog = dialogRef.current;
-    dialog
-      ?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
-      ?.focus({ preventScroll: true });
+    focusInviteTab(dialog);
     return () => {
       // 「去打开局域网访问」会转到设置，别从新面板抢回焦点。
       const active = document.activeElement;
@@ -467,7 +471,16 @@ export function InviteDialog({
   }, []);
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      if (event.defaultPrevented || event.isComposing) return;
+      // 续期等操作会移除正在聚焦的按钮。只在焦点已掉到页面、且邀请仍在最上层时接回。
+      if (event.key === "Tab" && event.target === document.body) {
+        const top = [...document.querySelectorAll('[aria-modal="true"], dialog[open]')].at(-1);
+        if (top !== dialogRef.current) return;
+        event.preventDefault();
+        focusInviteTab(dialogRef.current);
+        return;
+      }
+      if (event.key !== "Escape") return;
       event.preventDefault();
       onClose();
     };
@@ -783,9 +796,17 @@ export function InviteDialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby="invite-dialog-title"
+        tabIndex={-1}
         onKeyDown={(event) => {
-          if (event.key === "Tab" && !event.defaultPrevented && !event.nativeEvent.isComposing)
-            trapTab(event, dialogRef.current);
+          if (event.key !== "Tab" || event.defaultPrevented || event.nativeEvent.isComposing)
+            return;
+          // 点击标题或空状态后，正反向都从当前页签继续，避免直接落到生成或撤销按钮上。
+          if (event.target === event.currentTarget) {
+            event.preventDefault();
+            focusInviteTab(event.currentTarget);
+            return;
+          }
+          trapTab(event, dialogRef.current);
         }}
       >
         <header className="invite-dialog-header">
