@@ -192,6 +192,10 @@ export function useMessageActions({
     );
   }
 
+  function refreshQuota(agentId: string) {
+    sendClientEvent({ type: "quota.refresh", agentId }, t("无法刷新额度。"));
+  }
+
   function startNewTopic() {
     sendClientEvent({ type: "topic.start" }, t("无法开启新话题。"));
   }
@@ -215,6 +219,7 @@ export function useMessageActions({
     preemptInvocation,
     extendAgentBudget,
     removeWhiteboardEntry,
+    refreshQuota,
     startNewTopic,
   };
 }

@@ -260,8 +260,10 @@ export const participantSchema = z.object({
   hiveTools: agentHiveToolsSchema.optional(),
   /** 在线的 Agent 最近一轮结束时的上下文和缓存（从用量算；Runtime 不报时没有） */
   context: agentContextStatusSchema.optional(),
-  /** 只在发往房主网页的快照和在线状态里附上，随连接清空 */
+  /** 仅发往房主网页。上次连接的历史读数单独标记，旧网页也不会误认为实时值。 */
   quota: agentQuotaSchema.optional(),
+  lastQuota: agentQuotaSchema.optional(),
+  quotaRefresh: z.enum(["ready", "loading", "failed"]).optional(),
   /** 房主给它换了新会话，它手上的任务做完才换（按房间；换好、断线后没有） */
   newSessionPending: z.boolean().optional(),
   /** Agent 在这个房间最近一轮实际用的模型（从用量账本取，Hive 重启后也在） */
@@ -496,6 +498,8 @@ export const participantJoinEventSchema = z.object({
    * Server 只给声明了的 Bridge 推对应的消息，网页据此说清「这个 Agent 的 Bridge 是旧版」
    */
   features: z.array(z.string().max(40)).max(20).optional().catch(undefined),
+  /** Bridge 重连时核对上次已发出、但没收到确认的额度查询。 */
+  pendingQuotaRequestId: z.string().uuid().optional().catch(undefined),
   /**
    * 别的 Hive 替你连着的后台连接（见 remote-rooms.ts）：只认人。认这个标记的 Server（能力清单里有
    * presence.background）不把它算进在线和在线人数、不推 presence.changed，也不当成正在看这个房间。
@@ -514,6 +518,7 @@ export const AGENT_FEATURES = {
   settings: "settings",
   models: "models",
   newSession: "new-session",
+  quotaRefresh: "quota-refresh",
 } as const;
 
 /**
@@ -1388,6 +1393,13 @@ export const clientEventSchema = z.discriminatedUnion("type", [
   agentSessionEventSchema,
   agentToolsEventSchema,
   z.object({ type: z.literal("agent.quota"), quota: agentQuotaSchema }),
+  z.object({ type: z.literal("quota.refresh"), agentId: z.string().uuid() }),
+  // 未读到额度时只回 requestId，不传账号、原始响应或错误。
+  z.object({
+    type: z.literal("agent.quota.result"),
+    requestId: z.string().uuid(),
+    quota: agentQuotaSchema.optional(),
+  }),
   agentModelsEventSchema,
   agentNewSessionAckEventSchema,
   agentNewSessionAppliedEventSchema,
@@ -1407,6 +1419,8 @@ export const clientEventSchema = z.discriminatedUnion("type", [
 
 export const roomSnapshotEventSchema = z.object({
   type: z.literal("room.snapshot"),
+  /** 仅当重连的房主 Agent 给出的请求编号与最后采用的额度相符时回传。 */
+  acceptedQuotaRequestId: z.string().uuid().optional(),
   self: participantSchema,
   participants: z.array(participantSchema),
   messages: z.array(chatMessageSchema),
@@ -1879,6 +1893,9 @@ export const serverEventSchema = z.discriminatedUnion("type", [
   agentSettingsEventSchema,
   agentModelsRequestEventSchema,
   agentNewSessionRequestEventSchema,
+  z.object({ type: z.literal("agent.quota.refresh"), requestId: z.string().uuid() }),
+  // 只确认服务端实际采用的结果，Bridge 据此更新断线后要补报的读数。
+  z.object({ type: z.literal("agent.quota.accepted"), requestId: z.string().uuid() }),
   invocationUpdatedEventSchema,
   whiteboardUpdatedEventSchema,
   todoUpdatedEventSchema,

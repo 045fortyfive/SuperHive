@@ -764,10 +764,14 @@ describe("RoomClient with an older server", () => {
       ["agent.new-session.applied", "agent.session"].includes(String(event.type)),
     );
   /**
-   * 每次加入都回带 new-session 的快照。rejects 里的那几次加入（从 1 数）不回快照，
+   * 每次加入都回带指定能力的快照。rejects 里的那几次加入（从 1 数）不回快照，
    * 由用例自己把连接关掉，当作加入被拒。joined[n] 在第 n 次加入成功时结束
    */
-  function snapshotServer(rejects: number[]) {
+  function snapshotServer(
+    rejects: number[],
+    features = ["session", "new-session"],
+    acceptedQuotaRequestId?: () => string | undefined,
+  ) {
     const received: Array<Record<string, unknown>> = [];
     const resolved: Record<number, () => void> = {};
     const joined: Record<number, Promise<void>> = {};
@@ -791,7 +795,8 @@ describe("RoomClient with an older server", () => {
             messages: [],
             latestSeq: 0,
             invocations: [],
-            features: ["session", "new-session"],
+            features,
+            acceptedQuotaRequestId: acceptedQuotaRequestId?.(),
           }),
         );
         resolved[joins]?.();
@@ -867,6 +872,180 @@ describe("RoomClient with an older server", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(appliedOrSession(received)).toEqual([{ type: "agent.new-session.applied" }]);
     expect(appliedOrSession(afterJoin(3))).toEqual([{ type: "agent.new-session.applied" }]);
+  });
+
+  it.each([
+    { name: "查询超时，不重试", ack: "none", expected: 67 },
+    { name: "超时的结果迟到，之后重试失败", ack: "none", retry: true, expected: 67 },
+    { name: "确认的请求 ID 不符", ack: "other", expected: 67 },
+    { name: "服务端确认成功", ack: "current", expected: 12 },
+    { name: "确认前已收到正常上报", ack: "current", report: true, expected: 33 },
+    { name: "确认丢失，重连快照确认已采用", ack: "none", snapshot: "current", expected: 12 },
+    {
+      name: "重连后快照到达前再次断线",
+      ack: "none",
+      snapshot: "current",
+      interrupted: true,
+      expected: 12,
+    },
+    { name: "重连快照确认的是另一次查询", ack: "none", snapshot: "other", expected: 67 },
+    { name: "断线期间正常上报优先", ack: "none", snapshot: "current", offline: true, expected: 41 },
+  ])("重连只补报已接受的额度：$name", async (scenario) => {
+    const { ack, retry, report, snapshot, offline, interrupted, expected } = scenario;
+    let accepted: string | undefined;
+    const { received, joining, afterJoin } = snapshotServer(
+      interrupted ? [2] : [],
+      ["quota"],
+      () => accepted,
+    );
+    await waitFor<void>((resolve) => server!.on("listening", () => resolve()));
+    const port = (server!.address() as AddressInfo).port;
+    const at = new Date().toISOString();
+    const reading = (remaining: number) => [{ kind: "primary" as const, remaining, at }];
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce(reading(12))
+      .mockRejectedValueOnce(new Error("query failed"));
+    const room = new RoomClient(
+      {
+        serverUrl: `http://127.0.0.1:${port}`,
+        roomId: "general",
+        username: "a",
+        token: "t",
+        features: ["quota-refresh"],
+        random: () => 0,
+      },
+      {
+        onSnapshot: () => undefined,
+        onMention: () => undefined,
+        onError: () => undefined,
+        onQuotaRefresh: read,
+        onConnectionChange: (connected) => {
+          if (!connected && offline) room.reportQuota(reading(41));
+        },
+      },
+    );
+    client = room;
+    client.reportQuota(reading(67));
+    client.start();
+    await vi.waitFor(() =>
+      expect(received).toContainEqual({ type: "agent.quota", quota: reading(67) }),
+    );
+    const peer = [...server!.clients][0]!;
+    const ask = async (remaining?: number) => {
+      const requestId = crypto.randomUUID();
+      peer.send(JSON.stringify({ type: "agent.quota.refresh", requestId }));
+      await vi.waitFor(() =>
+        expect(received).toContainEqual({
+          type: "agent.quota.result",
+          requestId,
+          ...(remaining !== undefined ? { quota: reading(remaining) } : {}),
+        }),
+      );
+      return requestId;
+    };
+    const first = await ask(12);
+    if (snapshot) accepted = snapshot === "current" ? first : crypto.randomUUID();
+    // 超时的请求在服务端已移除，迟到的结果不会收到确认。
+    if (retry) await ask();
+    if (report) client.reportQuota(reading(33));
+    if (ack !== "none") {
+      peer.send(
+        JSON.stringify({
+          type: "agent.quota.accepted",
+          requestId: ack === "current" ? first : crypto.randomUUID(),
+        }),
+      );
+    }
+    const count = interrupted ? 3 : 2;
+    const rejoined = joining(count);
+    peer.close();
+    const joins = () => received.filter((event) => event.type === "participant.join");
+    if (interrupted) {
+      await vi.waitFor(() => expect(joins()).toHaveLength(2));
+      expect(joins()[1]?.pendingQuotaRequestId).toBe(first);
+      for (const connection of server!.clients) connection.close();
+    }
+    await rejoined;
+    const join = joins()[count - 1]!;
+    expect(join.pendingQuotaRequestId).toBe(
+      retry || report || offline || ack === "current" ? undefined : first,
+    );
+    expect(join).not.toHaveProperty("quota");
+    await vi.waitFor(() =>
+      expect(afterJoin(count).filter((event) => event.type === "agent.quota")).toEqual([
+        { type: "agent.quota", quota: reading(expected) },
+      ]),
+    );
+  });
+
+  it("额度查询只回给原连接，失败只回请求 ID，查询期间的正常上报优先", async () => {
+    server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await waitFor<void>((resolve) => server!.on("listening", () => resolve()));
+    const port = (server.address() as AddressInfo).port;
+    const received: unknown[] = [];
+    let peer!: WebSocket;
+    server.on("connection", (c) => {
+      peer = c;
+      c.on("message", (raw) => {
+        const event = JSON.parse(raw.toString());
+        if (event.type !== "participant.join") return received.push(event);
+        c.send(
+          JSON.stringify({
+            type: "room.snapshot",
+            self: { id: "self" },
+            participants: [],
+            messages: [],
+            latestSeq: 0,
+            features: ["quota"],
+          }),
+        );
+      });
+    });
+    const quota = [{ kind: "primary" as const, remaining: 24, at: new Date().toISOString() }];
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce(quota)
+      .mockRejectedValueOnce(new Error("private"))
+      .mockImplementationOnce(async () => {
+        client!.reportQuota(quota);
+        return [{ ...quota[0], remaining: 80 }];
+      });
+    const joined = waitFor<void>((resolve) => {
+      client = new RoomClient(
+        {
+          serverUrl: `http://127.0.0.1:${port}`,
+          roomId: "general",
+          username: "a",
+          token: "t",
+          features: ["quota-refresh"],
+        },
+        {
+          onQuotaRefresh: read,
+          onSnapshot: () => resolve(),
+          onMention: () => undefined,
+          onError: () => undefined,
+        },
+      );
+      client.start();
+    });
+    await joined;
+    // Server 对同一连接一次只放行一个请求。
+    const first = crypto.randomUUID();
+    const failed = crypto.randomUUID();
+    const raced = crypto.randomUUID();
+    for (const requestId of [first, failed, raced]) {
+      peer.send(JSON.stringify({ type: "agent.quota.refresh", requestId }));
+      await vi.waitFor(() =>
+        expect(received).toContainEqual(expect.objectContaining({ requestId })),
+      );
+    }
+    expect(received).toEqual([
+      { type: "agent.quota.result", requestId: first, quota },
+      { type: "agent.quota.result", requestId: failed },
+      { type: "agent.quota", quota },
+      { type: "agent.quota.result", requestId: raced },
+    ]);
   });
 
   it("Hive 工具状态变了才报；工具状态和额度等快照后补报，旧服务端不发", async () => {

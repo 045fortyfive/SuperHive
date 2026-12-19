@@ -30,6 +30,12 @@ async function answer(name: string, button: string) {
   await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
 }
 
+it("手动刷新额度只带目标成员 ID", () => {
+  const { send, actions } = setup();
+  actions().refreshQuota("target");
+  expect(JSON.parse(send.mock.calls[0]![0])).toEqual({ type: "quota.refresh", agentId: "target" });
+});
+
 describe("消息操作的确认", () => {
   it("停下当前、改做这条：用确认弹窗说明后果，取消不发，确认才发 preempt", async () => {
     const { send, actions } = setup();

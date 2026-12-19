@@ -242,6 +242,7 @@ type Session = {
   loadedThreads: Set<string>;
   openAIThreads: Set<string>;
   quotaReadAt?: number;
+  quotaReaders: number;
   ready: Promise<void>;
   initialized: boolean;
   dead: boolean;
@@ -620,6 +621,35 @@ export class CodexAppServerResponder implements AgentResponder {
     }
   }
 
+  /** 房主手动刷新。只读账号级快照，不创建线程，也不提交用户消息。 */
+  async refreshQuota() {
+    if (this.active || this.executionUncertain) return;
+    const session = await this.ensureSession();
+    session.quotaReaders++;
+    try {
+      if (this.active || (session.loadedThreads.size && !session.openAIThreads.size)) return;
+      const reply = await this.request(
+        session,
+        "account/rateLimits/read",
+        { excludeResetCreditDetails: true },
+        true,
+      );
+      if (this.active || this.session !== session) return;
+      const at = new Date().toISOString();
+      return codexQuota(reply?.rateLimitsByLimitId?.codex ?? reply?.rateLimits).map((reading) => ({
+        ...reading,
+        at,
+      }));
+    } finally {
+      // 页面超时重试时，前一次查询可能还在等 CLI；最后一个读者才回收查询专用进程。
+      session.quotaReaders--;
+      if (!session.quotaReaders && !this.active && this.session === session) {
+        if (!session.loadedThreads.size) await this.close();
+        else this.scheduleIdleRetire();
+      }
+    }
+  }
+
   async close(): Promise<void> {
     this.cancelIdleRetire();
     const session = this.session;
@@ -837,6 +867,7 @@ export class CodexAppServerResponder implements AgentResponder {
       pending: new Map(),
       loadedThreads: new Set(),
       openAIThreads: new Set(),
+      quotaReaders: 0,
       ready: Promise.resolve(),
       initialized: false,
       dead: false,

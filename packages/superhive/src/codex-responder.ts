@@ -1,4 +1,5 @@
 import { CodexAppServerResponder } from "./codex-app-server-client.js";
+import { resolveCodexConfig } from "./codex-models.js";
 import { defaultCommandRunner } from "./command-runner.js";
 import type { HiveMcpConnection } from "./hive-mcp-config.js";
 import {
@@ -40,6 +41,7 @@ type CodexVersionProbe = () => Promise<string | undefined>;
  */
 export class CodexResponder implements AgentResponder {
   private readonly current: AgentResponder;
+  readonly refreshQuota?: NonNullable<AgentResponder["refreshQuota"]>;
   private readonly log: (message: string) => void;
   private version: Promise<string | undefined> | undefined;
 
@@ -75,6 +77,14 @@ export class CodexResponder implements AgentResponder {
         ...(options.log ? { log: options.log } : {}),
         ...(options.settingsFile ? { settingsFile: options.settingsFile } : {}),
       });
+    // 自定义网关的 Agent 不应查询同一台机器上另一个 OpenAI 账号的额度。
+    const official = () => resolveCodexConfig({ cwd: options.cwd }).providerId === "openai";
+    if (this.current.refreshQuota && official()) {
+      this.refreshQuota = async () => {
+        if (!official()) return;
+        return this.current.refreshQuota?.();
+      };
+    }
   }
 
   private readonly probeVersion: CodexVersionProbe;

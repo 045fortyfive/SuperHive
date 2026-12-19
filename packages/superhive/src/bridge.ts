@@ -14,6 +14,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   isMentioned,
   NEW_SESSION_FEATURE,
+  QUOTA_REFRESH_FEATURE,
   type AgentUsage,
   type ChatMessage,
   type Invocation,
@@ -468,6 +469,7 @@ export class AgentBridge {
           access: options.access ?? "read-only",
         })
       : undefined;
+    const canRefreshQuota = ownerCredential(options.token) && !!responder.refreshQuota;
     this.room = createRoom(
       {
         serverUrl: this.options.serverUrl,
@@ -487,9 +489,11 @@ export class AgentBridge {
               },
             }
           : {}),
-        ...(options.remote
-          ? { features: [...REMOTE_CONTROL_FEATURES, NEW_SESSION_FEATURE] }
-          : { features: [NEW_SESSION_FEATURE] }),
+        features: [
+          ...(options.remote ? REMOTE_CONTROL_FEATURES : []),
+          NEW_SESSION_FEATURE,
+          ...(canRefreshQuota ? [QUOTA_REFRESH_FEATURE] : []),
+        ],
       },
       {
         onSnapshot: (snapshot) => this.onSnapshot(snapshot),
@@ -544,6 +548,16 @@ export class AgentBridge {
         },
         ...(this.options.onShutdown ? { onShutdown: this.options.onShutdown } : {}),
         onNewSession: (requestId) => void this.requestNewSession(requestId),
+        ...(canRefreshQuota
+          ? {
+              onQuotaRefresh: async () => {
+                if (this.stopped || this.active) return;
+                const runtime = this.responder;
+                const quota = await runtime.refreshQuota?.();
+                if (!this.stopped && !this.active && runtime === this.responder) return quota;
+              },
+            }
+          : {}),
         ...(this.options.onConnectionChange
           ? { onConnectionChange: this.options.onConnectionChange }
           : {}),

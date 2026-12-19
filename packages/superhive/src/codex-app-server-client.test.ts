@@ -146,6 +146,92 @@ function setup(
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("CodexAppServerResponder", () => {
+  it("refreshes a cold account without opening a thread, starting a turn or leaving the process running", async () => {
+    const { responder, servers } = setup(
+      defaultHandlers({
+        "account/rateLimits/read": ok({
+          rateLimitsByLimitId: {
+            codex: { primary: { usedPercent: 31, windowDurationMins: 10080 } },
+          },
+          rateLimits: { primary: { usedPercent: 5 } },
+        }),
+      }),
+    );
+    expect(await responder.refreshQuota()).toEqual([
+      { kind: "primary", minutes: 10080, remaining: 69, at: expect.any(String) },
+    ]);
+    expect(servers[0]?.methods()).toEqual(["initialize", "initialized", "account/rateLimits/read"]);
+    expect(servers[0]?.killed).toBe(true);
+  });
+
+  it("a refresh failure retires the cold process and cannot break a subsequent turn", async () => {
+    const { responder, servers } = setup(
+      defaultHandlers({
+        "account/rateLimits/read": (msg, server) =>
+          server.emit({ id: msg.id, error: { code: -1, message: "failed" } }),
+      }),
+    );
+    await expect(responder.refreshQuota()).rejects.toThrow();
+    expect(servers[0]?.killed).toBe(true);
+    expect((await responder.reply({ instructions: "i", prompt: "p" })).text).toBe("done");
+    expect(await responder.refreshQuota()).toBeUndefined();
+    expect(servers[1]?.methods()).not.toContain("account/rateLimits/read");
+    await responder.close();
+  });
+
+  it("a timed-out read returning late does not close the process under a pending retry", async () => {
+    const replies: Array<() => void> = [];
+    const { responder, servers } = setup(
+      defaultHandlers({
+        "account/rateLimits/read": (msg, server) => {
+          replies.push(() =>
+            server.emit({ id: msg.id, result: { rateLimits: { primary: { usedPercent: 10 } } } }),
+          );
+        },
+      }),
+    );
+    const first = responder.refreshQuota();
+    await flush();
+    const retry = responder.refreshQuota();
+    await flush();
+    replies[0]!();
+    await first;
+    expect(servers[0]?.killed).toBe(false);
+    replies[1]!();
+    expect(await retry).toMatchObject([{ remaining: 90 }]);
+    expect(servers[0]?.killed).toBe(true);
+  });
+
+  it("an incoming turn during refresh keeps its process and drops the old snapshot", async () => {
+    let answer!: () => void;
+    const { responder, servers } = setup(
+      defaultHandlers({
+        "account/rateLimits/read": (msg, server) => {
+          answer = () =>
+            server.emit({ id: msg.id, result: { rateLimits: { primary: { usedPercent: 12 } } } });
+        },
+        "turn/start": ok({ turn: { id: "turn-1" } }),
+      }),
+    );
+    const read = responder.refreshQuota();
+    await flush();
+    const reply = responder.reply({ instructions: "i", prompt: "p" });
+    await flush();
+    answer();
+    expect(await read).toBeUndefined();
+    expect(await responder.refreshQuota()).toBeUndefined();
+    expect(servers[0]?.killed).toBe(false);
+    servers[0]?.emit({
+      method: "turn/completed",
+      params: {
+        threadId: "thread-new",
+        turn: { id: "turn-1", status: "completed", items: [agentMessage("done", "final_answer")] },
+      },
+    });
+    expect((await reply).text).toBe("done");
+    await responder.close();
+  });
+
   it("reads a quota snapshot without blocking the turn, then merges account notifications without a thread ID", async () => {
     const onQuota = vi.fn();
     const { responder, servers } = setup(

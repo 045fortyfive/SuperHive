@@ -532,18 +532,23 @@ describe("AgentBridge", () => {
   it.each(["t", "hvs_guest", "hvi_invite"])(
     "只有房主接入的 Agent 分享本机额度，访客不分享 (%s)",
     async (token) => {
+      const refreshQuota = vi.fn().mockResolvedValue([]);
+      Object.assign(responder, { refreshQuota });
       bridge = new AgentBridge(
         { ...identity, persona: "p", provider: "codex", token, tuning: { batchWindowMs: 20 } },
         store,
         responder,
         () => undefined,
-        (_options, handlers) => {
+        (options, handlers) => {
+          expect(options.features?.includes("quota-refresh")).toBe(token === "t");
           room.handlers = handlers;
           return room as unknown as RoomClient;
         },
       );
       await bridge.start();
       await room.handlers.onSnapshot({ self, latestSeq: 0, messages: [], participants: [self] });
+      await room.handlers.onQuotaRefresh?.();
+      expect(refreshQuota).toHaveBeenCalledTimes(token === "t" ? 1 : 0);
       const mention = chat();
       room.messages.push(mention);
       room.handlers.onMention(mention, mention.seq, false);

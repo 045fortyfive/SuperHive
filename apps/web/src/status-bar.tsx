@@ -464,6 +464,7 @@ function ImMark({ state }: { state: NonNullable<ReturnType<typeof imSummary>> })
 /* ---------- 状态栏 ---------- */
 
 export type StatusBarProps = {
+  refreshQuota?: ((agentId: string) => void) | undefined;
   connectionState: ConnectionState;
   meta: MetaResponse | undefined;
   participants: readonly Participant[];
@@ -930,7 +931,13 @@ export function StatusBar(props: StatusBarProps) {
             onClick={() => openAgentTasks(document.activeElement as HTMLElement | null)}
           />
         )}
-        {props.isOwner && connectionState === "online" && <QuotaItem participants={participants} />}
+        {props.isOwner && connectionState === "online" && (
+          <QuotaItem
+            key={participants[0]?.roomId}
+            participants={participants}
+            refreshQuota={props.refreshQuota}
+          />
+        )}
         {lead && (
           <LeadAgentItem
             lead={lead}
@@ -1654,16 +1661,21 @@ function useNow(enabled: boolean): number {
   return now;
 }
 
-function QuotaItem({ participants }: { participants: readonly Participant[] }) {
-  const now = useNow(participants.some((agent) => agent.quota?.length));
+function QuotaItem({
+  participants,
+  refreshQuota,
+}: Pick<StatusBarProps, "participants" | "refreshQuota">) {
+  const now = useNow(participants.some((agent) => agent.quota?.length || agent.lastQuota?.length));
   const rows = quotaRows(participants, now);
-  if (!rows.services.length) return null;
+  if (!rows.length) return null;
   return (
     <StatusItem
       className="status-quota"
       panelClassName="quota-popover"
       {...quotaSummary(rows)}
-      popover={(close) => <QuotaPopover rows={rows} now={now} close={close} />}
+      popover={(close) => (
+        <QuotaPopover rows={rows} now={now} close={close} refreshQuota={refreshQuota} />
+      )}
     />
   );
 }

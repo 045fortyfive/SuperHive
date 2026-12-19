@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import * as codexModels from "./codex-models.js";
 import { CodexAppServerUnsupportedError } from "./codex-app-server-client.js";
 import {
   CODEX_MIN_VERSION,
@@ -12,6 +13,24 @@ const hive = { serverUrl: "http://hive", roomId: "general", username: "agent", t
 const options = { command: "codex", cwd: "/w", hive, log: () => {} };
 
 describe("CodexResponder", () => {
+  it("only offers refresh for the official provider and rechecks after a config change", async () => {
+    const config = vi
+      .spyOn(codexModels, "resolveCodexConfig")
+      .mockReturnValue({ providerId: "openai", codexHome: "/test" });
+    try {
+      const appServer = { reply: vi.fn(), refreshQuota: vi.fn().mockResolvedValue([]) };
+      const responder = new CodexResponder(options, { appServer });
+      await responder.refreshQuota?.();
+      expect(appServer.refreshQuota).toHaveBeenCalledTimes(1);
+      config.mockReturnValue({ providerId: "gateway", codexHome: "/test" });
+      await responder.refreshQuota?.();
+      expect(appServer.refreshQuota).toHaveBeenCalledTimes(1);
+      expect(new CodexResponder(options, { appServer }).refreshQuota).toBeUndefined();
+    } finally {
+      config.mockRestore();
+    }
+  });
+
   it("passes app-server errors through unchanged on a verified version", async () => {
     const error = new CodexAppServerUnsupportedError("initialize unsupported");
     const appServer: AgentResponder = {

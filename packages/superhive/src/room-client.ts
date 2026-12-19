@@ -1,10 +1,13 @@
+import { QUOTA_REFRESH_FEATURE } from "./hive-protocol.js";
 import type {
   AgentQuotaEvent,
+  AgentQuotaResultEvent,
   ChatMessage,
   Invocation,
   InvocationReport,
   MessagesResponse,
   Participant,
+  QuotaJoinFields,
   RoomSummary,
   ServerEvent,
   TraceStep,
@@ -113,6 +116,7 @@ export type RoomClientHandlers = {
   onModelsRequest?: (requestId: string, refresh: boolean) => void;
   /** 房主给它换新会话（agent.new-session）：查好后用 reportNewSessionAck 回 */
   onNewSession?: (requestId: string) => void;
+  onQuotaRefresh?: () => Promise<AgentQuotaEvent["quota"] | undefined>;
   onError: (error: Error) => void;
 };
 
@@ -144,6 +148,8 @@ export class RoomClient {
   private serverAcceptsTools = false;
   private serverAcceptsQuota = false;
   private quota?: AgentQuotaEvent;
+  /** 只保留最近一次查询，收到服务端确认后才能用于补报。 */
+  private quotaRequest: AgentQuotaResultEvent | undefined;
   /** 换新会话已生效、还没告诉服务端（发出去时没连上） */
   private newSessionAppliedUnsent = false;
   /** 服务端认 agent.new-session.applied（旧版服务端不认，发了会被当成无效请求） */
@@ -255,8 +261,35 @@ export class RoomClient {
   }
 
   reportQuota(quota: AgentQuotaEvent["quota"]): void {
+    // 普通上报优先于还在等确认的查询结果。
+    if (this.quotaRequest?.quota) this.quotaRequest = undefined;
     this.quota = { type: "agent.quota", quota };
     if (this.joined && this.serverAcceptsQuota) this.sendRaw(this.quota);
+  }
+
+  private async refreshQuota(requestId: string) {
+    if (
+      !this.joined ||
+      !this.serverAcceptsQuota ||
+      !this.options.features?.includes(QUOTA_REFRESH_FEATURE) ||
+      !this.handlers.onQuotaRefresh
+    )
+      return;
+    const result: AgentQuotaResultEvent = { type: "agent.quota.result", requestId };
+    this.quotaRequest = result;
+    const previous = this.quota;
+    const quota = await this.handlers.onQuotaRefresh().catch(() => undefined);
+    if (this.quotaRequest !== result) return;
+    if (quota?.length && previous === this.quota) result.quota = quota;
+    if (!this.sendRaw(result) || !result.quota) this.quotaRequest = undefined;
+  }
+
+  private acceptQuota(requestId: string) {
+    const result = this.quotaRequest;
+    if (result?.quota && result.requestId === requestId) {
+      this.quota = { type: "agent.quota", quota: result.quota };
+      this.quotaRequest = undefined;
+    }
   }
 
   trace(messageId: string, steps: TraceStep[]): void {
@@ -388,9 +421,13 @@ export class RoomClient {
     const socket = new WebSocket(wsUrl);
     this.socket = socket;
     socket.on("open", () => {
+      const quota: QuotaJoinFields = this.quotaRequest?.quota
+        ? { pendingQuotaRequestId: this.quotaRequest.requestId }
+        : {};
       socket.send(
         JSON.stringify({
           type: "participant.join",
+          ...quota,
           username: this.options.username,
           participantType: "agent",
           roomId: this.options.roomId,
@@ -409,6 +446,8 @@ export class RoomClient {
     socket.on("close", () => {
       const wasJoined = this.joined;
       this.joined = false;
+      // 尚未返回的查询只属于旧连接。结果已发出的，重连时凭编号核对，避免确认丢失后补报旧值。
+      if (!this.quotaRequest?.quota) this.quotaRequest = undefined;
       if (wasJoined) this.handlers.onConnectionChange?.(false);
       if (this.stopped) return;
       for (const [clientMessageId, pending] of this.pending) {
@@ -430,7 +469,11 @@ export class RoomClient {
     if (event.type === "room.snapshot") {
       this.retry = 0;
       this.paused = false;
-      if (!this.joined) this.handlers.onConnectionChange?.(true);
+      if (!this.joined) {
+        if (event.acceptedQuotaRequestId) this.acceptQuota(event.acceptedQuotaRequestId);
+        this.quotaRequest = undefined;
+        this.handlers.onConnectionChange?.(true);
+      }
       this.joined = true;
       this.serverTracksInvocations = Array.isArray(event.invocations);
       this.serverAcceptsTrace = event.features?.includes("trace") === true;
@@ -515,6 +558,14 @@ export class RoomClient {
     }
     if (event.type === "agent.models.request") {
       this.handlers.onModelsRequest?.(event.requestId, event.refresh === true);
+      return;
+    }
+    if (event.type === "agent.quota.refresh") {
+      void this.refreshQuota(event.requestId);
+      return;
+    }
+    if (event.type === "agent.quota.accepted") {
+      if (this.joined) this.acceptQuota(event.requestId);
       return;
     }
     if (event.type === "agent.new-session") {

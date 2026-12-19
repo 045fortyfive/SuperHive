@@ -3696,6 +3696,7 @@ export function App({
       {/* 右边放着别人的房间时（嵌页面或本机界面），底栏说的是本机当前房间的事，先藏起来 */}
       {statusBarVisible && !remoteFrame && !nativeRemote && (
         <StatusBar
+          refreshQuota={actions.refreshQuota}
           connectionState={connectionState}
           meta={meta}
           participants={participants}
