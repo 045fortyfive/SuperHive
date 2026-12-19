@@ -76,7 +76,7 @@ export function codexQuota(snapshot: unknown): Reading[] {
 }
 
 /** Codex 的 primary/secondary 是位置，不是固定的 5 小时/每周。
- * 缺字段保留原值，显式 null 移除该窗口。迟到的 read 不得补回已移除或换过位置的周期。
+ * 缺字段保留原值，单个 null 移除该窗口。迟到的 read 不得补回已移除或换过位置的周期。
  */
 export function codexQuotaReporter(report?: Report) {
   const windows = new Map<Reading["kind"], QuotaWindow>();
@@ -85,6 +85,8 @@ export function codexQuotaReporter(report?: Report) {
   return (snapshot: unknown, mode: "update" | "fill" = "update") => {
     const value = record(snapshot);
     if (!report || !value || (value.limitId != null && value.limitId !== "codex")) return;
+    // 模型响应没有额度信息时 CLI 也会发双空通知。保留已有读数，允许稍后的账号快照补齐。
+    if (value.primary === null && value.secondary === null) return;
     const provided = codexQuota(value);
     const readings = provided.filter(
       (reading, i, all) =>

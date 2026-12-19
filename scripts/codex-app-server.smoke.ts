@@ -198,7 +198,7 @@ const server = createServer(async (req, res) => {
   res.end();
 });
 
-function open(url: string) {
+function open(url: string, compact = false) {
   return new CodexAppServerResponder(
     {
       command: "codex",
@@ -211,7 +211,8 @@ function open(url: string) {
       requestTimeoutMs: 10000,
       idleTimeoutMs: 125,
       createTransport(command, args, options) {
-        const transport = spawnAppServerTransport(command, args, {
+        const flags = compact ? [...args, "-c", "model_auto_compact_token_limit=100"] : args;
+        const transport = spawnAppServerTransport(command, flags, {
           ...options,
           env: { ...options.env, CODEX_HOME: root, OPENAI_API_KEY: "", CODEX_API_KEY: "" },
         });
@@ -305,6 +306,21 @@ async function check(url: string) {
   assert.ok(interrupt.signal.aborted);
   interrupt = undefined;
   await normal();
+
+  // 先冷续接，再在同一进程压缩。每轮只算实际发到回环服务的压缩和回答两次请求。
+  await responder.close();
+  responder = open(url, true);
+  for (let i = 0; i < 2; i++) {
+    const count = requests.length;
+    const reply = await ask();
+    assert.equal(reply.threadId, threadId);
+    assert.equal(reply.compacted, true);
+    assert.equal(reply.text, "fixture");
+    assert.equal(requests.length, count + 2);
+    assert.equal(reply.usage?.requests, 2);
+    assert.equal(reply.usage?.inputTokens, (count + 1) * 50 + (count + 2) * 50);
+    assert.equal(reply.usage?.outputTokens, 8);
+  }
 }
 
 try {

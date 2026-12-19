@@ -1,4 +1,4 @@
-import { UsageAccumulator, codexBuckets } from "./usage.js";
+import { UsageAccumulator, codexBuckets, codexUsageKey } from "./usage.js";
 import { ThinkingTrace, isHiveProgress, redactTrace, TRACE_TEXT_MAX } from "./trace.js";
 import type { AgentUsage, TraceStep } from "./hive-protocol.js";
 import { codexStartupFailure, isMissingCodexThread } from "./codex-errors.js";
@@ -169,6 +169,8 @@ type Session = {
   pending: Map<number, PendingRequest>;
   /** 本进程已加载（start/resume 过）的线程，避免重复 resume */
   loadedThreads: Set<string>;
+  /** 续接时旧用量可能紧跟在 thread/resume 响应后，此时尚未创建本轮。 */
+  resuming?: { threadId: string; usageKey: string | undefined };
   openAIThreads: Set<string>;
   modelDefaults?: Map<string, string>;
   defaultModel?: string;
@@ -217,6 +219,8 @@ type ActiveTurn = {
   reject: (error: Error) => void;
   settled: boolean;
   usage: UsageAccumulator;
+  previousUsageKey: string | undefined;
+  resumed: boolean;
   usageSequence: number;
   onUsage?: ((usage: AgentUsage) => void) | undefined;
 };
@@ -357,6 +361,8 @@ export class CodexAppServerResponder implements AgentResponder {
   private idleTimer: NodeJS.Timeout | undefined;
   /** thread/start、thread/resume 返回的实际模型，用于用量归属 */
   private readonly threadModels = new Map<string, string>();
+  /** CLI 进程空闲回收后仍保留每个线程最后一个累计值。 */
+  private readonly threadUsage = new Map<string, string>();
   /** thread/start、thread/resume 返回的思考强度（null：配置里没设，按模型默认） */
   private readonly threadEfforts = new Map<string, string | null>();
   /** 这一轮之前用 turn/start 改过思考强度、还没改回去的会话 */
@@ -468,9 +474,12 @@ export class CodexAppServerResponder implements AgentResponder {
         resolve,
         reject,
         usage: new UsageAccumulator(),
+        previousUsageKey: this.threadUsage.get(threadId) ?? session.resuming?.usageKey,
+        resumed: session.resuming?.threadId === threadId,
         usageSequence: 0,
         onUsage: input.onUsage,
       };
+      delete session.resuming;
       this.active = turn;
 
       const onAbort = () => {
@@ -640,6 +649,10 @@ export class CodexAppServerResponder implements AgentResponder {
     if (outcome instanceof AgentExecutionUncertainError && !outcome.settled)
       this.executionUncertain = true;
     // 成功、失败、停止都交出已观测到的用量
+    const lastKey = turn.usage.lastRequestId ?? turn.previousUsageKey;
+    // 没有累计读数时使用的本轮序号不能当作下次续接的基线。
+    if (lastKey?.startsWith("update-")) this.threadUsage.delete(turn.threadId);
+    else if (lastKey) this.threadUsage.set(turn.threadId, lastKey);
     try {
       turn.onUsage?.(turn.usage.finish());
     } catch {
@@ -650,6 +663,7 @@ export class CodexAppServerResponder implements AgentResponder {
   }
 
   private async openThread(session: Session, input: AgentReplyInput): Promise<string> {
+    delete session.resuming;
     const access = codexAccess(this.options.access);
     const common: Record<string, unknown> = {
       cwd: this.options.cwd,
@@ -671,6 +685,7 @@ export class CodexAppServerResponder implements AgentResponder {
       if (model) common.model = model;
       this.throwIfAborted(input.signal);
       try {
+        session.resuming = { threadId: input.threadId, usageKey: undefined };
         const result = await this.request(
           session,
           "thread/resume",
@@ -686,6 +701,7 @@ export class CodexAppServerResponder implements AgentResponder {
         this.rememberThreadEffort(threadId, result);
         return threadId;
       } catch (error) {
+        delete session.resuming;
         // 旧会话不存在、或恢复时文件坏了：还没发执行请求，直接开新会话
         if (!(error instanceof AppServerRpcError) || !isMissingCodexThread(error)) {
           throw error;
@@ -705,6 +721,7 @@ export class CodexAppServerResponder implements AgentResponder {
       throw new Error("Codex app-server thread/start 没有返回线程 ID。");
     }
     session.loadedThreads.add(threadId);
+    this.threadUsage.delete(threadId);
     if (result.modelProvider === "openai") session.openAIThreads.add(threadId);
     if (typeof result?.model === "string") this.threadModels.set(threadId, result.model);
     this.rememberThreadEffort(threadId, result);
@@ -953,6 +970,14 @@ export class CodexAppServerResponder implements AgentResponder {
         this.noteMcpStartup(session, message.params);
         return;
       }
+      if (
+        message.method === "thread/tokenUsage/updated" &&
+        session.resuming &&
+        session.resuming.threadId === message.params?.threadId
+      ) {
+        session.resuming.usageKey ??= codexUsageKey(message.params.tokenUsage?.total);
+        return;
+      }
       const turn = this.active;
       if (
         !turn ||
@@ -1049,7 +1074,17 @@ export class CodexAppServerResponder implements AgentResponder {
       this.completeTurn(turn, params.turn);
       return;
     }
-    if (params.turnId !== turn.turnId) return;
+    if (params.turnId !== turn.turnId) {
+      // 冷续接回放也可能与 turn/start 回执交错，只用来补本轮第一笔之前的基线。
+      if (
+        method === "thread/tokenUsage/updated" &&
+        turn.resumed &&
+        !turn.usage.lastRequestId &&
+        params.turnId
+      )
+        turn.previousUsageKey ??= codexUsageKey(params.tokenUsage?.total);
+      return;
+    }
     if (method === "item/started" || method === "item/completed") {
       if (!NON_TOOL_ITEMS.has(params.item?.type)) turn.toolStarted = true;
       if (params.item?.type === "contextCompaction") turn.compacted = true;
@@ -1165,12 +1200,13 @@ export class CodexAppServerResponder implements AgentResponder {
         return;
       }
       case "thread/tokenUsage/updated": {
-        // last 是本次响应，total 的累计值标识同一响应的重复通知。
+        // 压缩会用新 turnId 重报上一轮的 last。只排除累计值未变的重报，保留压缩本身的请求。
         const usage = params.tokenUsage;
         const buckets = codexBuckets(usage?.last);
         if (!buckets) return;
-        const key = String(usage?.total?.totalTokens ?? `update-${turn.usageSequence++}`);
-        turn.usage.request(key, buckets);
+        const key = codexUsageKey(usage?.total);
+        if (key && key === turn.previousUsageKey) return;
+        turn.usage.request(key ?? `update-${turn.usageSequence++}`, buckets);
         turn.usage.setContextWindow(usage?.modelContextWindow);
         return;
       }

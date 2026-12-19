@@ -25,6 +25,11 @@ export class UsageAccumulator {
 
   constructor(private readonly now: () => number = Date.now) {}
 
+  /** 最近新增的非空请求。早先请求的重复推送不会改变顺序。 */
+  get lastRequestId(): string | undefined {
+    return this.order.at(-1);
+  }
+
   request(id: string, usage: UsageInput): void {
     const at = this.now();
     if (!this.requests.has(id)) {
@@ -156,6 +161,21 @@ export function anthropicBuckets(value: unknown): UsageInput | undefined {
     cacheReadTokens: count(usage.cache_read_input_tokens),
     outputTokens: count(usage.output_tokens),
   };
+}
+
+/** Codex 的 total 是线程累计用量。部分兼容网关总数始终为零，但各分项仍在累计。 */
+export function codexUsageKey(total: unknown): string | undefined {
+  if (!total || typeof total !== "object") return;
+  const value = total as Record<string, unknown>;
+  const tokens = count(value.totalTokens);
+  if (tokens) return String(tokens);
+  const parts = [
+    count(value.inputTokens),
+    count(value.cachedInputTokens),
+    count(value.cacheWriteInputTokens),
+    count(value.outputTokens),
+  ];
+  return parts.some(Boolean) ? parts.join("/") : undefined;
 }
 
 /** OpenAI/Codex 风格 usage：inputTokens 包含命中缓存的部分，这里拆成互斥的桶 */

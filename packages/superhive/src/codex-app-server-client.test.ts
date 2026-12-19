@@ -1846,6 +1846,133 @@ describe("Codex turn isolation and delivery", () => {
     await responder.close();
   });
 
+  it.each(["warm", "resume", "before ack", "after ack"])(
+    "excludes the previous total replayed with the compaction turn ID (%s)",
+    async (timing) => {
+      const usage = (server: FakeAppServer, turnId: string, totalTokens: number) => {
+        const last =
+          totalTokens === 113
+            ? { inputTokens: 110, cachedInputTokens: 26, outputTokens: 3 }
+            : totalTokens === 237
+              ? { inputTokens: 120, cachedInputTokens: 27, outputTokens: 4 }
+              : { inputTokens: 130, cachedInputTokens: 28, outputTokens: 5 };
+        server.emit({
+          method: "thread/tokenUsage/updated",
+          params: { ...current, turnId, tokenUsage: { last, total: { totalTokens } } },
+        });
+      };
+      const { responder } = setup(
+        defaultHandlers({
+          "thread/resume": (msg, server) => {
+            server.emit({ id: msg.id, result: { thread: { id: fixture.threadId } } });
+            if (timing === "resume") usage(server, "previous", 113);
+          },
+          "turn/start": (msg, server) => {
+            if (msg.params.input[0].text === "first") {
+              server.emit({ id: msg.id, result: { turn: { id: "previous" } } });
+              usage(server, "previous", 113);
+              finish(server, [agentMessage("first")], "previous");
+              return;
+            }
+            if (timing === "before ack") usage(server, "previous", 113);
+            server.emit({ id: msg.id, result: { turn: { id: current.turnId } } });
+            if (timing === "after ack") usage(server, "previous", 113);
+            server.emit({
+              method: "item/started",
+              params: { ...current, item: { type: "contextCompaction", id: "compact" } },
+            });
+            usage(server, current.turnId, 113);
+            usage(server, current.turnId, 237);
+            server.emit({
+              method: "thread/tokenUsage/updated",
+              params: {
+                ...current,
+                tokenUsage: { last: { totalTokens: 12998 }, total: { totalTokens: 237 } },
+              },
+            });
+            usage(server, "previous", 372);
+            usage(server, current.turnId, 372);
+            finish(server, [agentMessage("done")]);
+          },
+        }),
+      );
+      if (timing === "warm") await responder.reply({ instructions: "rules", prompt: "first" });
+      const onUsage = vi.fn();
+      const answer = await responder.reply({ ...fixture, onUsage });
+      expect(answer.compacted).toBe(true);
+      expect(answer.usage).toMatchObject({
+        requests: 2,
+        inputTokens: 195,
+        cacheReadTokens: 55,
+        outputTokens: 9,
+        firstRequest: { inputTokens: 93, cacheReadTokens: 27 },
+        lastContextTokens: 130,
+      });
+      expect(onUsage).toHaveBeenCalledWith(answer.usage);
+      await responder.close();
+    },
+  );
+
+  it("isolates cumulative totals by thread and ignores out-of-order duplicates at turn end", async () => {
+    const { responder } = setup(
+      defaultHandlers({
+        "turn/start": (msg, server) => {
+          const { threadId } = msg.params;
+          const id = msg.params.input[0].text;
+          server.emit({ id: msg.id, result: { turn: { id } } });
+          const totals = id === "first" ? [20, 40, 20] : id === "other" ? [40, 60] : [40, 80];
+          for (const totalTokens of totals) {
+            server.emit({
+              method: "thread/tokenUsage/updated",
+              params: {
+                threadId,
+                turnId: id,
+                tokenUsage: { last: { inputTokens: 20 }, total: { totalTokens } },
+              },
+            });
+          }
+          server.emit({
+            method: "turn/completed",
+            params: { threadId, turn: { id, status: "completed", items: [agentMessage("ok")] } },
+          });
+        },
+      }),
+    );
+    const run = async (threadId: string, prompt: string) =>
+      (await responder.reply({ ...fixture, threadId, prompt })).usage?.requests;
+    expect(await run("a", "first")).toBe(2);
+    expect(await run("b", "other")).toBe(2);
+    expect(await run("a", "next")).toBe(1);
+    await responder.close();
+  });
+
+  it("counts distinct cumulative components once each when totalTokens stays zero", async () => {
+    const { responder, servers } = setup(
+      defaultHandlers({ "turn/start": ok({ turn: { id: current.turnId } }) }),
+    );
+    const answer = responder.reply(fixture);
+    await flush();
+    const server = servers[0]!;
+    for (const i of [1, 1, 2, 3, 3]) {
+      const total = {
+        totalTokens: 0,
+        inputTokens: 20 * i,
+        cachedInputTokens: 3 * i,
+        outputTokens: 2 * i,
+      };
+      const last = { inputTokens: 20, cachedInputTokens: 3, outputTokens: 2 };
+      server.emit({
+        method: "thread/tokenUsage/updated",
+        params: { ...current, tokenUsage: { total, last } },
+      });
+    }
+    finish(server, [agentMessage("done")]);
+    await expect(answer).resolves.toMatchObject({
+      usage: { requests: 3, inputTokens: 51, cacheReadTokens: 9, outputTokens: 6 },
+    });
+    await responder.close();
+  });
+
   it("records rerouting and distinct requests when cumulative usage is missing", async () => {
     const { responder, servers } = setup(
       defaultHandlers({ "turn/start": ok({ turn: { id: current.turnId } }) }),
@@ -1972,7 +2099,11 @@ describe("Codex subscription windows", () => {
   const week = { windowDurationMins: 10080, usedPercent: 55 };
   const both = { primary: short, secondary: week };
   const weekly = { primary: week, secondary: null };
+  const empty = { primary: null, secondary: null };
   it.each([
+    { events: [empty], expected: [300, 10080] },
+    { events: [empty, weekly, empty], expected: [10080] },
+    { events: [both, empty, { primary: short }], expected: [300, 10080] },
     { events: [both, weekly], expected: [10080] },
     { events: [weekly, both], expected: [300, 10080] },
     { events: [both, { primary: short, secondary: null }], expected: [300] },
