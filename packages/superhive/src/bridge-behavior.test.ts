@@ -2809,6 +2809,128 @@ describe("AgentBridge", () => {
       );
     });
 
+    it.each(["online", "offline"])(
+      "answers a stop for the processed attempt after its ack and a restart (%s)",
+      async (when) => {
+        const mention = chat();
+        const messageId = mention.id;
+        room.supportsReportReceipts = true;
+        room.messages.push(mention);
+        await startBridge(baseState(), [invocationFor(mention, "queued", { attempts: 2 })]);
+        await waitUntil(() => responder.calls.length === 1);
+        responder.fail(new AgentExecutionUncertainError("lost"));
+        await waitUntil(() => room.statuses(messageId).includes("uncertain"));
+        room.handlers.onReportAck!(messageId, 2);
+        await vi.waitFor(async () =>
+          expect((await store.load())?.undeliveredReports).toBeUndefined(),
+        );
+        await bridge.stop();
+        room = new FakeRoom();
+        if (when === "offline")
+          vi.spyOn(room, "start").mockImplementationOnce(() => room.handlers.onCancel!(messageId));
+        await startBridge(undefined, [
+          invocationFor(mention, when === "offline" ? "cancelling" : "timed_out", { attempts: 2 }),
+        ]);
+        if (when === "online") room.handlers.onCancel!(messageId);
+        expect(room.reports).toEqual([
+          expect.objectContaining({
+            messageId,
+            attempt: 2,
+            status: "uncertain",
+            detailText: { key: "bridge.alreadyEnded" },
+          }),
+        ]);
+        expect(responder.calls).toHaveLength(1);
+      },
+    );
+
+    it("keeps the processed attempt from a pre-upgrade pending report after acknowledging it", async () => {
+      const mention = chat();
+      const messageId = mention.id;
+      room.supportsReportReceipts = true;
+      await startBridge(
+        {
+          ...baseState(),
+          processedMessageIds: [messageId],
+          undeliveredReports: { [messageId]: { messageId, status: "uncertain", attempt: 3 } },
+        },
+        [invocationFor(mention, "running", { attempts: 3 })],
+      );
+      room.handlers.onReportAck!(messageId, 3);
+      await vi.waitFor(async () =>
+        expect((await store.load())?.undeliveredReports).toBeUndefined(),
+      );
+      await bridge.stop();
+      room = new FakeRoom();
+      await startBridge(undefined, [invocationFor(mention, "cancelling", { attempts: 3 })]);
+      room.handlers.onCancel!(messageId);
+      expect(room.reports).toEqual([
+        expect.objectContaining({ messageId, status: "uncertain", attempt: 3 }),
+      ]);
+    });
+
+    it.each([1, 2])("never borrows a later retry for processed attempt %i", async (attempt) => {
+      const mention = chat();
+      const messageId = mention.id;
+      await startBridge(
+        {
+          ...baseState(),
+          processedMessageIds: [messageId],
+          ...(attempt === 1 ? {} : { processedAttempts: { [messageId]: attempt } }),
+        },
+        [invocationFor(mention, "queued", { attempts: 3 })],
+      );
+      await room.handlers.onSnapshot({
+        self,
+        latestSeq: mention.seq,
+        participants: [self],
+        messages: [mention],
+        invocations: [invocationFor(mention, "cancelling", { attempts: 3 })],
+      });
+      room.handlers.onCancel!(messageId);
+      expect(room.reports).toEqual([
+        expect.objectContaining({ messageId, status: "uncertain", attempt }),
+      ]);
+      expect(responder.calls).toHaveLength(0);
+    });
+
+    it("evicts the processed attempt with the message and clears it on a new retry", async () => {
+      const old = chat();
+      const mention = chat();
+      const messageId = mention.id;
+      room.messages.push(mention);
+      await startBridge(
+        {
+          ...baseState(),
+          processedMessageIds: [old.id, ...Array.from({ length: 999 }, (_, i) => String(i))],
+          processedAttempts: { [old.id]: 4 },
+        },
+        [invocationFor(mention, "queued", { attempts: 2 })],
+      );
+      await waitUntil(() => responder.calls.length === 1);
+      responder.fail(new AgentExecutionUncertainError("lost"));
+      await waitUntil(() => room.statuses(messageId).includes("uncertain"));
+      expect((await store.load())?.processedAttempts).toEqual({ [messageId]: 2 });
+      room.handlers.onMention(
+        mention,
+        mention.seq,
+        true,
+        false,
+        false,
+        false,
+        undefined,
+        true,
+        undefined,
+        undefined,
+        3,
+      );
+      await waitUntil(() => responder.calls.length === 2);
+      expect((await store.load())?.processedAttempts).toBeUndefined();
+      responder.finish("NO_REPLY");
+      await waitUntil(() => room.statuses(messageId).includes("completed"));
+      expect((await store.load())?.processedAttempts).toEqual({ [messageId]: 3 });
+    });
+
     it("preserves a saved stop when a reconnect cancellation arrives before snapshot processing", async () => {
       room.supportsReportReceipts = true;
       const mention = chat();

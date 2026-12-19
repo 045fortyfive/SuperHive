@@ -518,6 +518,159 @@ describe("RoomClient reports", () => {
     expect(client.undeliveredReports()).toEqual([]);
   });
 
+  it("uses a legacy queued attempt only for a matching dispatch on this connection", async () => {
+    server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await waitFor<void>((resolve) => server!.on("listening", () => resolve()));
+    const port = (server.address() as AddressInfo).port;
+    const queued = { roomId: "general", agentId: "me", status: "queued", attempts: 2 };
+    const snapshot = {
+      type: "room.snapshot",
+      self: { id: "me" },
+      messages: [],
+      participants: [],
+      latestSeq: 0,
+      invocations: [{ ...queued, messageId: "saved", attempts: 4 }],
+    };
+    const seen: Array<[string, number | undefined]> = [];
+    server.on("connection", (socket) => {
+      const send = (event: unknown) => socket.send(JSON.stringify(event));
+      const update = (messageId: string, fields = {}) =>
+        send({ type: "invocation.updated", invocation: { ...queued, messageId, ...fields } });
+      const mention = (id: string, attempt?: number) =>
+        send({
+          type: "agent.mentioned",
+          message: { id, roomId: "general" },
+          retry: true,
+          latestSeq: 1,
+          attempt,
+        });
+      socket.once("message", () => {
+        send(snapshot);
+        update("a");
+        update("b", { attempts: 3 });
+        update("a", { agentId: "another", attempts: 9 });
+        update("a", { roomId: "elsewhere", attempts: 8 });
+        mention("b");
+        mention("a");
+        mention("a");
+        mention("saved");
+        update("ended");
+        update("ended", { status: "completed" });
+        mention("ended");
+        update("explicit");
+        mention("explicit", 5);
+        update("bad", { attempts: -1 });
+        mention("bad");
+        update("stale");
+        send({ ...snapshot, invocations: [] });
+        mention("stale");
+        send({ ...snapshot, features: ["report-ack"] });
+        update("modern");
+        mention("modern");
+      });
+    });
+    client = new RoomClient(
+      { serverUrl: `http://127.0.0.1:${port}`, roomId: "general", username: "a", token: "t" },
+      {
+        onSnapshot: vi.fn(),
+        onError: vi.fn(),
+        onMention: (...args) => seen.push([args[0].id, args[10]]),
+      },
+    );
+    client.start();
+    await vi.waitFor(() => expect(seen).toHaveLength(9));
+    expect(seen).toEqual([
+      ["b", 3],
+      ["a", 2],
+      ["a", undefined],
+      ["saved", 4],
+      ["ended", undefined],
+      ["explicit", 5],
+      ["bad", undefined],
+      ["stale", undefined],
+      ["modern", undefined],
+    ]);
+  });
+
+  it("replays a legacy queued attempt after reconnect without retagging a superseded report", async () => {
+    server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await waitFor<void>((resolve) => server!.on("listening", () => resolve()));
+    const port = (server.address() as AddressInfo).port;
+    const attempts = new Map<string, number>();
+    const received: unknown[] = [];
+    let connections = 0;
+    server.on("connection", (socket) => {
+      const first = ++connections === 1;
+      const current = { roomId: "general", agentId: "me", attempts: 2 };
+      socket.on("message", (raw) => {
+        const event = JSON.parse(raw.toString());
+        if (event.type === "invocation.report") received.push(event);
+        if (event.type !== "participant.join") return;
+        socket.send(
+          JSON.stringify({
+            type: "room.snapshot",
+            self: { id: "me" },
+            messages: [],
+            participants: [],
+            latestSeq: 0,
+            invocations: first
+              ? []
+              : [
+                  { ...current, messageId: "old", status: "running", attempts: 3 },
+                  { ...current, messageId: "active", status: "running" },
+                ],
+          }),
+        );
+        if (!first) return;
+        for (const messageId of ["old", "active"]) {
+          socket.send(
+            JSON.stringify({
+              type: "invocation.updated",
+              invocation: { ...current, messageId, status: "queued" },
+            }),
+          );
+          socket.send(
+            JSON.stringify({
+              type: "agent.mentioned",
+              message: { id: messageId, roomId: "general" },
+              latestSeq: 1,
+              retry: true,
+            }),
+          );
+        }
+        socket.close();
+      });
+    });
+    client = new RoomClient(
+      {
+        serverUrl: `http://127.0.0.1:${port}`,
+        roomId: "general",
+        username: "a",
+        token: "t",
+        random: () => 0,
+      },
+      {
+        onSnapshot: vi.fn(),
+        onError: vi.fn(),
+        onMention: (...args) => attempts.set(args[0].id, args[10] ?? 1),
+        attemptFor: (id) => attempts.get(id),
+        onConnectionChange: (online) => {
+          if (!online && connections === 1)
+            for (const messageId of attempts.keys())
+              client!.report({ messageId, status: "uncertain" });
+        },
+      },
+    );
+    client.start();
+    await vi.waitFor(() => expect(connections).toBe(2), { timeout: 3000 });
+    await vi.waitFor(() => expect(client!.undeliveredReports()).toHaveLength(0));
+    await vi.waitFor(() =>
+      expect(received).toEqual([
+        { type: "invocation.report", status: "uncertain", messageId: "active", attempt: 2 },
+      ]),
+    );
+  });
+
   it("buffers invocation reports until joined and keeps terminal states over late progress", async () => {
     server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
     await waitFor<void>((resolve) => server!.on("listening", () => resolve()));

@@ -157,6 +157,9 @@ export class RoomClient {
   private syncing: Promise<void> | undefined;
   private serverConfirmsUsage = false;
   private serverConfirmsReports = false;
+  /** 旧服务端的提及不带轮次，派发前会先推送该 Agent 的排队记录。 */
+  private legacyAgentId: string | undefined;
+  private readonly legacyQueuedAttempts = new Map<string, number>();
   /** 旧版服务端的快照没有 invocations，也不认识 invocation.report，向它发送会触发错误 */
   private serverTracksInvocations = true;
   /** 服务端能接收执行过程（旧版服务端不认识这个事件，会回错误） */
@@ -483,6 +486,19 @@ export class RoomClient {
     });
   }
 
+  private trackLegacyDispatch(invocation: Invocation): void {
+    if (
+      !this.legacyAgentId ||
+      invocation.agentId !== this.legacyAgentId ||
+      invocation.roomId !== this.options.roomId
+    )
+      return;
+    const { messageId, status, attempts } = invocation;
+    if (status === "queued" && Number.isSafeInteger(attempts) && attempts > 0)
+      this.legacyQueuedAttempts.set(messageId, attempts);
+    else this.legacyQueuedAttempts.delete(messageId);
+  }
+
   private handleEvent(event: ServerEvent): void {
     if (event.type === "room.snapshot") {
       this.retry = 0;
@@ -513,6 +529,12 @@ export class RoomClient {
       const own = new Map(
         event.invocations?.filter((i) => i.agentId === event.self.id).map((i) => [i.messageId, i]),
       );
+      // 只给本连接接下来收到的提及补轮次，绝不能用新快照改写 outbox 里的旧终态。
+      this.legacyQueuedAttempts.clear();
+      this.legacyAgentId =
+        this.serverTracksInvocations && !this.serverConfirmsReports ? event.self.id : undefined;
+      if (this.legacyAgentId)
+        for (const invocation of own.values()) this.trackLegacyDispatch(invocation);
       for (const [id, report] of this.outbox) {
         const current = own.get(id);
         const replay = terminal(report)
@@ -559,7 +581,13 @@ export class RoomClient {
       }
       return;
     }
+    if (event.type === "invocation.updated") {
+      this.trackLegacyDispatch(event.invocation);
+      return;
+    }
     if (event.type === "agent.mentioned") {
+      const attempt = event.attempt ?? this.legacyQueuedAttempts.get(event.message.id);
+      this.legacyQueuedAttempts.delete(event.message.id);
       this.handlers.onMention(
         event.message,
         event.latestSeq,
@@ -571,7 +599,7 @@ export class RoomClient {
         event.resume === true,
         event.effort,
         event.laneKey,
-        event.attempt,
+        attempt,
       );
       return;
     }

@@ -39,6 +39,8 @@ export type AgentState = {
   lane?: string;
   lastProcessedSeq: number;
   processedMessageIds: string[];
+  /** 已处理消息的原派发轮次，只存第二轮及以后。终态确认后仍可能收到停止请求。 */
+  processedAttempts?: Record<string, number>;
   /**
    * 调用 Provider 之前先落盘的执行意图（参考 yobiru 的 write-ahead intent）。
    * 进程在执行途中退出时据此得知"结果未知"，不会在重启后盲目重跑可能有副作用的任务。

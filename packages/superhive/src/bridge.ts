@@ -652,6 +652,15 @@ export class AgentBridge {
         lastProcessedSeq: 0,
         processedMessageIds: [],
       } satisfies AgentState);
+    // 升级前已落盘但还没收到确认的终态，也保留它自己的轮次。不能从新快照倒推旧记录。
+    for (const report of Object.values(this.state.undeliveredReports ?? {})) {
+      if (
+        report.attempt &&
+        report.attempt > 1 &&
+        this.state.processedMessageIds.includes(report.messageId)
+      )
+        (this.state.processedAttempts ??= {})[report.messageId] ??= report.attempt;
+    }
     const serverRules = await this.room.fetchInstructions();
     this.serverRules = serverRules;
     this.rebuildInstructions();
@@ -910,7 +919,7 @@ export class AgentBridge {
         continue;
       }
       const steps = this.state.pendingTools?.[messageId]?.steps ?? [];
-      this.rememberProcessed(messageId);
+      this.rememberProcessed(messageId, attempt);
       if (
         !invocation ||
         !canReplayTerminal({ attempt }, invocation) ||
@@ -1104,7 +1113,7 @@ export class AgentBridge {
             status: "uncertain",
             ...said(bridgeText("bridge.reconnectedGone")),
           });
-          this.rememberProcessed(message.id);
+          this.rememberProcessed(message.id, invocation.attempts);
         }
         continue;
       }
@@ -1163,6 +1172,7 @@ export class AgentBridge {
       this.state.processedMessageIds = this.state.processedMessageIds.filter(
         (id) => id !== message.id,
       );
+      this.forgetProcessedAttempt(message.id);
       this.cancelledEarly.delete(message.id);
       this.attempts.delete(message.id);
       this.sessionRetried.delete(message.id);
@@ -1902,6 +1912,8 @@ export class AgentBridge {
       this.log(`[hive] ${messageId} 这一轮已经结束，没有在跑的回合`);
       this.room.report({
         messageId,
+        // 只回答本机实际处理的那一轮。当前快照里的重试可能属于另一进程。
+        attempt: this.state.processedAttempts?.[messageId] ?? 1,
         status: "uncertain",
         ...said(bridgeText("bridge.alreadyEnded")),
       });
@@ -1936,7 +1948,17 @@ export class AgentBridge {
     if (!Object.keys(pending).length) delete this.state.pendingTools;
   }
 
-  private rememberProcessed(messageId: string): void {
+  private forgetProcessedAttempt(messageId: string): void {
+    const attempts = this.state.processedAttempts;
+    if (!attempts || !(messageId in attempts)) return;
+    delete attempts[messageId];
+    if (!Object.keys(attempts).length) delete this.state.processedAttempts;
+  }
+
+  private rememberProcessed(
+    messageId: string,
+    attempt = this.dispatchAttempts.get(messageId) ?? 1,
+  ): void {
     this.clearWaiting(messageId);
     this.leadMessages.delete(messageId);
     this.modelOverrides.delete(messageId);
@@ -1944,8 +1966,12 @@ export class AgentBridge {
     this.laneKeys.delete(messageId);
     const recent = this.state.processedMessageIds.filter((id) => id !== messageId);
     recent.push(messageId);
-    for (const old of recent.splice(0, Math.max(0, recent.length - 1000)))
+    if (attempt > 1) (this.state.processedAttempts ??= {})[messageId] = attempt;
+    else this.forgetProcessedAttempt(messageId);
+    for (const old of recent.splice(0, Math.max(0, recent.length - 1000))) {
       this.dispatchAttempts.delete(old);
+      this.forgetProcessedAttempt(old);
+    }
     this.state.processedMessageIds = recent;
     this.attempts.delete(messageId);
     this.upstreamRetries.delete(messageId);
