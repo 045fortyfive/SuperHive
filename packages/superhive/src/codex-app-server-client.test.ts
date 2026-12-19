@@ -549,6 +549,30 @@ describe("CodexAppServerResponder", () => {
     });
   });
 
+  it("refuses implicit thread replacement after a tool even with a full prompt", async () => {
+    const { responder, servers } = setup(
+      defaultHandlers({
+        "thread/resume": (msg, server) =>
+          server.emit({
+            id: msg.id,
+            error: { code: -32600, message: "no rollout found for thread id thread-old" },
+          }),
+      }),
+    );
+    await expect(
+      responder.reply({
+        instructions: "r",
+        prompt: "continue",
+        threadId: "thread-old",
+        refreshInstructions: true,
+        preventSessionReset: true,
+      }),
+    ).rejects.toBeInstanceOf(AgentSessionInvalidError);
+    expect(servers[0]!.methods()).not.toContain("thread/start");
+    expect(servers[0]!.methods()).not.toContain("turn/start");
+    await responder.close();
+  });
+
   it("starts a new thread when resume fails and the prompt carries the full context", async () => {
     const { responder, servers, log } = setup(
       defaultHandlers({
@@ -711,6 +735,33 @@ describe("CodexAppServerResponder", () => {
     await expect(failure).rejects.toBeInstanceOf(AgentUpstreamError);
     await expect(failure).rejects.toThrow("上游模型服务出错：rate limit exceeded");
     expect(((await failure.catch((error) => error)) as AgentUpstreamError).threadId).toBeTruthy();
+  });
+
+  it("reports tool execution in a rate-limited terminal event even without item notifications", async () => {
+    const { responder } = setup(
+      defaultHandlers({
+        "turn/start": (message, server) => {
+          server.emit({ id: message.id, result: { turn: { id: "t" } } });
+          server.emit({
+            method: "turn/completed",
+            params: {
+              threadId: message.params.threadId,
+              turn: {
+                id: "t",
+                status: "failed",
+                items: [{ type: "mcpToolCall", id: "tool" }],
+                error: { message: "rate limit exceeded", codexErrorInfo: "rate_limit_exceeded" },
+              },
+            },
+          });
+        },
+      }),
+    );
+    await expect(responder.reply({ instructions: "r", prompt: "p" })).rejects.toMatchObject({
+      name: "AgentUpstreamError",
+      executed: true,
+    });
+    await responder.close();
   });
 
   it("rejects an unexpected interruption that was not requested", async () => {
@@ -1539,6 +1590,124 @@ function account(server: FakeAppServer, turnId: string, inputTokens: number, tot
 }
 
 describe("Codex turn isolation and delivery", () => {
+  it.each(["current", "previous"])(
+    "keeps pre-ack tool evidence private until confirmed (%s)",
+    async (origin) => {
+      const events: string[] = [];
+      let release!: () => void;
+      const saved = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const { responder, servers } = setup(
+        defaultHandlers({
+          "turn/start": () => {
+            events.push("sent");
+          },
+        }),
+      );
+      const answer = responder.reply({
+        ...fixture,
+        beforeTurnStart: async () => {
+          await saved;
+          events.push("pending");
+          return () => {
+            events.push("confirmed");
+          };
+        },
+        onTrace: (step) => {
+          events.push(step.id);
+        },
+      });
+      await flush();
+      const server = servers[0]!;
+      expect(server.methods()).not.toContain("turn/start");
+      release();
+      await flush();
+      const start = server.sent.find((m) => m.method === "turn/start")!;
+      server.emit({
+        method: "item/started",
+        params: {
+          ...current,
+          turnId: origin === "current" ? current.turnId : "old",
+          item: { type: "mcpToolCall", id: "step", server: "hive", tool: "hive_create_probe" },
+        },
+      });
+      expect(events).toEqual(["pending", "sent"]);
+      server.emit({ id: start.id, result: { turn: { id: current.turnId } } });
+      expect(events).toEqual([
+        "pending",
+        "sent",
+        ...(origin === "current" ? ["step"] : []),
+        "confirmed",
+      ]);
+      finish(server, [agentMessage("done")]);
+      await expect(answer).resolves.toMatchObject({ text: "done" });
+      await responder.close();
+    },
+  );
+
+  it("does not send turn/start if saving the pending start fails", async () => {
+    const { responder, servers } = setup(defaultHandlers());
+    await expect(
+      responder.reply({
+        ...fixture,
+        beforeTurnStart: async () => {
+          throw new Error("disk unavailable");
+        },
+      }),
+    ).rejects.toBeInstanceOf(AgentNonRetryableError);
+    expect(servers[0]!.methods()).not.toContain("turn/start");
+    await responder.close();
+  });
+
+  it.each(["before", "after"])(
+    "marks a steer uncertain if completion is in the same batch (%s ack)",
+    async (timing) => {
+      const { responder, servers } = setup(
+        defaultHandlers({
+          "turn/start": ok({ turn: { id: current.turnId } }),
+          "turn/steer": (msg, server) => {
+            if (timing === "before") finish(server, [agentMessage("original")]);
+            server.emit({ id: msg.id, result: { turnId: current.turnId } });
+            if (timing === "after") finish(server, [agentMessage("original")]);
+          },
+        }),
+      );
+      const answer = responder.reply(fixture);
+      await flush();
+      await expect(responder.steer("extra")).rejects.toBeInstanceOf(AgentExecutionUncertainError);
+      await expect(answer).resolves.toMatchObject({ text: "original" });
+      const next = responder.reply(fixture);
+      await flush();
+      finish(servers[0]!, [agentMessage("next")]);
+      await expect(next).resolves.toMatchObject({ text: "next" });
+      await responder.close();
+    },
+  );
+
+  it.each([
+    { moderation: { display: { mode: "hide" } } },
+    { delivery: "async" },
+    { phase: "partial_answer" },
+    { phase: "commentary" },
+    { text: "" },
+  ])(
+    "respects a terminal correction for an already completed message ID %j",
+    async (correction) => {
+      const { responder, servers } = setup(
+        defaultHandlers({ "turn/start": ok({ turn: { id: current.turnId } }) }),
+      );
+      const answer = responder.reply(fixture);
+      await flush();
+      const server = servers[0]!;
+      const item = agentMessage("candidate", "final_answer");
+      server.emit({ method: "item/completed", params: { ...current, item } });
+      finish(server, [{ ...item, ...correction }]);
+      await expect(answer).rejects.toMatchObject({ settled: true });
+      await responder.close();
+    },
+  );
+
   it.each(["commentary", "partial_answer", "unknown", "empty"])(
     "keeps %s out of the final response without locking the next request",
     async (phase) => {

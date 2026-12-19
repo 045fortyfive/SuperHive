@@ -208,7 +208,7 @@ type ActiveTurn = {
   /** turn/start 的应答才确认本轮 ID；resume 可能在这之前回放上一轮的通知。 */
   early: Array<{ method: string; params: any }>;
   earlySize: number;
-  messages: AgentMessage[];
+  messages: Map<string | symbol, AgentMessage>;
   draft?: { id: string; startedAt: string; preview?: string; length: number; reportedAt: number };
   reasoningReported: boolean;
   /** 这一轮里出现过 contextCompaction：交给 Bridge，下一轮改发全量成员和白板 */
@@ -344,11 +344,20 @@ function visibleMessage(item: any): boolean {
   return item.delivery == null && (display == null || display.mode === "show");
 }
 
-function agentMessageOf(item: any): AgentMessage | undefined {
-  if (item?.type !== "agentMessage" || typeof item.text !== "string") return undefined;
-  if (!visibleMessage(item) || (item.phase != null && typeof item.phase !== "string"))
-    return undefined;
-  return { text: item.text, phase: item.phase ?? null };
+/** 终态可能修正同一条消息的可见性和阶段。先撤掉旧版本，即使新版本不能展示。 */
+function recordMessage(turn: ActiveTurn, item: any): AgentMessage | undefined {
+  if (item?.type !== "agentMessage") return;
+  const id = typeof item.id === "string" && item.id ? item.id : Symbol();
+  turn.messages.delete(id);
+  if (
+    typeof item.text !== "string" ||
+    !visibleMessage(item) ||
+    (item.phase != null && typeof item.phase !== "string")
+  )
+    return;
+  const message = { text: item.text, phase: item.phase ?? null };
+  turn.messages.set(id, message);
+  return message;
 }
 
 /** 只有未标注阶段的旧模型可以用普通消息兜底；进度和部分答案不能交付。 */
@@ -410,6 +419,7 @@ export class CodexAppServerResponder implements AgentResponder {
     let threadId: string;
     let session: Session;
     let effort: string | undefined;
+    let confirmStart: (() => void) | undefined;
     try {
       this.cancelIdleRetire();
       this.retireSessionIfMcpChanged();
@@ -444,6 +454,10 @@ export class CodexAppServerResponder implements AgentResponder {
       // 启动期间的 MCP 通知可能早于当前回合。
       if (session.hiveMcp) input.onHiveTools?.(session.hiveMcp.status, session.hiveMcp.detail);
       this.throwIfAborted(input.signal);
+      if (input.beforeTurnStart) {
+        confirmStart = await input.beforeTurnStart();
+        this.throwIfAborted(input.signal);
+      }
     } catch (error) {
       if (this.active === placeholder) {
         this.active = undefined;
@@ -475,7 +489,7 @@ export class CodexAppServerResponder implements AgentResponder {
         summaryIndex: new Map(),
         early: [],
         earlySize: 0,
-        messages: [],
+        messages: new Map(),
         reasoningReported: false,
         cancelled: false,
         interruptSent: false,
@@ -548,6 +562,8 @@ export class CodexAppServerResponder implements AgentResponder {
           if (turn.settled) return;
         }
         turn.early.length = 0;
+        // 先让本轮的真实工具步骤排入写盘队列，再清除启动保护。旧轮事件始终不进入 trace。
+        confirmStart?.();
         if (turn.cancelled) this.sendInterrupt(turn);
         // 只在官方线程、已有进程上读；不阻塞请求，通知先到时不能被较早的快照覆盖。
         if (
@@ -612,7 +628,6 @@ export class CodexAppServerResponder implements AgentResponder {
         true,
       );
       if (result?.turnId !== turn.turnId) throw new Error("引导回执的回合不匹配");
-      return true;
     } catch (error) {
       if (error instanceof AppServerRpcError) return false;
       const uncertain = new AgentExecutionUncertainError(
@@ -621,6 +636,12 @@ export class CodexAppServerResponder implements AgentResponder {
       this.finishTurn(turn, uncertain);
       throw uncertain;
     }
+    // 同一批数据可以同时带来回合结束和追加回执，Bridge 的 await 可能尚未恢复。
+    if (turn.settled || this.active !== turn)
+      throw new AgentExecutionUncertainError("追加输入与回合结束同时到达，无法确认是否处理。", {
+        settled: true,
+      });
+    return true;
   }
 
   async close(): Promise<void> {
@@ -727,7 +748,7 @@ export class CodexAppServerResponder implements AgentResponder {
           throw error;
         }
         // 这一轮的提示只带了新消息（续接旧会话用的）：新会话看不到房间上下文，交给 Bridge 带完整上下文重来
-        if (!input.refreshInstructions) {
+        if (!input.refreshInstructions || input.preventSessionReset) {
           throw new AgentSessionInvalidError(redactTrace(truncate(error.message, 240)));
         }
         if (!this.options.model) delete common.model;
@@ -1200,9 +1221,8 @@ export class CodexAppServerResponder implements AgentResponder {
         if (item?.type !== "agentMessage") return;
         const draft = turn.draft?.id === item.id ? turn.draft : undefined;
         if (draft) delete turn.draft;
-        const message = agentMessageOf(item);
+        const message = recordMessage(turn, item);
         if (!message) return;
-        turn.messages.push(message);
         if (message.phase !== "final_answer" && message.text.trim()) {
           this.emitTrace(turn, {
             id: typeof item.id === "string" ? item.id : `text:${at}`,
@@ -1308,10 +1328,8 @@ export class CodexAppServerResponder implements AgentResponder {
       );
       return;
     }
-    const messages = items
-      .map(agentMessageOf)
-      .filter((item): item is AgentMessage => Boolean(item));
-    const text = pickReplyText([...turn.messages, ...messages]);
+    for (const item of items) recordMessage(turn, item);
+    const text = pickReplyText([...turn.messages.values()]);
     if (!text) {
       this.finishTurn(
         turn,

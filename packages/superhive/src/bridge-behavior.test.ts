@@ -2151,7 +2151,9 @@ describe("AgentBridge", () => {
   it("reports a turn's usage once, tagged with new/resumed session and idle time", async () => {
     // 这里用的是 40 万 token 的会话：关掉主道自动换新，只看用量怎么记
     vi.stubEnv("HIVE_LANE_RENEW", "0");
-    onTestFinished(() => vi.unstubAllEnvs());
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     await startBridge(baseState());
     const usage = {
       inputTokens: 10,
@@ -2223,7 +2225,12 @@ describe("AgentBridge", () => {
     await waitUntil(() => responder.calls.length === 1);
     await new Promise((resolve) => setTimeout(resolve, 30));
     const call = responder.calls[0]!;
-    call.onTrace?.({ id: "t1", kind: "thinking", status: "running" });
+    call.onTrace?.({
+      id: "t1",
+      kind: "thinking",
+      status: "running",
+      startedAt: new Date().toISOString(),
+    });
     // 之后的输出不改变首个输出时间
     await new Promise((resolve) => setTimeout(resolve, 30));
     call.onProgress?.("还在做");
@@ -2722,6 +2729,85 @@ describe("AgentBridge", () => {
       responder.finish("做完了", "session-crashed");
       await waitUntil(() => room.statuses(mention.id).includes("completed"));
       expect(room.statuses(mention.id)).not.toContain("uncertain");
+    });
+
+    it("does not replay a crash continuation when its original session is invalid", async () => {
+      const mention = chat();
+      room.messages.push(mention);
+      const steps = [{ summary: "hive.hive_create_probe", done: true, irreversible: true }];
+      await startBridge(
+        {
+          ...baseState(),
+          inflight: crashed([mention.id], { mutated: true, threadId: "original", steps }),
+        },
+        [invocationFor(mention, "running")],
+      );
+      await waitUntil(() => responder.calls.length === 1);
+      const saved = await store.load();
+      responder.fail(new AgentSessionInvalidError(encrypted));
+      await waitUntil(
+        () => responder.calls.length > 1 || room.statuses(mention.id).includes("failed"),
+      );
+      expect(responder.calls).toHaveLength(1);
+      expect(saved?.inflight).toMatchObject({ mutated: true, steps });
+      expect(room.reports.at(-1)).toMatchObject({ status: "failed", failure: "session_invalid" });
+    });
+
+    it("persists the pending start before dispatch and replaces it with confirmed tool state", async () => {
+      await startBridge(baseState());
+      const mention = chat();
+      room.messages.push(mention);
+      room.handlers.onMention(mention, mention.seq, false);
+      await waitUntil(() => responder.calls.length === 1);
+      const turn = responder.calls[0]!;
+      turn.onSession?.("original");
+      const confirm = await turn.beforeTurnStart!();
+      expect((await store.load())?.inflight).toMatchObject({
+        pendingTurnStart: true,
+        threadId: "original",
+      });
+      const startedAt = new Date().toISOString();
+      const writes = vi.spyOn(store, "save");
+      turn.onTrace?.({
+        id: "first",
+        kind: "tool",
+        tool: "collaboration",
+        name: "hive.hive_create_probe",
+        status: "running",
+        startedAt,
+      });
+      confirm();
+      await writes.mock.results.at(-1)?.value;
+      const accepted = (await store.load())?.inflight;
+      expect(accepted?.pendingTurnStart).toBeUndefined();
+      expect(accepted?.steps).toMatchObject([{ done: false, irreversible: true }]);
+      // 后续步骤很多时也不能挤掉还没有结束的对外操作。
+      for (let i = 0; i < 22; i++)
+        turn.onTrace?.({ id: String(i), kind: "tool", tool: "write", status: "ok", startedAt });
+      await writes.mock.results.at(-1)?.value;
+      const saved = await store.load();
+      expect(saved?.inflight?.steps).toHaveLength(20);
+      expect(saved?.inflight?.steps?.[0]).toMatchObject({ done: false, irreversible: true });
+      responder.finish();
+      await waitUntil(() => room.statuses(mention.id).includes("completed"));
+    });
+
+    it("requires human review if the bridge died before the turn ID was confirmed", async () => {
+      const mention = chat();
+      room.messages.push(mention);
+      await startBridge(
+        {
+          ...baseState(),
+          inflight: crashed([mention.id], { pendingTurnStart: true, threadId: "original" }),
+        },
+        [invocationFor(mention, "running")],
+      );
+      await waitUntil(
+        () => responder.calls.length > 0 || room.statuses(mention.id).includes("uncertain"),
+      );
+      expect(responder.calls).toHaveLength(0);
+      expect(room.reports.at(-1)).toMatchObject({ status: "uncertain" });
+      expect((await store.load())?.processedMessageIds).toContain(mention.id);
     });
 
     it("换新会话已安排、做完前进程崩溃：接着做时用新会话，不接回崩溃前的那个", async () => {
@@ -3296,6 +3382,124 @@ describe("AgentBridge", () => {
     expect(responder.calls[2]!.refreshInstructions).toBe(true);
     responder.finish();
     await waitUntil(() => room.statuses(mention.id).includes("completed"));
+  });
+
+  it.each(["once", "twice", "read", "terminal only"])(
+    "keeps the tool guard through rate limiting and session loss (%s)",
+    async (mode) => {
+      await startBridge(baseState());
+      const mention = chat();
+      room.messages.push(mention);
+      room.handlers.onMention(mention, mention.seq, false);
+      await waitUntil(() => responder.calls.length === 1);
+      const step = {
+        id: "same-id",
+        kind: "tool" as const,
+        startedAt: new Date().toISOString(),
+        status: "ok" as const,
+      };
+      if (mode !== "terminal only")
+        responder.calls[0]!.onTrace?.({
+          ...step,
+          tool: mode === "read" ? "read" : "write",
+          summary: "first.ts",
+        });
+      responder.fail(new AgentUpstreamError("429", "s1", "rate_limited", mode === "terminal only"));
+      await waitUntil(() => responder.calls.length === 2);
+      if (mode === "twice") {
+        responder.calls[1]!.onTrace?.({ ...step, tool: "write", summary: "second.ts" });
+        responder.fail(new AgentUpstreamError("429", "s1", "rate_limited"));
+        await waitUntil(() => responder.calls.length === 3);
+      }
+      const attempts = responder.calls.length;
+      const last = responder.calls.at(-1)!;
+      const saved = await store.load();
+      responder.fail(new AgentSessionInvalidError(encrypted));
+      await waitUntil(
+        () => responder.calls.length > attempts || room.statuses(mention.id).includes("failed"),
+      );
+      expect(responder.calls).toHaveLength(attempts);
+      expect(last.threadId).toBe("s1");
+      expect(last.preventSessionReset).toBe(true);
+      expect(saved?.inflight?.toolUsed).toBe(true);
+      if (mode === "twice") {
+        expect(last.prompt).toContain("first.ts");
+        expect(last.prompt).toContain("second.ts");
+        expect(saved?.inflight?.steps?.map((s) => s.summary)).toEqual(["first.ts", "second.ts"]);
+      }
+      expect(room.reports.at(-1)).toMatchObject({ status: "failed", failure: "session_invalid" });
+      expect((await store.load())?.pendingTools?.[mention.id]).toBeUndefined();
+      // 人明确重试后，上一轮的保护和步骤都不能污染新的任务。
+      room.handlers.onMention(mention, mention.seq, true);
+      await waitUntil(() => responder.calls.length === attempts + 1);
+      expect(responder.calls.at(-1)?.preventSessionReset).not.toBe(true);
+      expect(responder.calls.at(-1)?.prompt).not.toContain("first.ts");
+      responder.finish();
+      await waitUntil(() => room.statuses(mention.id).includes("completed"));
+    },
+  );
+
+  it("does not restart a tool-using task without a session to resume", async () => {
+    await startBridge(baseState());
+    const mention = chat();
+    room.messages.push(mention);
+    room.handlers.onMention(mention, mention.seq, false);
+    await waitUntil(() => responder.calls.length === 1);
+    responder.fail(new AgentUpstreamError("429", undefined, "rate_limited", true));
+    await waitUntil(
+      () => room.statuses(mention.id).includes("failed") || responder.calls.length > 1,
+    );
+    expect(responder.calls).toHaveLength(1);
+    expect(room.reports.at(-1)?.failure).toBe("session_invalid");
+  });
+
+  it("restores the original guard while queued without changing an unrelated session", async () => {
+    const mention = chat();
+    room.messages.push(mention);
+    await startBridge({
+      ...baseState(),
+      threadId: "other",
+      pendingTools: { [mention.id]: { threadId: "original", executionId: "task", mutated: true } },
+    });
+    await waitUntil(
+      () => responder.calls.length > 0 || room.statuses(mention.id).includes("uncertain"),
+    );
+    expect(responder.calls).toHaveLength(0);
+    const saved = await store.load();
+    expect(saved?.threadId).toBe("other");
+    expect(saved?.pendingTools).toBeUndefined();
+  });
+
+  it("keeps a queued continuation separate from new work in the same room", async () => {
+    const first = chat();
+    const second = chat();
+    room.messages.push(first, second);
+    await startBridge({
+      ...baseState(),
+      threadId: "original",
+      pendingTools: {
+        [first.id]: {
+          threadId: "original",
+          executionId: "task",
+          mutated: true,
+          steps: [{ summary: "first.ts", done: true }],
+        },
+      },
+    });
+    await waitUntil(() => responder.calls.length === 1);
+    expect(responder.calls[0]?.preventSessionReset).toBe(true);
+    expect(responder.calls[0]?.prompt).toContain("first.ts");
+    responder.finish("done", "original");
+    await waitUntil(
+      () => responder.calls.length === 2 || room.statuses(second.id).includes("completed"),
+    );
+    expect(room.statuses(first.id)).toContain("completed");
+    expect(responder.calls).toHaveLength(2);
+    expect(responder.calls[1]?.preventSessionReset).not.toBe(true);
+    expect(responder.calls[1]?.prompt).not.toContain("first.ts");
+    responder.finish("ok", "original");
+    await waitUntil(() => room.statuses(second.id).includes("completed"));
+    expect((await store.load())?.pendingTools).toBeUndefined();
   });
 
   it("does not rerun when the runtime reports it had already started a tool", async () => {
@@ -4009,7 +4213,7 @@ describe("AgentBridge", () => {
         (report) => report.messageId === first.id && report.progress?.includes("后自动继续"),
       ),
     );
-    const waiting = room.reports.findLast((report) => report.messageId === first.id)!;
+    const waiting = room.reports.filter((report) => report.messageId === first.id).at(-1)!;
     // 等待期间来了另一件任务，单独一轮开工
     const second = chat({ content: "@agent-a 另一件事" });
     room.messages.push(second);
@@ -4059,7 +4263,7 @@ describe("AgentBridge", () => {
         (report) => report.messageId === first.id && report.progress?.includes("稍后自动重试"),
       ),
     );
-    const retrying = room.reports.findLast((report) => report.messageId === first.id)!;
+    const retrying = room.reports.filter((report) => report.messageId === first.id).at(-1)!;
     expect(retrying.detail).toContain("Unrecognized flag: --cwd");
     // 等重试的这一秒里来了另一件任务，单独一轮开工
     const second = chat({ content: "@agent-a 另一件事" });
@@ -4659,7 +4863,7 @@ describe("AgentBridge", () => {
     room.messages.push(mention);
     room.handlers.onMention(mention, mention.seq, false);
     await waitUntil(() => responder.calls.length === 1);
-    responder.fail(new AgentExecutionUncertainError());
+    responder.fail(new AgentExecutionUncertainError("执行结果丢失"));
     await waitUntil(() => room.statuses(mention.id).includes("uncertain"));
     expect(room.reports.at(-1)?.detail).toContain("没有自动重跑");
     expect((await store.load())?.processedMessageIds).toContain(mention.id);

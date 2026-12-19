@@ -71,6 +71,10 @@ export type AgentReplyInput = {
   onTrace?: (step: TraceStep) => void;
   /** 一拿到这一轮用的 Provider 会话 ID 就告诉 Bridge（不用等回合结束），人可以在终端里接着它 */
   onSession?: (sessionId: string) => void;
+  /** 发出回合前等 Bridge 落盘。拿到本轮 ID、处理完缓存事件后调用返回的确认函数。 */
+  beforeTurnStart?: () => Promise<() => void>;
+  /** 任务已有工具执行记录，续接失效时必须交回 Bridge 判断，不能自行换新会话。 */
+  preventSessionReset?: boolean;
   /**
    * 运行时启动时告诉 Bridge Hive 工具（hive MCP）连上了没有。连不上时 Agent 少了全部 hive_* 工具
    * （读附件、白板、委派……），Bridge 据此在成员状态里标出来。看不到启动信息的运行时不调用。
@@ -197,6 +201,7 @@ export class AgentUpstreamError extends Error {
     readonly reason: string,
     readonly threadId?: string,
     kind?: UpstreamFailureKind,
+    readonly executed = false,
   ) {
     super(`${UPSTREAM_FAILURE_PREFIX}：${reason}`);
     this.name = "AgentUpstreamError";
@@ -231,7 +236,7 @@ export function classifiedFailure(
   executed: boolean,
 ): AgentUpstreamError | AgentSessionInvalidError | undefined {
   if (kind === "session_invalid") return new AgentSessionInvalidError(reason, executed);
-  if (isUpstreamKind(kind)) return new AgentUpstreamError(reason, threadId, kind);
+  if (isUpstreamKind(kind)) return new AgentUpstreamError(reason, threadId, kind, executed);
   return undefined;
 }
 
