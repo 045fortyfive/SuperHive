@@ -34,7 +34,8 @@ test("the menu exposes its current selection and keyboard controls", () => {
 
 test("the menu uses existing theme tokens and opens upwards in the mobile footer", () => {
   assert.ok(component.includes("background: var(--sl-color-bg-nav)"));
-  assert.ok(component.includes("outline: 2px solid var(--docs-focus-ring)"));
+  assert.doesNotMatch(component, /outline\s*:/);
+  assert.ok(component.includes(".theme-option:focus-visible"));
   assert.ok(component.includes(":global(.mobile-preferences) .theme-menu"));
   assert.ok(component.includes("inset-block-end: calc(100% + 0.5rem)"));
   assert.ok(component.includes("prefers-reduced-motion: reduce"));

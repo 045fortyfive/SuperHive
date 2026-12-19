@@ -56,11 +56,6 @@
   color: var(--text-secondary);
 }
 
-.status-item:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: -1px;
-}
-
 .status-item > svg,
 .status-theme-glyph {
   flex: 0 0 auto;
@@ -643,12 +638,6 @@
   border-radius: var(--radius-sm);
   white-space: nowrap;
   cursor: default;
-}
-
-.status-context-line:focus-visible,
-.status-cache-chip:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }
 
 /* 缓存剩余时间：小标签，临期警示色、过期危险色 */

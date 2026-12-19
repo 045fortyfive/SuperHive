@@ -14,6 +14,7 @@ import {
   type Ref,
 } from "react";
 import { createPortal } from "react-dom";
+import { isReturningFocus } from "./focus-return";
 import { KeyCombo } from "./key-combo";
 import { keyCombo } from "./shortcuts";
 import { containsAcrossShadow } from "./ui-utils";
@@ -257,7 +258,8 @@ export function Tooltip({
     },
     onFocus: (event: FocusEvent<HTMLElement>) => {
       props.onFocus?.(event);
-      if (focusVisible(event.currentTarget)) show(event.currentTarget, true);
+      if (!isReturningFocus(event.currentTarget) && focusVisible(event.currentTarget))
+        show(event.currentTarget, true);
     },
     onBlur: (event: FocusEvent<HTMLElement>) => {
       props.onBlur?.(event);

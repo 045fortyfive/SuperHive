@@ -103,10 +103,11 @@
         color: var(--loading-accent, var(--accent, #0169cc));
         text-underline-offset: 3px;
       }
-      .loading-help a:focus-visible {
-        outline: 2px solid currentColor;
-        outline-offset: 4px;
-        border-radius: 2px;
+      @media (forced-colors: none) {
+        .loading-help a:focus-visible {
+          outline: none;
+          text-decoration-thickness: 3px;
+        }
       }
       :root[lang="en"] #boot-splash [lang="zh-CN"],
       :root:not([lang="en"]) #boot-splash [lang="en"] {

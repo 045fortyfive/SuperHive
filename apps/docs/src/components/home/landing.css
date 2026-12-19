@@ -84,12 +84,6 @@
   text-decoration: none;
 }
 
-.hl :focus-visible {
-  outline: 2px solid var(--hl-c1);
-  outline-offset: 3px;
-  border-radius: 6px;
-}
-
 .hl-inner {
   position: relative;
   max-width: var(--hl-max);

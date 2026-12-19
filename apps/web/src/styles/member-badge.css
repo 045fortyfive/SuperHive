@@ -28,11 +28,6 @@
   color: var(--text-secondary);
 }
 
-.member-badge:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 1px;
-}
-
 /*
  * 名字一行：名字、「主」、计时、标签、操作按钮横排。放不下时谁让位由 MemberNameRow 量完决定：
  * 名字最优先，其次是标签，计时最后——先藏计时，再把标签收成小圆标，最后名字才省略。

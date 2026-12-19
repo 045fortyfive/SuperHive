@@ -106,9 +106,12 @@ select {
   color: inherit;
 }
 
+:is(button, a, input, textarea, select, summary, [contenteditable], [tabindex]) {
+  -webkit-tap-highlight-color: transparent;
+}
+
 button,
 a {
-  -webkit-tap-highlight-color: transparent;
   touch-action: manipulation;
 }
 
@@ -120,48 +123,67 @@ button:disabled {
   cursor: not-allowed;
 }
 
-button,
-a,
-input,
-textarea,
-select,
-summary,
-[contenteditable] {
+/*
+ * Chrome 也会把能滚动的区域和程序聚焦的落点算作 :focus-visible。
+ * 不给它们套框。文字输入用光标和原有的边框，分隔条沿用自己的拖动线。
+ */
+:focus-visible,
+:is(button, a, input, textarea, select, summary, [contenteditable], [tabindex]):focus {
   outline: none;
 }
 
-:is(button, a, input, textarea, select, summary, [tabindex]):focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
+/* 点过控件后单按 Shift 也可能触发 :focus-visible。这个变量还能传进消息区的 shadow root。 */
+body[data-pointer-focus] {
+  --focus-ink: transparent;
 }
 
 /*
- * 文字输入框一点进去浏览器就算 focus-visible，会套一圈框；有光标就够了，不画外框，聚焦只让边框略深一点。
- * 勾选框、单选框只在键盘 Tab 过来时才会是 focus-visible，保留灰框方便键盘用户看清位置。
+ * 键盘位置用底部短线。只占背景图层，不挤动内容、不覆盖选中底色和阴影。
+ * 组件的 background 简写（包括 :hover 和选中态）会重置这四项，统一在这里保留。
  */
-:is(
-  input:not([type="checkbox"], [type="radio"], [type="range"]),
-  textarea,
-  select,
-  [contenteditable]
-):focus-visible {
-  outline: none;
+:is(button, a[href], summary, select, [tabindex="0"]):focus-visible:not(
+    input,
+    textarea,
+    [contenteditable],
+    [tabindex="-1"],
+    [role="separator"],
+    [class$="-scrim"]
+  ) {
+  background-image: linear-gradient(var(--focus-ink, currentColor) 0 0) !important;
+  background-position: center bottom !important;
+  background-size: min(50%, 32px) 2px !important;
+  background-repeat: no-repeat !important;
 }
 
-/*
- * tabindex="-1" 的区域（对话区、弹窗、侧栏面板）只是「跳到消息区」这类程序聚焦的落点，不是可操作的控件：
- * 按住 Shift 点击时浏览器会把它算作键盘聚焦，整块区域外面套一圈蓝框，这里不画
- */
-[tabindex="-1"]:focus-visible {
-  outline: none;
+/* 勾选框的背景图是对勾，单选的阴影是圆心。标记放在控件下方，避开两者。 */
+input:is([type="checkbox"], [type="radio"]):focus-visible {
+  position: relative;
 }
 
-/*
- * Chrome 130 起，能滚动的区域（消息列表、房间列表、成员列表……）没写 tabindex 也能被聚焦，
- * 点一下再按方向键或 Tab，整块区域就套上浏览器默认的蓝框。只有真正的控件和显式 tabindex="0" 的元素才画焦点框
- */
-:focus-visible:not(button, a, input, textarea, select, summary, [contenteditable], [tabindex]) {
-  outline: none;
+input:is([type="checkbox"], [type="radio"]):focus-visible::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -5px;
+  height: 2px;
+  background: var(--focus-ink, currentColor);
+  pointer-events: none;
+}
+
+/* 系统强制配色会移除背景图，改由系统色指示键盘位置。 */
+@media (forced-colors: active) {
+  :is(
+      button,
+      a[href],
+      input,
+      textarea,
+      select,
+      summary,
+      [contenteditable],
+      [tabindex="0"]
+    ):focus-visible:not([tabindex="-1"], [class$="-scrim"]) {
+    outline: 2px solid Highlight !important;
+    outline-offset: -2px;
+  }
 }
 
 a {

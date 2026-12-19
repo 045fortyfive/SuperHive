@@ -197,7 +197,7 @@ export const runTour: TourRunner = (steps, { reduceMotion, onEnd }) => {
     if (last) skip.hidden = true;
     wrapper.append(footer);
 
-    // 焦点放在「下一步」上：回车往下走，Tab 在说明框里转。用鼠标点的不画焦点框，用键盘的照常画
+    // 焦点放在「下一步」上：回车往下走，Tab 在说明框里转。键盘操作时显示位置标记
     window.requestAnimationFrame(() => returnFocus(next));
   }
 

@@ -53,7 +53,19 @@ test("primary actions, navigation and keyboard focus use semantic theme colors",
   const primary = declarations(".hl-btn-primary", landing);
   assert.ok(primary.includes("color: var(--hl-btn-text)"));
   assert.ok(primary.includes("background: var(--hl-btn-bg)"));
-  assert.ok(declarations(":focus-visible").includes("var(--docs-focus-ring)"));
+  const marker = declarations(
+    ':is(a[href], button, summary, select, [tabindex="0"]):focus-visible:not(img)',
+  );
+  assert.ok(marker.includes("linear-gradient(currentColor 0 0)"));
+  assert.ok(marker.includes("background-position: center bottom"));
+  assert.ok(
+    declarations(".sl-markdown-content img.zoomable:focus-visible").includes(
+      "0 3px var(--sl-color-accent)",
+    ),
+  );
+  assert.match(styles, /@media \(forced-colors: none\)\s*\{\s*:focus-visible,/);
+  assert.match(styles, /\.pagefind-ui__result-nested\):focus-within\s*\{\s*outline: none/);
+  assert.doesNotMatch(styles + landing, /--docs-focus-ring|outline: 2px solid/);
   assert.ok(
     declarations("#starlight__search input:focus").includes(
       "--pagefind-ui-border: var(--sl-color-gray-4)",

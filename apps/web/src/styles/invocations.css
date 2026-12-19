@@ -75,10 +75,6 @@ button.invocation-summary:hover .invocation-agent {
   text-underline-offset: 2px;
 }
 
-button.invocation-summary:focus-visible {
-  outline-offset: 3px;
-}
-
 /* 前导点：唯一承载状态色的元素 */
 .invocation-indicator {
   width: 7px;

@@ -37,7 +37,7 @@ const HELP = `用法：
                            click:<CSS 选择器>          点击元素（等它出现，最多 10 秒）
                            hover:<CSS 选择器>          把鼠标真的移到元素上：:hover 样式和悬停提示都会出
                            key:<按键>                  按一下键盘：Tab、Shift+Tab、Enter、Escape、
-                                                       Space、方向键，看键盘焦点框和 Tab 顺序
+                                                       Space、方向键，看键盘位置标记和 Tab 顺序
                            wait:<毫秒> | wait-for:<CSS 选择器>
                            eval:<JS 表达式>            在页面里执行
   --settle <毫秒>        每个动作后等页面稳定的时间（默认 800）
@@ -146,7 +146,7 @@ async function inputAction(cdp, action) {
     await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
     return;
   }
-  // 无头 Chrome 的页面默认不算获得焦点，键盘焦点框（:focus-visible）不会出来
+  // 无头 Chrome 的页面默认不算获得焦点，键盘位置标记（:focus-visible）不会出来
   await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
   const { key: name = action.key, text, ...codes } = KEYS[action.key];
   const event = { key: name, ...codes, modifiers: action.shift ? 8 : 0 };

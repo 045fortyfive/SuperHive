@@ -19,11 +19,6 @@
   color: var(--text-secondary);
 }
 
-.worktree-switcher-toggle:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 1px;
-}
-
 .chat-title span.worktree-switcher-branch {
   min-width: 0;
   flex: 0 1 auto;

@@ -1,4 +1,14 @@
-import { useCallback, useEffect, useId, useState, type KeyboardEvent, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
+import { trapTab } from "./app-dialog";
+import { returnFocus } from "./focus-return";
 import { confirmAction } from "./confirm-dialog";
 import type { Invite, Participant } from "@superhive/protocol";
 import {
@@ -407,6 +417,7 @@ export function InviteDialog({
   const [copiedId, setCopiedId] = useState<string>();
   const [showInactive, setShowInactive] = useState(false);
   const [view, setView] = useState<InviteView>("invite");
+  const dialogRef = useRef<HTMLDivElement>(null);
   /** 附近的人那块不出现（访客、Server 没有这个功能）：顶部只说邀请链接按这里的设置 */
   const [nearbyMissing, setNearbyMissing] = useState(false);
   const markNearbyMissing = useCallback(() => setNearbyMissing(true), []);
@@ -442,8 +453,23 @@ export function InviteDialog({
     return () => window.clearInterval(timer);
   }, [refresh, waitingDirected]);
   useEffect(() => {
+    const opener = document.activeElement;
+    const dialog = dialogRef.current;
+    dialog
+      ?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+      ?.focus({ preventScroll: true });
+    return () => {
+      // 「去打开局域网访问」会转到设置，别从新面板抢回焦点。
+      const active = document.activeElement;
+      if (active && active !== document.body && !dialog?.contains(active)) return;
+      if (opener instanceof HTMLElement && opener.isConnected) returnFocus(opener);
+    };
+  }, []);
+  useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      event.preventDefault();
+      onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -745,12 +771,22 @@ export function InviteDialog({
 
   return (
     <div className="room-dialog-layer invite-members-layer">
-      <Pressable className="room-dialog-scrim" aria-label={t("关闭邀请弹窗")} onClick={onClose} />
+      <Pressable
+        className="room-dialog-scrim"
+        tabIndex={-1}
+        aria-label={t("关闭邀请弹窗")}
+        onClick={onClose}
+      />
       <div
+        ref={dialogRef}
         className="invite-dialog invite-members-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="invite-dialog-title"
+        onKeyDown={(event) => {
+          if (event.key === "Tab" && !event.defaultPrevented && !event.nativeEvent.isComposing)
+            trapTab(event, dialogRef.current);
+        }}
       >
         <header className="invite-dialog-header">
           <div className="invite-dialog-titles">

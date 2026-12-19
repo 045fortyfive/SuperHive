@@ -664,7 +664,11 @@ export function SidePanel({
                       <Pressable
                         className="member-invite-action"
                         aria-haspopup="dialog"
-                        onClick={() => setInviteDialogOpen(true)}
+                        onClick={(event) => {
+                          // Safari 点按钮时不一定聚焦，保证邀请弹窗记下的是这个入口。
+                          event.currentTarget.focus({ preventScroll: true });
+                          setInviteDialogOpen(true);
+                        }}
                       >
                         <Icon name="user-plus" size={16} />
                         <span>

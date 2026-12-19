@@ -939,11 +939,6 @@
   color: var(--text);
 }
 
-.connection-details summary:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-
 .connection-details[open] dl {
   position: absolute;
   z-index: 2;
@@ -1289,11 +1284,6 @@
 .user-menu > button:hover,
 .user-menu > a:hover {
   background: var(--bg-hover);
-}
-
-.user-menu > button:focus-visible,
-.user-menu > a:focus-visible {
-  outline-offset: -2px;
 }
 
 .user-menu > a {

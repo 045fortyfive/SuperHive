@@ -31,9 +31,7 @@
   font-size: var(--text-sm);
   font-weight: normal;
   line-height: normal;
-  transition:
-    border-color var(--duration-fast),
-    box-shadow var(--duration) var(--ease-out);
+  transition: border-color var(--duration-fast);
 }
 
 .control.control-sm {
@@ -76,19 +74,14 @@
   border-color: var(--text-tertiary);
 }
 
-/* 整页表单：聚焦时再加一圈很淡的灰色光晕（登录页原来的样子） */
+/* 整页表单也只加深原有边框，保留出错时的红色。 */
 .control.control-lg:is(:focus, :focus-within, .open) {
   border-color: var(--text-secondary);
-  box-shadow: 0 0 0 4px var(--bg-active);
 }
 
 .control.control:is(.control-invalid, [aria-invalid="true"]),
 .control.control.control-invalid:is(:hover, :focus, :focus-within) {
   border-color: var(--danger);
-}
-
-.control.control-lg.control-invalid:is(:focus, :focus-within) {
-  box-shadow: 0 0 0 4px var(--danger-soft);
 }
 
 .control.control:is(:disabled, .control-disabled) {
@@ -218,10 +211,6 @@
   cursor: pointer;
 }
 
-.control.select-trigger:focus-visible {
-  outline-offset: 1px;
-}
-
 .control.select-trigger:disabled {
   cursor: not-allowed;
 }
@@ -290,7 +279,7 @@
 /*
  * 复选框、单选（checkbox.tsx 的 Checkbox / Radio）：自己画，不用各家浏览器、系统长得不一样的原生样子。
  * 和输入框同一套边框、底色、悬停加深、禁用变淡；勾上填强调色、白勾（单选是白圈里一个点）。
- * 键盘 Tab 过来的灰框沿用 base.css 的 focus-visible。别的样式表只改位置。
+ * 键盘标记沿用 base.css 的 focus-visible。别的样式表只改位置。
  */
 /* 位置类的默认值放 :where()（优先级 0），各处写一个 class 的 margin、flex 就能改，和 .control 一样 */
 :where(.checkbox, .radio) {

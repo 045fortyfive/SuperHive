@@ -100,10 +100,6 @@
   color: var(--text);
 }
 
-.settings-tabs button:focus-visible {
-  outline-offset: -2px;
-}
-
 .settings-tabs strong,
 .settings-tabs small {
   display: block;
