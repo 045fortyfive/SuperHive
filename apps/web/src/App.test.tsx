@@ -7567,6 +7567,67 @@ describe("App mention autocomplete", () => {
     }
   });
 
+  it("窄屏进展抽屉里收到待答提醒，收起抽屉和调整窗口都保留同一条提醒", async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal("innerWidth", 320);
+    localStorage.setItem("superhive.username", "Alice");
+    localStorage.setItem("superhive.attention-delivery", "page");
+    render(<App />);
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const socket = FakeWebSocket.instances[0]!;
+    const self = participant("00000000-0000-4000-8000-000000000001", "Alice", "human");
+    const at = new Date().toISOString();
+    act(() => {
+      socket.open();
+      socket.serverEvent({
+        type: "room.snapshot",
+        self,
+        participants: [],
+        messages: [],
+        latestSeq: 0,
+      });
+    });
+    const trigger = screen.getByRole("button", { name: "打开成员列表" });
+    await user.click(trigger);
+    await user.click(screen.getByRole("tab", { name: /进展/ }));
+    act(() =>
+      socket.serverEvent({
+        type: "invocation.updated",
+        invocation: {
+          id: "00000000-0000-4000-8000-000000000301",
+          roomId: "frontend",
+          messageId: "00000000-0000-4000-8000-000000000201",
+          agentId: "00000000-0000-4000-8000-000000000105",
+          agentName: "helper",
+          requesterName: self.username,
+          requesterType: "human",
+          status: "waiting_human",
+          attempts: 1,
+          createdAt: at,
+          updatedAt: at,
+        },
+      }),
+    );
+    const toast = await screen.findByText("helper 在等你回答");
+    // jsdom 不算媒体查询。检查抽屉避让规则和工作区网格实际匹配的节点。
+    expect(
+      toast.closest(".members-panel.mobile-open ~ .corner-dock-anchor .attention-toasts.docked"),
+    ).toBeTruthy();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    for (const width of [1100, 1101, 320]) {
+      vi.stubGlobal("innerWidth", width);
+      fireEvent(window, new Event("resize"));
+      expect(screen.getByText("helper 在等你回答")).toBe(toast);
+      expect(Boolean(toast.closest(".attention-toasts.docked"))).toBe(width <= 1100);
+    }
+    await user.click(screen.getByRole("button", { name: "关闭提醒" }));
+    await user.click(trigger);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByText("helper 在等你回答")).toBeNull();
+    expect(screen.getByRole("img", { name: "# frontend：1 个任务需要处理" })).toBeTruthy();
+  });
+
   it("reminds me across rooms when my task needs me or finishes, and jumps to it", async () => {
     const user = userEvent.setup();
     localStorage.setItem("superhive.attention-group", "true");

@@ -1107,6 +1107,7 @@ export function App({
   // 条件同下面 workspace 的 members-collapsed
   const {
     widths: panelWidths,
+    membersAsDrawer,
     resize: resizePanel,
     restore: restorePanelWidth,
   } = usePanelWidths({
@@ -3699,6 +3700,7 @@ export function App({
         >
           <AttentionToasts
             toasts={attention.toasts}
+            dockQuestions={membersAsDrawer}
             roomName={roomNameOf}
             onOpen={attention.open}
             onDismiss={attention.dismissToast}

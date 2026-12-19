@@ -110,7 +110,12 @@ export function usePanelWidths({
     widths.rooms,
     roomFor("rooms", viewport, membersColumn(widths.members, membersColumnHidden, viewport)),
   );
-  return { widths: shown === widths.rooms ? widths : { ...widths, rooms: shown }, resize, restore };
+  return {
+    widths: shown === widths.rooms ? widths : { ...widths, rooms: shown },
+    membersAsDrawer: viewport <= MEMBERS_DRAWER_WIDTH,
+    resize,
+    restore,
+  };
 }
 
 /**
