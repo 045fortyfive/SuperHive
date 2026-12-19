@@ -456,6 +456,14 @@
   font-size: 0.875rem;
 }
 
+/* 两侧蜂巢之间留出文字区。浏览器放大最小字号时，安装链接可换到下一行。 */
+@media (width > 44rem) {
+  .hl-platforms {
+    max-width: min(72vw, 37rem);
+    margin-inline: auto;
+  }
+}
+
 .hl-platforms a {
   color: var(--sl-color-accent-high);
   font-weight: 600;

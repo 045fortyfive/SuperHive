@@ -314,7 +314,8 @@ if (solo) wires.push({ point: user, machine: -1 });
       figure.toggleAttribute("data-paused", paused);
       chat.setAttribute("aria-live", paused ? "polite" : "off");
       if (!playing) return;
-      const ms = messages[step].querySelector("[data-answer]") ? 8000 : 4200;
+      // 提问步骤多留一倍时间读选项，进度环和切步共用同一时长。
+      const ms = messages[step].querySelector("[data-answer]") ? 5000 : 2500;
       figure.style.setProperty("--cm-time", ms + "ms");
       timer = window.setTimeout(() => show((step + 1) % steps.length), ms);
     }
@@ -887,13 +888,13 @@ if (solo) wires.push({ point: user, machine: -1 });
       animation: cm-clock var(--cm-time) linear both;
     }
     [data-running] .cm-from .cm-in {
-      animation: cm-send 1s ease-in-out both;
+      animation: cm-send 0.65s ease-in-out both;
     }
     [data-running] .cm-to .cm-out {
-      animation: cm-send 1s 0.9s ease-in-out both reverse;
+      animation: cm-send 0.65s 0.55s ease-in-out both reverse;
     }
     [data-running] .cm-current {
-      animation: cm-arrive 0.32s ease-out;
+      animation: cm-arrive 0.2s ease-out;
     }
   }
   @keyframes cm-clock {
