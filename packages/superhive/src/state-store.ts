@@ -54,6 +54,8 @@ export type AgentState = {
     toolUsed?: true;
     /** 模型已经返回，正在交付。即使没有工具调用，进程重启也不能重新请求模型。 */
     delivering?: true;
+    /** 本次交付对应的用量，和同一任务已结束的准备回合分开。 */
+    deliveryUsageId?: string;
     /** 本轮期间活着的运行时子进程；重启时还有没退出的，说明旧回合可能仍在执行 */
     runtimePids?: number[];
     /** 这一轮开始时的工作目录：中断后若会话接不上（比如已切到新任务目录），新会话要知道去哪核对 */
@@ -70,6 +72,11 @@ export type AgentState = {
    * 内存 outbox。下次加入时服务端那条调用还没落定就补发，否则它会一直挂着，10 分钟后被判「结果未知」
    */
   undeliveredReports?: Record<string, Omit<import("./hive-protocol.js").InvocationReport, "type">>;
+  /** 模型已返回、服务端还未确认入账的回合。只存用量和归属，不存输出。 */
+  pendingUsage?: Record<
+    string,
+    { messageId: string; usage: import("./hive-protocol.js").AgentUsage }
+  >;
   /** 进程中途退出后已自动重跑的次数（按触发消息），用于封顶并写进状态说明；处理完即删 */
   crashResumes?: Record<string, number>;
   /** 距上次发送完整上下文（成员、白板、规则提示）以来的轮数与时间，用于提示节流 */

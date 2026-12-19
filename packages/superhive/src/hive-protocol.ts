@@ -153,6 +153,7 @@ export type Invocation = {
   agentId: string;
   agentName: string;
   status: InvocationStatus;
+  messageRecalled?: boolean;
   blockReason?: string;
   detail?: string;
   attempts: number;
@@ -241,6 +242,15 @@ export type AgentUsage = UsageBuckets & {
   outcome?: "completed" | "failed" | "cancelled" | "uncertain";
 };
 
+export type AgentReplyEvent = {
+  type: "message.send";
+  content: string;
+  clientMessageId: string;
+  parentMessageId: string;
+  attachmentIds?: string[];
+  requireActiveParent?: boolean;
+};
+
 export type InvocationReport = {
   type: "invocation.report";
   messageId: string;
@@ -255,6 +265,8 @@ export type InvocationReport = {
   contextSeq?: number;
   runtimeEvent?: RuntimeEvent;
   usage?: AgentUsage;
+  usageId?: string;
+  usageOnly?: boolean;
   /** 收到停止但同轮还有没停的消息、这一轮继续（status 为 running） */
   stopDeferred?: boolean;
 };
@@ -337,6 +349,7 @@ export type ServerEvent =
    */
   | { type: "agent.new-session"; requestId: string }
   | { type: "invocation.updated"; invocation: Invocation }
+  | { type: "invocation.usage-recorded"; usageId: string }
   | { type: "presence.changed"; participant: Participant }
   | { type: "rooms.changed"; room: RoomSummary }
   /** 房间被房主彻底删除：在这个房间的连接离开，不再重连 */

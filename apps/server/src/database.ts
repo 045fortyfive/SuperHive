@@ -3158,10 +3158,6 @@ export class HiveDatabase {
     return invocation;
   }
 
-  /**
-   * 记下一个回合的真实用量：写入账本并挂到调用上（调用上只保留最近一轮）。
-   * 用量与调用状态无关——迟到、已停止的回合同样花了钱，一律记账。
-   */
   /** 这个名字的 Agent 在任一房间最近一轮实际用的模型名（不分大小写）；没记过返回 undefined */
   latestUsageModelNamed(agentName: string): { id: string; at: string } | undefined {
     const row = this.db
@@ -3227,22 +3223,30 @@ export class HiveDatabase {
     }
   }
 
+  /** 用量与调用状态无关。正常上报更新最近一轮，重连补报只补缺失的回合。 */
   recordUsage(
     invocation: Invocation,
     usage: AgentUsage,
     now = new Date().toISOString(),
+    options: { usageId?: string | undefined; usageOnly?: boolean | undefined } = {},
   ): Invocation {
     const json = JSON.stringify(usage);
-    this.db.transaction(() => {
-      this.db
+    // 不能把迟到的旧回合排到新回合之前，否则重启后会恢复错误的模型和上下文。
+    const at = usage.lastRequestAt ?? usage.firstRequestAt;
+    const createdAt = options.usageOnly
+      ? (at ?? invocation.startedAt ?? invocation.createdAt)
+      : now;
+    const updated = this.db.transaction(() => {
+      const posted = this.db
         .prepare(
           `INSERT INTO agent_usage(turn_key, invocation_id, room_id, message_id, agent_id, agent_name, model, usage, created_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(turn_key) DO UPDATE SET model = excluded.model, usage = excluded.usage`,
+           ON CONFLICT(turn_key) DO UPDATE SET model = excluded.model, usage = excluded.usage
+           WHERE ? = 0`,
         )
         .run(
-          // 同一回合重复上报（断线重发）只记一次；重试是新的回合，第一次请求时间不同
-          `${invocation.id}:${usage.firstRequestAt ?? ""}`,
+          // 新 Bridge 每一回合（含目录准备）都有独立编号。老版本仍按首次请求时间去重。
+          `${invocation.id}:${options.usageId ?? usage.firstRequestAt ?? ""}`,
           invocation.id,
           invocation.roomId,
           invocation.messageId,
@@ -3250,13 +3254,24 @@ export class HiveDatabase {
           invocation.agentName,
           usage.model ?? null,
           json,
-          now,
+          createdAt > now ? now : createdAt,
+          options.usageOnly ? 1 : 0,
         );
+      if (options.usageOnly) {
+        // 补账不能覆盖已收到的结局、更新重试后的调用或把最后活动时间推到重连时。
+        const previous = invocation.usage?.lastRequestAt ?? invocation.usage?.firstRequestAt;
+        const newer = at && previous && Date.parse(at) > Date.parse(previous);
+        if (!posted.changes || invocation.attempts > 1 || (invocation.usage && !newer))
+          return false;
+        this.db.prepare("UPDATE invocations SET usage = ? WHERE id = ?").run(json, invocation.id);
+        return true;
+      }
       this.db
         .prepare("UPDATE invocations SET usage = ?, updated_at = ? WHERE id = ?")
         .run(json, now, invocation.id);
+      return true;
     })();
-    return this.getInvocation(invocation.id) ?? invocation;
+    return updated ? (this.getInvocation(invocation.id) ?? invocation) : invocation;
   }
 
   /** 房间在 since 之后的用量汇总：合计、按 Agent、按模型、按天，以及最近的明细 */

@@ -586,6 +586,8 @@ export const messageSendEventSchema = z.object({
   attachmentIds: z.array(z.string().uuid()).max(LIMITS.maxAttachmentsPerMessage).optional(),
   replyToMessageId: z.string().uuid().optional(),
   parentMessageId: z.string().uuid().optional(),
+  /** Bridge 代发最终答复时，原消息已撤回或调用在停止就不再写入。 */
+  requireActiveParent: z.boolean().optional(),
   /** 引用回复：同房间、未撤回的消息才记下，否则当作没引用，消息照常发出 */
   quotedMessageId: z.string().uuid().optional(),
   /** 发送并引导：@ 到的 Agent 正在执行任务时，把这条用来引导当前任务而不是排队（只对人发的消息有效） */
@@ -1307,6 +1309,10 @@ export const invocationReportEventSchema = z.object({
   runtimeEvent: runtimeEventSchema.optional(),
   /** 本轮真实用量；同一轮合并处理多条消息时只随其中一条上报，避免重复计费 */
   usage: agentUsageSchema.optional(),
+  /** 支持 usage-ack 的服务端按回合编号记账，写入成功后仅向上报连接确认。 */
+  usageId: z.string().uuid().optional(),
+  /** 断线或重启后的用量补报，不改变任务状态。 */
+  usageOnly: z.boolean().optional(),
   replyMessageId: z.string().uuid().optional(),
   /** Agent 本轮已读到的公共消息 seq，Hive MCP 据此只附带之后的新消息 */
   contextSeq: z.number().int().nonnegative().optional(),
@@ -1521,6 +1527,10 @@ export const agentCancelEventSchema = z.object({
 export const invocationUpdatedEventSchema = z.object({
   type: z.literal("invocation.updated"),
   invocation: invocationSchema,
+});
+export const usageRecordedEventSchema = z.object({
+  type: z.literal("invocation.usage-recorded"),
+  usageId: z.string().uuid(),
 });
 export const whiteboardUpdatedEventSchema = z.object({
   type: z.literal("whiteboard.updated"),
@@ -1884,6 +1894,7 @@ export const serverEventSchema = z.discriminatedUnion("type", [
   agentModelsRequestEventSchema,
   agentNewSessionRequestEventSchema,
   invocationUpdatedEventSchema,
+  usageRecordedEventSchema,
   whiteboardUpdatedEventSchema,
   todoUpdatedEventSchema,
   todoRemovedEventSchema,

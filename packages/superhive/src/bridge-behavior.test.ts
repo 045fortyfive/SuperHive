@@ -33,6 +33,15 @@ import { RemoteAgentControl } from "./remote-settings.js";
 import { TaskWorkspaceBusyError } from "./task-workspace.js";
 
 const SELF = "00000000-0000-4000-8000-0000000000aa";
+const usageFor = (inputTokens: number): NonNullable<AgentReply["usage"]> => ({
+  inputTokens,
+  outputTokens: 1,
+  cacheReadTokens: 0,
+  cacheWriteTokens: 0,
+  requests: 1,
+  peakContextTokens: inputTokens,
+  peakCacheWriteTokens: 0,
+});
 let seq = 0;
 
 function chat(overrides: Partial<ChatMessage> = {}): ChatMessage {
@@ -65,6 +74,8 @@ const self: Participant = {
 
 /** 记录 Bridge 对房间的所有调用，并允许测试直接触发服务端事件 */
 class FakeRoom {
+  supportsUsageReceipts = false;
+  async waitForSnapshot() {}
   handlers!: RoomClientHandlers;
   messages: ChatMessage[] = [];
   reports: Array<Omit<InvocationReport, "type">> = [];
@@ -672,7 +683,7 @@ describe("AgentBridge", () => {
     }
     selected = checkout;
     expect(close).not.toHaveBeenCalled();
-    responder.finish("Created checkout; no files edited", "old-thread");
+    responder.finish("Created checkout; no files edited", "old-thread", usageFor(100));
     await waitUntil(() => isolated.calls.length === 1);
     expect(close).toHaveBeenCalledOnce();
     expect(factory).toHaveBeenCalledWith(checkout);
@@ -681,8 +692,9 @@ describe("AgentBridge", () => {
     expect(isolated.calls[0]?.prompt).toContain("Created checkout; no files edited");
     expect(isolated.calls[0]?.prompt).toContain("不要重放原任务");
     expect(room.sent).toHaveLength(0);
-    isolated.finish("Finished in isolated checkout", "isolated-thread");
+    isolated.finish("Finished in isolated checkout", "isolated-thread", usageFor(200));
     await waitUntil(() => room.statuses(message.id).includes("completed"));
+    expect(room.reports.flatMap((r) => (r.usage ? [r.usage.inputTokens] : []))).toEqual([100, 200]);
     expect(room.sent.map((item) => item.content)).toEqual(["Finished in isolated checkout"]);
     expect(await store.load()).toMatchObject({ workspace: checkout, threadId: "isolated-thread" });
     const followup = chat({ content: "@agent-a review fixes" });
@@ -1161,30 +1173,37 @@ describe("AgentBridge", () => {
     },
   );
 
-  it("keeps going in the same session when the requested worktree is already the current directory", async () => {
-    taskWorkspace = { resolve: async () => undefined, responder: () => responder };
-    await startBridge(baseState());
-    const message = chat();
-    room.messages.push(message);
-    room.handlers.onMention(message, message.seq, false);
-    await waitUntil(() => responder.calls.length === 1);
-    responder.calls[0]?.onTrace?.({
-      id: "wt",
-      kind: "tool",
-      tool: "collaboration",
-      name: "mcp__hive__hive_worktree_create",
-      summary: "hive_worktree_create",
-      startedAt: new Date().toISOString(),
-    });
-    // 复用的任务目录就是当前目录：按 runtimeHandoff 结束准备回合后，没有可切换的
-    responder.finish("准备好了，等 Bridge 交接", "same-session");
-    await waitUntil(() => responder.calls.length === 2);
-    expect(responder.calls[1]!.threadId).toBe("same-session");
-    expect(responder.calls[1]!.prompt).toContain("不需要切换");
-    responder.finish("做完了", "same-session");
-    await waitUntil(() => room.statuses(message.id).includes("completed"));
-    expect(responder.calls).toHaveLength(2);
-  });
+  it.each([1, 2])(
+    "charges each turn once for %i messages when the requested worktree is already the current directory",
+    async (count) => {
+      taskWorkspace = { resolve: async () => undefined, responder: () => responder };
+      await startBridge(baseState());
+      const message = chat();
+      room.messages.push(message, ...(count === 2 ? [chat()] : []));
+      for (const m of room.messages) room.handlers.onMention(m, m.seq, false);
+      await waitUntil(() => responder.calls.length === 1);
+      responder.calls[0]?.onTrace?.({
+        id: "wt",
+        kind: "tool",
+        tool: "collaboration",
+        name: "mcp__hive__hive_worktree_create",
+        summary: "hive_worktree_create",
+        startedAt: new Date().toISOString(),
+      });
+      // 复用的任务目录就是当前目录：按 runtimeHandoff 结束准备回合后，没有可切换的
+      responder.finish("准备好了，等 Bridge 交接", "same-session", usageFor(100));
+      await waitUntil(() => responder.calls.length === 2);
+      expect(responder.calls[1]!.threadId).toBe("same-session");
+      expect(responder.calls[1]!.prompt).toContain("不需要切换");
+      responder.finish("做完了", "same-session", usageFor(200));
+      await waitUntil(() => room.statuses(message.id).includes("completed"));
+      expect(responder.calls).toHaveLength(2);
+      expect(room.reports.flatMap((r) => (r.usage ? [r.usage.inputTokens] : []))).toEqual([
+        100, 200,
+      ]);
+      expect((await store.load())?.pendingUsage).toBeUndefined();
+    },
+  );
 
   it("tells the agent and the task card when its last task workspace was not reused", async () => {
     const notice = {
@@ -1746,13 +1765,69 @@ describe("AgentBridge", () => {
     });
     room.handlers.onMention(mention, mention.seq, false);
     await waitUntil(() => responder.calls.length === 1);
-    responder.finish("done");
+    responder.finish("done", "recalled", usageFor(100));
     await waitUntil(() => bridgeLogs.some((line) => line.includes(`已处理 #${mention.seq}`)));
+    expect(room.reports.filter((r) => r.usage)).toEqual([
+      expect.objectContaining({ messageId: mention.id, status: "completed" }),
+    ]);
     expect((await store.load())?.processedMessageIds).toContain(mention.id);
     expect(send).toHaveBeenCalledTimes(1);
     expect(responder.calls).toHaveLength(1);
     expect(room.sent).toHaveLength(0);
   });
+
+  it.each([
+    ["REPLY_STOPPED", "cancelled"],
+    ["REPLY_RECALLED", "completed"],
+  ] as const)(
+    "selects a remaining parent after %s and settles each message independently",
+    async (code, status) => {
+      await startBridge(baseState());
+      const first = chat();
+      const second = chat();
+      room.messages.push(first, second);
+      const send = vi
+        .spyOn(room, "sendMessage")
+        .mockRejectedValueOnce(new RoomClientError("gone", code));
+      for (const m of room.messages) room.handlers.onMention(m, m.seq, false);
+      await waitUntil(() => responder.calls.length === 1);
+      responder.finish("done", "batch", usageFor(100));
+      await waitUntil(() => room.statuses(first.id).includes("completed"));
+      expect(send.mock.calls.map(([r]) => r.parentMessageId)).toEqual([second.id, first.id]);
+      expect(send.mock.calls[1]![0].clientMessageId).toBe(send.mock.calls[0]![0].clientMessageId);
+      expect(room.statuses(second.id).at(-1)).toBe(status);
+      expect(
+        room.reports.filter((r) => r.messageId === second.id).at(-1)?.replyMessageId,
+      ).toBeUndefined();
+      expect(room.reports.filter((r) => r.usage)).toHaveLength(1);
+      expect(responder.calls).toHaveLength(1);
+    },
+  );
+
+  it.each([true, false])(
+    "keeps a recalled trigger's own outcome on permanent failure (stop=%s)",
+    async (stop) => {
+      await startBridge(baseState());
+      const first = chat();
+      const second = chat();
+      room.messages.push(first, second);
+      vi.spyOn(room, "sendMessage")
+        .mockImplementationOnce(async () => {
+          room.handlers.onMessageDeleted!(second);
+          if (stop) room.handlers.onCancel!(second.id);
+          throw new RoomClientError("wait", "RATE_LIMIT", 10);
+        })
+        .mockRejectedValueOnce(new RoomClientError("denied", "FORBIDDEN"));
+      for (const m of room.messages) room.handlers.onMention(m, m.seq, false);
+      await waitUntil(() => responder.calls.length === 1);
+      responder.finish("done", "batch", usageFor(100));
+      await waitUntil(() => room.statuses(first.id).includes("uncertain"));
+      expect(room.statuses(second.id).at(-1)).toBe(stop ? "cancelled" : "completed");
+      expect(room.reports.filter((r) => r.usage)).toHaveLength(1);
+      expect(room.sent).toHaveLength(0);
+      expect(responder.calls).toHaveLength(1);
+    },
+  );
 
   /** RoomClient 读请求到时限放弃时抛的错误（AbortSignal.timeout） */
   const requestTimeout = () =>
@@ -2632,6 +2707,115 @@ describe("AgentBridge", () => {
       startedAt: new Date().toISOString(),
       ...extra,
     });
+
+    it.each(["running", "cancelling", "cancelled"] as const)(
+      "uses the reconnect invocation even if the trigger left the message window (%s)",
+      async (status) => {
+        const trigger = chat();
+        await startBridge({ ...baseState(), lastProcessedSeq: trigger.seq });
+        room.handlers.onMention(trigger, trigger.seq, true);
+        await waitUntil(() => responder.calls.length === 1);
+        const send = vi
+          .spyOn(room, "sendMessage")
+          .mockRejectedValueOnce(new RoomClientError("wait", "RATE_LIMIT", 80));
+        responder.finish("done", "batch", usageFor(100));
+        await waitUntil(() => send.mock.calls.length === 1);
+        await room.handlers.onSnapshot({
+          self,
+          messages: [],
+          latestSeq: trigger.seq + 150,
+          participants: [self],
+          invocations: [invocationFor(trigger, status, { messageRecalled: status === "running" })],
+        });
+        await waitUntil(() => room.reports.some((report) => Boolean(report.usage)));
+        expect(room.statuses(trigger.id).at(-1)).toBe(
+          status === "running" ? "completed" : "cancelled",
+        );
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(responder.calls).toHaveLength(1);
+      },
+    );
+
+    it("keeps usage on disk through delivery and resends only the ledger entry until confirmed", async () => {
+      room.supportsUsageReceipts = true;
+      await startBridge(baseState());
+      const mention = chat();
+      room.messages.push(mention);
+      room.handlers.onMention(mention, mention.seq, false);
+      await waitUntil(() => responder.calls.length === 1);
+      const send = room.sendMessage.bind(room);
+      let during: AgentState | undefined;
+      vi.spyOn(room, "sendMessage").mockImplementationOnce(async (input) => {
+        during = await store.load();
+        return send(input);
+      });
+      responder.finish("only once", "reply", usageFor(100));
+      await waitUntil(() => room.statuses(mention.id).includes("completed"));
+      const charge = room.reports.find((report) => report.usage)!;
+      expect(charge.usageId).toEqual(expect.any(String));
+      expect(during?.pendingUsage?.[charge.usageId!]).toEqual({
+        messageId: mention.id,
+        usage: charge.usage,
+      });
+      const after = await store.load();
+      expect(after?.inflight).toBeUndefined();
+      expect(after?.pendingUsage).toEqual(during?.pendingUsage);
+      await bridge.stop();
+      room.reports.length = 0;
+      await startBridge(after, [invocationFor(mention, "completed")]);
+      expect(room.reports).toEqual([
+        {
+          messageId: mention.id,
+          status: "received",
+          usageOnly: true,
+          usage: charge.usage,
+          usageId: charge.usageId,
+        },
+      ]);
+      room.handlers.onUsageRecorded!(charge.usageId!);
+      await room.handlers.onSnapshot({
+        self,
+        messages: [],
+        latestSeq: mention.seq,
+        participants: [self],
+      });
+      expect((await store.load())?.pendingUsage).toBeUndefined();
+      expect(room.reports).toHaveLength(1);
+      expect(room.sent).toHaveLength(1);
+      expect(responder.calls).toHaveLength(1);
+    });
+
+    it.each([false, true])(
+      "restores the pending completion of a silent turn without rerunning or posting (recalled=%s)",
+      async (recalled) => {
+        room.supportsUsageReceipts = true;
+        await startBridge(baseState());
+        const mention = chat();
+        room.messages.push(mention);
+        room.handlers.onMention(mention, mention.seq, false);
+        await waitUntil(() => responder.calls.length === 1);
+        if (recalled) room.handlers.onMessageDeleted!(mention);
+        responder.finish(recalled ? "suppressed" : "NO_REPLY", "silent", usageFor(100));
+        await waitUntil(() => room.statuses(mention.id).includes("completed"));
+        const saved = await store.load();
+        await bridge.stop();
+        room.reports.length = 0;
+        await startBridge(saved, [
+          invocationFor(mention, "running", { messageRecalled: recalled }),
+        ]);
+        expect(room.reports).toEqual([
+          expect.objectContaining({ messageId: mention.id, status: "completed" }),
+          expect.objectContaining({
+            messageId: mention.id,
+            usageOnly: true,
+            usage: expect.objectContaining({ inputTokens: 100 }),
+          }),
+        ]);
+        expect(room.sent).toHaveLength(0);
+        expect(responder.calls).toHaveLength(1);
+        expect((await store.load())?.undeliveredReports).toBeUndefined();
+      },
+    );
 
     it("does not start the model after the bridge exits during delivery", async () => {
       const mention = chat();

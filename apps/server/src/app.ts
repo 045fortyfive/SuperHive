@@ -7089,10 +7089,19 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   }
 
   function handleReport(
+    socket: WebSocket,
     agent: Participant,
     report: Extract<ClientEvent, { type: "invocation.report" }>,
   ): void {
     let invocation = database.getInvocationFor(report.messageId, agent.id);
+    if (report.usageOnly) {
+      // 重连只补这一笔账。即使原任务已落定或有人点了重试，也不碰状态和当前会话。
+      if (!invocation || !report.usageId || !report.usage) return;
+      const updated = database.recordUsage(invocation, report.usage, undefined, report);
+      send(socket, { type: "invocation.usage-recorded", usageId: report.usageId });
+      if (updated !== invocation) broadcastAll({ type: "invocation.updated", invocation: updated });
+      return;
+    }
     if (!invocation) {
       // 功能上线前的旧消息或补拉到的提及：仅为本房间、确实 @ 了该 Agent 的消息补建记录
       const message = database.getMessage(report.messageId);
@@ -7114,7 +7123,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     if (report.usage) {
       // 记账前先算好头像：记账后按名字查最近模型就已经是这一轮的了，比不出变化
       const avatarBefore = report.usage.model ? avatarOf(agent) : undefined;
-      invocation = database.recordUsage(invocation, report.usage);
+      invocation = database.recordUsage(invocation, report.usage, undefined, report);
+      if (report.usageId)
+        send(socket, { type: "invocation.usage-recorded", usageId: report.usageId });
       emitInvocation(invocation);
       // 成员列表里的上下文和缓存：只认更新的一轮（迟到的旧用量不覆盖）
       const context = contextFromUsage(report.usage);
@@ -11564,6 +11575,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           "approval",
           "ask",
           "approval-context",
+          "usage-ack",
           "session",
           "tools",
           "room.switch",
@@ -12202,7 +12214,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
             if (participant.type !== "agent") {
               throw new HiveError("FORBIDDEN", serverText("error.auth.agentsReportOnly"));
             }
-            handleReport(participant, event);
+            handleReport(socket, participant, event);
             return;
           }
           if (participant.type !== "human") {
@@ -12317,6 +12329,16 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         if (sent) {
           send(socket, { type: "message.created", message: sent });
           return;
+        }
+        // 仅约束 Bridge 自动交付的新回复。已入库的同编号回复即使后来撤回也要确认；
+        // 手动发言仍按 completeFromReply 的规则保留消息、停止后不再派发。
+        if (participant.type === "agent" && event.requireActiveParent && event.parentMessageId) {
+          const status = database.getInvocationFor(event.parentMessageId, participant.id)?.status;
+          if (status === "cancelling" || status === "cancelled")
+            throw new HiveError("REPLY_STOPPED", serverText("error.message.replyStopped"));
+          const parent = database.getMessage(event.parentMessageId);
+          if (parent?.roomId === participant.roomId && parent.deletedAt)
+            throw new HiveError("REPLY_RECALLED", serverText("error.message.replyRecalled"));
         }
         const attachmentIds = [...new Set(event.attachmentIds ?? [])];
         const claimed =

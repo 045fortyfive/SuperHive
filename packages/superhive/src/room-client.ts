@@ -1,5 +1,6 @@
 import type {
   AgentQuotaEvent,
+  AgentReplyEvent,
   ApprovalRequestEvent,
   ChatMessage,
   Invocation,
@@ -78,6 +79,7 @@ export type Snapshot = {
 
 export type RoomClientHandlers = {
   onSnapshot: (snapshot: Snapshot) => void | Promise<void>;
+  onUsageRecorded?: (usageId: string) => void;
   onMention: (
     message: ChatMessage,
     latestSeq: number,
@@ -134,6 +136,8 @@ export class RoomClient {
   /** 断线期间产生的状态回报，按消息只保留最新一条，重新加入房间后补发 */
   private readonly outbox = new Map<string, InvocationReport>();
   private joined = false;
+  private syncing: Promise<void> | undefined;
+  private serverConfirmsUsage = false;
   /** 旧版服务端的快照没有 invocations，也不认识 invocation.report，向它发送会触发错误 */
   private serverTracksInvocations = true;
   /** 服务端能接收执行过程（旧版服务端不认识这个事件，会回错误） */
@@ -363,15 +367,28 @@ export class RoomClient {
     return { messages: all, latestSeq };
   }
 
-  sendMessage(input: {
-    content: string;
-    clientMessageId: string;
-    parentMessageId: string;
-    attachmentIds?: string[];
-  }): Promise<ChatMessage> {
-    if (this.socket?.readyState !== WebSocket.OPEN) {
-      return Promise.reject(new Error("聊天室连接已断开，稍后将自动重试。"));
-    }
+  get supportsUsageReceipts(): boolean {
+    return this.serverConfirmsUsage;
+  }
+
+  /** TCP 已接通不代表已经恢复了撤回和停止状态。调用方在挑选回复对象之前也要等。 */
+  async waitForSnapshot(): Promise<void> {
+    const socket = this.socket;
+    const syncing = this.syncing;
+    if (this.joined && syncing) await syncing;
+    if (
+      !this.joined ||
+      socket !== this.socket ||
+      socket?.readyState !== WebSocket.OPEN ||
+      this.syncing !== syncing
+    )
+      throw new Error("聊天室连接尚未恢复，稍后将自动重试。");
+  }
+
+  async sendMessage(
+    input: Omit<AgentReplyEvent, "type" | "requireActiveParent">,
+  ): Promise<ChatMessage> {
+    await this.waitForSnapshot();
     const promise = new Promise<ChatMessage>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(input.clientMessageId);
@@ -379,7 +396,11 @@ export class RoomClient {
       }, 15_000);
       this.pending.set(input.clientMessageId, { resolve, reject, timer });
     });
-    this.sendRaw({ type: "message.send", ...input });
+    this.sendRaw({
+      type: "message.send",
+      ...input,
+      requireActiveParent: true,
+    } satisfies AgentReplyEvent);
     return promise;
   }
 
@@ -410,6 +431,7 @@ export class RoomClient {
     socket.on("close", () => {
       const wasJoined = this.joined;
       this.joined = false;
+      this.syncing = undefined;
       if (wasJoined) this.handlers.onConnectionChange?.(false);
       if (this.stopped) return;
       for (const [clientMessageId, pending] of this.pending) {
@@ -434,6 +456,7 @@ export class RoomClient {
       if (!this.joined) this.handlers.onConnectionChange?.(true);
       this.joined = true;
       this.serverTracksInvocations = Array.isArray(event.invocations);
+      this.serverConfirmsUsage = event.features?.includes("usage-ack") === true;
       this.serverAcceptsTrace = event.features?.includes("trace") === true;
       this.serverAcceptsApproval = event.features?.includes("approval") === true;
       this.serverAcceptsAsk = event.features?.includes("ask") === true;
@@ -459,7 +482,7 @@ export class RoomClient {
       // 补拉漏掉的消息要再请求服务端：服务端正好重启时会失败。不能让这个 Promise 无人接住
       // （Node 会把整个 Agent 进程崩掉，正在干的活全变成「结果未知」）；断开连接，重连后拿新快照再补一次
       const socket = this.socket;
-      void Promise.resolve()
+      this.syncing = Promise.resolve()
         .then(() =>
           this.handlers.onSnapshot({
             self: event.self,
@@ -473,6 +496,10 @@ export class RoomClient {
           this.handlers.onError(error instanceof Error ? error : new Error(String(error)));
           if (!this.stopped && socket === this.socket) socket?.terminate();
         });
+      return;
+    }
+    if (event.type === "invocation.usage-recorded") {
+      this.handlers.onUsageRecorded?.(event.usageId);
       return;
     }
     if (event.type === "agent.mentioned") {

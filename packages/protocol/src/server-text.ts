@@ -2139,6 +2139,14 @@ export const serverTexts = {
     zh: "这个房间里没有这条消息。",
     en: "There's no such message in this room.",
   },
+  "error.message.replyStopped": {
+    zh: "任务已请求停止，未发送回复。",
+    en: "A stop was requested for this task. The reply was not sent.",
+  },
+  "error.message.replyRecalled": {
+    zh: "原消息已撤回，未发送回复。",
+    en: "The original message was unsent. The reply was not sent.",
+  },
   "error.message.parentMissing": {
     zh: "这个房间里没有要回复的那条消息。",
     en: "The message you're replying to isn't in this room.",

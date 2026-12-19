@@ -1352,6 +1352,58 @@ describe("invocation lifecycle, budgets, whiteboard and inbox", () => {
     expect(changed.type === "presence.changed" && changed.participant.avatar).toBe("kimi");
   });
 
+  it("acknowledges missing usage once without replaying the task or replacing a later turn", async () => {
+    const { app, join } = await startRoom();
+    const { peer: alice } = await join("Alice", "human");
+    const { peer: agent } = await join("helper", "agent");
+    alice.send({ type: "message.send", clientMessageId: "task", content: "@helper 看一下" });
+    const queued = invocationOf(await alice.next((event) => event.type === "invocation.updated"));
+    const messageId = queued.messageId;
+    const usage = {
+      inputTokens: 200,
+      cacheWriteTokens: 0,
+      cacheReadTokens: 0,
+      outputTokens: 5,
+      requests: 1,
+      peakContextTokens: 200,
+      peakCacheWriteTokens: 0,
+    };
+    const report = async (usageId: string, inputTokens: number, usageOnly = false) => {
+      agent.send({
+        type: "invocation.report",
+        messageId,
+        status: usageOnly ? "received" : "completed",
+        usageId,
+        usageOnly,
+        usage: { ...usage, inputTokens },
+      });
+      await agent.next(
+        (event) => event.type === "invocation.usage-recorded" && event.usageId === usageId,
+      );
+    };
+    const latest = randomUUID(),
+      earlier = randomUUID();
+    await report(latest, 200);
+    await alice.next(
+      (event) => event.type === "invocation.updated" && event.invocation.status === "completed",
+    );
+    // 两个回合都没有 firstRequestAt。重复的回执和迟到的准备回合都不能覆盖执行回合。
+    await report(latest, 999, true);
+    await report(earlier, 100, true);
+    await report(earlier, 100, true);
+    const summary = await app.inject({
+      method: "GET",
+      url: "/api/rooms/general/usage?days=1",
+      headers: { authorization: "Bearer test-token" },
+    });
+    expect(summary.json().totals).toMatchObject({ turns: 2, inputTokens: 300 });
+    const { snapshot } = await join("Bob", "human");
+    expect(snapshot.type === "room.snapshot" && snapshot.invocations).toContainEqual(
+      expect.objectContaining({ messageId, status: "completed", usage }),
+    );
+    expect(alice.drain((event) => event.type === "invocation.usage-recorded")).toHaveLength(0);
+  });
+
   it("records a turn's usage even after the invocation finished and summarizes it per agent and day", async () => {
     const { app, join } = await startRoom();
     const { peer: alice } = await join("Alice", "human");
@@ -1689,6 +1741,84 @@ describe("invocation lifecycle, budgets, whiteboard and inbox", () => {
         200,
       ),
     ).rejects.toThrow();
+  });
+
+  it.each(["withdraw", "cancelling", "cancelled"])(
+    "rejects new automatic replies after %s before insertion",
+    async (action) => {
+      const { join } = await startRoom();
+      const { peer: alice } = await join("Alice", "human");
+      const { peer: agent } = await join("helper", "agent");
+      alice.send({ type: "message.send", clientMessageId: "start", content: "@helper 写一下" });
+      const queued = invocationOf(await alice.next((event) => event.type === "invocation.updated"));
+      const messageId = queued.messageId;
+      agent.send({ type: "invocation.report", messageId, status: "running" });
+      await alice.next(
+        (event) => event.type === "invocation.updated" && event.invocation.status === "running",
+      );
+      if (action === "withdraw") {
+        alice.send({ type: "message.delete", messageId });
+        await alice.next((event) => event.type === "message.deleted");
+      } else {
+        alice.send({ type: "invocation.cancel", invocationId: queued.id });
+        await agent.next((event) => event.type === "agent.cancel");
+        if (action === "cancelled") {
+          agent.send({ type: "invocation.report", messageId, status: "cancelled" });
+          await alice.next(
+            (event) =>
+              event.type === "invocation.updated" && event.invocation.status === "cancelled",
+          );
+        }
+      }
+      agent.send({
+        type: "message.send",
+        clientMessageId: "late",
+        content: "不应送达",
+        parentMessageId: messageId,
+        requireActiveParent: true,
+      });
+      expect(await agent.next((event) => event.type === "error")).toMatchObject({
+        code: action === "withdraw" ? "REPLY_RECALLED" : "REPLY_STOPPED",
+        clientMessageId: "late",
+      });
+      const { snapshot } = await join("Bob", "human");
+      expect(
+        snapshot.type === "room.snapshot" &&
+          snapshot.messages.some((m) => m.clientMessageId === "late"),
+      ).toBe(false);
+    },
+  );
+
+  it("acknowledges an already delivered automatic reply even after recall", async () => {
+    const { join } = await startRoom();
+    const { peer: alice } = await join("Alice", "human");
+    const { peer: agent } = await join("helper", "agent");
+    alice.send({ type: "message.send", clientMessageId: "start", content: "@helper 写一下" });
+    const { messageId } = invocationOf(
+      await alice.next((event) => event.type === "invocation.updated"),
+    );
+    const input = {
+      type: "message.send",
+      clientMessageId: "reply",
+      content: "已送达",
+      parentMessageId: messageId,
+      requireActiveParent: true,
+    };
+    const ack = () =>
+      agent.next(
+        (event) => event.type === "message.created" && event.message.clientMessageId === "reply",
+      );
+    agent.send(input);
+    const original = await ack();
+    alice.send({ type: "message.delete", messageId });
+    await agent.next((event) => event.type === "message.deleted");
+    agent.send(input);
+    expect(await ack()).toEqual(original);
+    expect(
+      alice.drain(
+        (event) => event.type === "message.created" && event.message.clientMessageId === "reply",
+      ),
+    ).toHaveLength(1);
   });
 
   it("does not dispatch mentions from a reply that arrives after a stop request", async () => {

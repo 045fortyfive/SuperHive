@@ -108,6 +108,72 @@ describe("RoomClient", () => {
     1_000,
   );
 
+  it("holds delivery until the snapshot is applied, and recognizes a private usage receipt", async () => {
+    server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await waitFor<void>((resolve) => server!.on("listening", () => resolve()));
+    const port = (server.address() as AddressInfo).port;
+    let release!: () => void;
+    const sync = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const recorded = vi.fn();
+    const sent = vi.fn();
+    const connected = waitFor<WebSocket>((resolve) => {
+      server!.on("connection", (socket) =>
+        socket.on("message", (raw) => {
+          const event = JSON.parse(raw.toString());
+          if (event.type === "participant.join") resolve(socket);
+          if (event.type === "message.send") {
+            sent(event);
+            socket.send(JSON.stringify({ type: "invocation.usage-recorded", usageId: "turn" }));
+            socket.send(JSON.stringify({ type: "message.created", message: event }));
+          }
+        }),
+      );
+    });
+    const syncing = waitFor<void>((resolve) => {
+      client = new RoomClient(
+        { serverUrl: `http://127.0.0.1:${port}`, roomId: "general", username: "a", token: "t" },
+        {
+          onSnapshot: () => {
+            resolve();
+            return sync;
+          },
+          onMention: () => undefined,
+          onError: () => undefined,
+          onUsageRecorded: recorded,
+        },
+      );
+      client.start();
+    });
+    const socket = await connected;
+    const reply = { content: "ok", clientMessageId: "reply", parentMessageId: "parent" };
+    await expect(client!.sendMessage(reply)).rejects.toThrow("聊天室连接");
+    socket.send(
+      JSON.stringify({
+        type: "room.snapshot",
+        self: { id: "self" },
+        participants: [],
+        messages: [],
+        latestSeq: 0,
+        features: ["usage-ack"],
+      }),
+    );
+    await syncing;
+    const delivery = client!.sendMessage(reply);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(sent).not.toHaveBeenCalled();
+    release();
+    await expect(delivery).resolves.toMatchObject(reply);
+    expect(sent).toHaveBeenCalledExactlyOnceWith({
+      type: "message.send",
+      ...reply,
+      requireActiveParent: true,
+    });
+    expect(client!.supportsUsageReceipts).toBe(true);
+    expect(recorded).toHaveBeenCalledExactlyOnceWith("turn");
+  });
+
   it("only rejects the matching pending reply and forwards the server's retry delay", async () => {
     server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
     await waitFor<void>((resolve) => server!.on("listening", () => resolve()));
@@ -758,7 +824,7 @@ describe("RoomClient with an older server", () => {
     await secondJoin;
     await new Promise((resolve) => setTimeout(resolve, 50));
     const afterReconnect = received.slice(
-      received.findLastIndex((event) => event.type === "participant.join"),
+      received.map((event) => event.type).lastIndexOf("participant.join"),
     );
     expect(afterReconnect.some((event) => event.type === "agent.session")).toBe(false);
     // 新会话开始后照常报
@@ -825,7 +891,7 @@ describe("RoomClient with an older server", () => {
     await secondJoin;
     await new Promise((resolve) => setTimeout(resolve, 50));
     const afterReconnect = received.slice(
-      received.findLastIndex((event) => event.type === "participant.join"),
+      received.map((event) => event.type).lastIndexOf("participant.join"),
     );
     expect(
       afterReconnect.filter((event) =>
@@ -896,16 +962,17 @@ describe("RoomClient with an older server", () => {
   const startClient = async () => {
     await waitFor<void>((resolve) => server!.on("listening", () => resolve()));
     const port = (server!.address() as AddressInfo).port;
-    client = new RoomClient(
+    const room = new RoomClient(
       { serverUrl: `http://127.0.0.1:${port}`, roomId: "general", username: "a", token: "t" },
       { onSnapshot: () => undefined, onMention: () => undefined, onError: () => undefined },
     );
-    client.start();
+    room.start();
+    return room;
   };
 
   it("连着的时候生效、恰好断了：生效通知重连后补发一次，再断一次不重复", async () => {
     const { received, joining, afterJoin } = snapshotServer([]);
-    await startClient();
+    client = await startClient();
     await joining(1);
     client.reportSession("sess-1", "/repo");
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -937,7 +1004,7 @@ describe("RoomClient with an older server", () => {
   it("刚重连、还没拿到快照的那一段不发生效通知：这次加入要是被拒，发出去就白发了", async () => {
     // 第 2 次加入不给快照（被拒），第 3 次才成
     const { received, joining, afterJoin } = snapshotServer([2]);
-    await startClient();
+    client = await startClient();
     await joining(1);
     for (const connection of server!.clients) connection.terminate();
     await waitSocket(3 /* CLOSED */);
@@ -1063,7 +1130,7 @@ describe("RoomClient with an older server", () => {
     await secondJoin;
     await new Promise((resolve) => setTimeout(resolve, 50));
     const afterReconnect = received.slice(
-      received.findLastIndex((e) => e.type === "participant.join"),
+      received.map((event) => event.type).lastIndexOf("participant.join"),
     );
     expect(afterReconnect).toContainEqual({ type: "agent.typing", active: true });
   });

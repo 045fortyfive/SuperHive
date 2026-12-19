@@ -247,6 +247,7 @@ type ActiveBatch = {
     session: "new" | "resumed";
     observed?: AgentUsage;
     usage?: AgentUsage;
+    usageId?: string;
     reported?: boolean;
     /** 这一轮传给运行时的思考强度；运行时说当前模型不支持时清掉 */
     effort?: string;
@@ -506,6 +507,16 @@ export class AgentBridge {
       },
       {
         onSnapshot: (snapshot) => this.onSnapshot(snapshot),
+        onUsageRecorded: (usageId) => {
+          const pending = this.state.pendingUsage;
+          if (!pending?.[usageId]) return;
+          delete pending[usageId];
+          if (!Object.keys(pending).length) delete this.state.pendingUsage;
+          // 即使清理前进程退出，服务端也按同一个回合编号去重。
+          void this.store
+            .save(this.state)
+            .catch(() => this.log("[hive] 用量确认未保存，重连时将再次核对。"));
+        },
         onMention: (
           message,
           _latestSeq,
@@ -693,16 +704,32 @@ export class AgentBridge {
    */
   private deliverSaved(snapshot: Snapshot): void {
     const saved = this.state.undeliveredReports;
-    if (!saved) return;
+    if (!saved && !this.state.pendingUsage) return;
     delete this.state.undeliveredReports;
     const open = new Map<string, Invocation>();
     for (const invocation of snapshot.invocations ?? [])
       if (invocation.agentId === this.ownParticipantId) open.set(invocation.messageId, invocation);
-    for (const report of Object.values(saved)) {
+    for (const report of Object.values(saved ?? {})) {
       const invocation = open.get(report.messageId);
       if (!invocation || invocation.resolution) continue;
       if (!["running", "cancelling", "timed_out"].includes(invocation.status)) continue;
       this.room.report(report);
+    }
+    if (!this.room.supportsUsageReceipts) return;
+    for (const [usageId, { messageId, usage }] of Object.entries(this.state.pendingUsage ?? {})) {
+      // 当前交付还在进行，会随最终状态上报，不能提前把结局记成成功。
+      if (this.active?.turn?.usageId === usageId && !this.active.turn.reported) continue;
+      const invocation = open.get(messageId);
+      // 回执到达前退出，但原回复实际已入库。重试后的状态不代表上次的结果。
+      const confirmed = invocation?.attempts === 1 && invocation.status === "completed";
+      this.room.report({
+        messageId,
+        usageId,
+        usageOnly: true,
+        status: "received",
+        usage:
+          confirmed && usage.outcome === "uncertain" ? { ...usage, outcome: "completed" } : usage,
+      });
     }
   }
 
@@ -713,6 +740,9 @@ export class AgentBridge {
   private async recoverInterruptedExecution(): Promise<void> {
     const inflight = this.state.inflight;
     if (!inflight) return;
+    const interrupted =
+      inflight.deliveryUsageId && this.state.pendingUsage?.[inflight.deliveryUsageId];
+    if (interrupted) interrupted.usage.outcome = "uncertain";
     // 接着做时回到原来那一道（服务端快照里的 laneKey 到了也会是同一个）
     if (inflight.laneKey)
       for (const messageId of inflight.messageIds) this.laneKeys.set(messageId, inflight.laneKey);
@@ -913,12 +943,25 @@ export class AgentBridge {
       return;
     }
     const known = new Map<string, Invocation>();
+    const stopping: string[] = [];
     for (const invocation of snapshot.invocations ?? []) {
       if (invocation.agentId !== this.ownParticipantId) continue;
       known.set(invocation.messageId, invocation);
+      // 调用快照包含仍在执行的老任务，即使触发消息已经滚出了最近消息列表。
+      if (invocation.messageRecalled) this.onRecalled(invocation.messageId);
+      if (
+        (invocation.status === "cancelling" || invocation.status === "cancelled") &&
+        this.isLocal(invocation.messageId)
+      )
+        stopping.push(invocation.messageId);
       if (invocation.laneKey) this.laneKeys.set(invocation.messageId, invocation.laneKey);
     }
+    for (const id of stopping) {
+      if (!this.active?.cancelled.has(id)) this.cancel(id, stopping);
+    }
+    for (const message of snapshot.messages) if (message.deletedAt) this.onRecalled(message.id);
     const missed = await this.room.fetchMessages(this.state.lastProcessedSeq);
+    for (const message of missed.messages) if (message.deletedAt) this.onRecalled(message.id);
     // 先把上次进程退出时可以安全重跑的排回队里：它们算作本地在办，下面就不会被当成「已不在进行」
     await this.resumeCrashedMentions(known, missed.messages, snapshot);
     for (const message of missed.messages) {
@@ -1792,6 +1835,7 @@ export class AgentBridge {
       if (this.recalled.delete(message.id)) {
         this.log(`[hive] #${message.seq} 已被发送者撤回，跳过处理`);
         this.rememberProcessed(message.id);
+        this.room.report({ messageId: message.id, status: "cancelled" });
       }
     }
     const messages = initial.filter((message) => !skipped.includes(message));
@@ -1968,7 +2012,6 @@ export class AgentBridge {
       let continueHere = false;
       let reply: AgentReply;
       let prompt: PreparedPrompt;
-      let usage: AgentUsage | undefined;
       while (true) {
         const built = await this.buildPrompt(
           this.applyTopicBoundary(context.messages),
@@ -2059,6 +2102,7 @@ export class AgentBridge {
         // 只有显式交接到任务目录，才会从已返回的回合开始下一次调用。
         if (this.state.inflight.delivering) {
           delete this.state.inflight.delivering;
+          delete this.state.inflight.deliveryUsageId;
           await this.store.save(this.state);
           delivering = false;
         }
@@ -2255,7 +2299,14 @@ export class AgentBridge {
         delivering = true;
         flushPendingTrace();
         if (reply.usage) turn.observed = reply.usage;
-        usage = this.settleUsage(active, "completed", reply);
+        const usage = this.settleUsage(active, "completed", reply);
+        if (usage && this.room.supportsUsageReceipts) {
+          // 每次 Provider 返回都单独入队。合批只由第一条触发消息记账，撤回或停止不改变归属。
+          const usageId = randomUUID();
+          turn.usageId = usageId;
+          this.state.inflight.deliveryUsageId = usageId;
+          (this.state.pendingUsage ??= {})[usageId] = { messageId: active.messages[0]!.id, usage };
+        }
         if (reply.threadId) this.state.threadId = reply.threadId;
         this.noteSessionLength(prompt.text, reply, turn.compactWindow);
         this.reportSession();
@@ -2265,7 +2316,7 @@ export class AgentBridge {
           this.state.compactedSinceFull = true;
           this.log("[hive] 这一轮压缩过上下文，下一轮重发完整的成员列表和白板");
         }
-        // 模型已返回。复核目录、上传附件、发送期间崩溃也不能自动重跑。只记录阶段，不存正文和附件。
+        // 模型已返回。复核目录、上传附件、发送期间崩溃也不能自动重跑。不存正文和附件。
         this.state.inflight.delivering = true;
         await this.store.save(this.state);
         // settled：这一轮已经跑完，合并的消息里有的中途结束了（提问被人先回答、被停止）也照常复核
@@ -2304,6 +2355,12 @@ export class AgentBridge {
           if (worktreeRequested && !continueHere && !handoff && !active.controller.signal.aborted) {
             worktreeRequested = false;
             continueHere = true;
+            if (usage)
+              this.room.report({
+                messageId: active.messages[0]!.id,
+                status: "running",
+                ...this.usageReport(active),
+              });
             continue;
           }
           break;
@@ -2343,7 +2400,10 @@ export class AgentBridge {
       // 结果已经出来了：之后与 Server 的往来如果赶上它重启，等它回来再交，不把整轮重跑
       const messagesAfterReply = await this.whenOnline(
         "补拉回复前后的消息",
-        () => this.room.fetchMessages(context.latestSeq),
+        async () => {
+          await this.room.waitForSnapshot?.();
+          return this.room.fetchMessages(context.latestSeq);
+        },
         { signal: active.controller.signal },
       );
       // 经 hive_invoke 发出的委派、hive_ask_human 提的问题只是中间动作，服务端代发的回执（子任务、定时任务说明）
@@ -2400,15 +2460,28 @@ export class AgentBridge {
         const sent = await this.whenOnline(
           "发送回复",
           async () => {
-            // 等待期间原消息可能已撤回或停止。合批时只挂到仍在执行的那条。
-            const live = liveMessages();
-            if (!live.length) return;
-            return this.room.sendMessage({
-              content,
-              ...(attachmentIds.length ? { attachmentIds } : {}),
-              clientMessageId: `agent-reply-${executionId}`,
-              parentMessageId: pickReplyParent(live).id,
-            });
+            for (;;) {
+              // 等待期间原消息可能已撤回或停止。同步后再选，合批时只挂到仍在执行的那条。
+              await this.room.waitForSnapshot?.();
+              if (active.controller.signal.aborted) throw new AgentCancelledError();
+              const live = liveMessages();
+              if (!live.length) return;
+              const parentMessageId = pickReplyParent(live).id;
+              try {
+                return await this.room.sendMessage({
+                  content,
+                  ...(attachmentIds.length ? { attachmentIds } : {}),
+                  clientMessageId: `agent-reply-${executionId}`,
+                  parentMessageId,
+                });
+              } catch (error) {
+                // 选好到入库之间又有人操作。服务端明确没有写入才可换目标，每次排除一条。
+                if (!(error instanceof RoomClientError)) throw error;
+                if (error.code === "REPLY_RECALLED") this.onRecalled(parentMessageId);
+                else if (error.code === "REPLY_STOPPED") this.cancel(parentMessageId);
+                else throw error;
+              }
+            }
           },
           {
             signal: active.controller.signal,
@@ -2427,12 +2500,10 @@ export class AgentBridge {
           );
         }
       }
-      const live = liveMessages();
       const resumedFor = new Map(
         active.messages.map((message) => [message.id, this.state.crashResumes?.[message.id] ?? 0]),
       );
       for (const message of active.messages) {
-        this.recalled.delete(message.id);
         this.rememberProcessed(message.id);
       }
       this.state.lastProcessedSeq = Math.max(
@@ -2442,20 +2513,6 @@ export class AgentBridge {
         ...active.messages.map((message) => message.seq),
       );
       delete this.state.inflight;
-      // 先持久化"已处理"，再对外宣告完成：两步之间崩溃时宁可漏报，也不重复执行
-      await this.store.save(this.state);
-      const stopped = active.messages.filter((message) => active.cancelled.has(message.id));
-      for (const [index, message] of stopped.entries()) {
-        this.room.report({
-          messageId: message.id,
-          status: "cancelled",
-          ...said(bridgeText("bridge.stoppedNoReply")),
-          // 触发消息全停了也照样花了钱：用量记到第一条上
-          ...(usage && live.length === 0 && index === 0 ? this.usageReport(active) : {}),
-        });
-      }
-      // 一轮合并处理多条消息时，用量只随第一条上报，避免按消息重复计费
-      const [usageCarrier, ...others] = live;
       // 中断后自动恢复过的：完成说明里写明恢复了几次，事后也看得出来
       const doneDetail = (messageId: string) => {
         const count = resumedFor.get(messageId) ?? 0;
@@ -2466,21 +2523,24 @@ export class AgentBridge {
           }),
         );
       };
-      if (usageCarrier) {
-        this.room.report({
-          messageId: usageCarrier.id,
+      // 只撤回、静默完成和合批里未被回复的消息，服务端不能靠公开回复推断其终态。
+      // 把待报终态和“已处理”写进同一份磁盘快照。当前进程正常发送时仍以最新的停止状态为准。
+      const terminal = (messageId: string): Omit<InvocationReport, "type"> => ({
+        messageId,
+        ...(this.deliveryOverride(active, messageId) ?? {
           status: "completed",
           ...(replyMessageId ? { replyMessageId } : {}),
-          ...doneDetail(usageCarrier.id),
+          ...doneDetail(messageId),
+        }),
+      });
+      await this.store.save({
+        ...this.state,
+        undeliveredReports: Object.fromEntries(active.messages.map(({ id }) => [id, terminal(id)])),
+      });
+      for (const message of active.messages) {
+        this.room.report({
+          ...terminal(message.id),
           ...this.usageReport(active),
-        });
-      }
-      for (const message of others) {
-        this.room.report({
-          messageId: message.id,
-          status: "completed",
-          ...(replyMessageId ? { replyMessageId } : {}),
-          ...doneDetail(message.id),
         });
       }
       this.log(
@@ -2501,8 +2561,9 @@ export class AgentBridge {
               { settled: true, cause: error },
             )
           : error;
-      await this.handleBatchError(active, failure);
+      await this.handleBatchError(active, failure, delivering);
     } finally {
+      if (delivering) for (const message of active.messages) this.recalled.delete(message.id);
       active.accepting = false;
       stopWatchingRuntime();
       if (heartbeat) clearInterval(heartbeat);
@@ -2584,7 +2645,7 @@ export class AgentBridge {
     if (!turn?.observed) return undefined;
     // 已补全过（例如成功后发送回复时才出错）：只更新结局，基线不再推进
     if (turn.usage) {
-      if (!turn.reported) turn.usage = { ...turn.usage, outcome };
+      if (!turn.reported) turn.usage.outcome = outcome;
       return turn.usage;
     }
     const raw = turn.observed;
@@ -2652,11 +2713,11 @@ export class AgentBridge {
   }
 
   /** 随一次上报带上本轮用量；同一轮只带一次，避免按消息重复计费 */
-  private usageReport(active: ActiveBatch): { usage?: AgentUsage } {
+  private usageReport(active: ActiveBatch): Pick<InvocationReport, "usage" | "usageId"> {
     const usage = active.turn?.usage;
     if (!usage || active.turn?.reported) return {};
     active.turn!.reported = true;
-    return { usage };
+    return { usage, ...(active.turn!.usageId ? { usageId: active.turn!.usageId } : {}) };
   }
 
   /** 等人批的权限申请：requestId → 收到决定时的回调 */
@@ -2777,7 +2838,20 @@ export class AgentBridge {
     });
   }
 
-  private async handleBatchError(active: ActiveBatch, error: unknown): Promise<void> {
+  /** 已执行完的合批里，停止和只撤回的消息分别结算，不继承其余消息的投递结果。 */
+  private deliveryOverride(active: ActiveBatch, id: string) {
+    if (active.cancelled.has(id))
+      return { status: "cancelled" as const, ...said(bridgeText("bridge.stoppedNoReply")) };
+    if (this.recalled.has(id))
+      return { status: "completed" as const, ...said(bridgeText("bridge.noReply")) };
+    return undefined;
+  }
+
+  private async handleBatchError(
+    active: ActiveBatch,
+    error: unknown,
+    delivering = false,
+  ): Promise<void> {
     const turnThread = this.state.inflight?.threadId;
     if (error instanceof AgentUpstreamError && error.executed) active.toolUsed = true;
     if (active.toolUsed || active.mutated) {
@@ -2796,6 +2870,16 @@ export class AgentBridge {
       );
     }
     delete this.state.inflight;
+    // 用量随第一条消息的上报发出
+    const withUsage = (
+      messages: ChatMessage[],
+      report: Omit<InvocationReport, "type" | "messageId">,
+    ) => {
+      for (const message of messages) {
+        const result = delivering ? (this.deliveryOverride(active, message.id) ?? report) : report;
+        this.room.report({ messageId: message.id, ...result, ...this.usageReport(active) });
+      }
+    };
     if (
       error instanceof TaskWorkspaceRemovedError &&
       !isCancelled(error, active.controller.signal)
@@ -2803,10 +2887,9 @@ export class AgentBridge {
       this.settleUsage(active, "completed");
       for (const message of active.messages) this.rememberProcessed(message.id);
       await this.store.save(this.state);
-      this.reportAll(active.messages, {
+      withUsage(active.messages, {
         status: "completed",
         ...said(bridgeText("bridge.worktreeCleaned", { path: error.path })),
-        ...this.usageReport(active),
       });
       return;
     }
@@ -2832,15 +2915,6 @@ export class AgentBridge {
           ? "cancelled"
           : "failed";
     this.settleUsage(active, outcome);
-    // 用量随第一条消息的上报发出
-    const withUsage = (
-      messages: ChatMessage[],
-      report: Omit<InvocationReport, "type" | "messageId">,
-    ) => {
-      for (const message of messages) {
-        this.room.report({ messageId: message.id, ...report, ...this.usageReport(active) });
-      }
-    };
     if (error instanceof AgentExecutionUncertainError) {
       // 人之后点「继续」要接上的是这一轮的会话：它可能是这一轮新开的，正常结束前还没写进 state
       if (turnThread) this.state.threadId = turnThread;
