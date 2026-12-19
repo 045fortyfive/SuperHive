@@ -21,17 +21,10 @@
   --hl-display:
     "SF Pro Display", -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", "PingFang SC",
     "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
-  --hl-paper: #292322;
-  --hl-ink: #fff5df;
-  --hl-trail: #f2bc66;
-  --hl-feelers: #edb870;
-  --hl-shadow-ink: #191514;
-  --hl-outline: #170f0d;
-  --hl-highlight: #ffcb45;
   --hl-pad: clamp(1.25rem, 5vw, 4rem);
   --hl-max: 76rem;
 
-  --sl-color-bg-nav: color-mix(in srgb, var(--hl-paper) 92%, transparent);
+  --sl-color-bg-nav: color-mix(in srgb, var(--hl-bg) 92%, transparent);
   --sl-color-hairline-shade: var(--hl-line);
   background: var(--hl-bg);
   color-scheme: dark;
@@ -41,12 +34,6 @@
   --hl-surface: #ffffff;
   --hl-raised: var(--sl-color-gray-6);
   --hl-ok: #22704a;
-  --hl-paper: #fff8e7;
-  --hl-ink: #39251f;
-  --hl-trail: #a5612c;
-  --hl-feelers: #39251f;
-  --hl-shadow-ink: #f2d392;
-  --hl-outline: var(--hl-ink);
   --hl-hive-grid: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='98'%3E%3Cpath d='M28 66 0 50V16L28 0l28 16v34L28 66Zm0 0v32' fill='none' stroke='%230b0f17' stroke-opacity='.06'/%3E%3C/svg%3E");
   color-scheme: light;
 }
@@ -236,145 +223,126 @@
 
 .hl-hero {
   position: relative;
-  padding: clamp(2rem, 5vw, 5rem) var(--hl-pad) clamp(3rem, 8vh, 6rem);
   isolation: isolate;
+  padding: clamp(2.25rem, 6svh, 4rem) var(--hl-pad) clamp(3rem, 8vh, 6rem);
+  text-align: center;
 }
 
-/* 暖色纸面延伸到窗口后方，正文和交互演示仍用站点原色。 */
+/* 和协作演示的画布用同一层点阵，向窗口和页边渐隐。 */
 .hl-hero::before {
   content: "";
   position: absolute;
   z-index: -1;
   inset: 0 0 32%;
-  border-radius: 0 0 50% 50% / 0 0 12% 12%;
-  background: var(--hl-paper);
-}
-
-.hl-welcome {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  align-items: center;
-  gap: 2vw;
-  max-width: 76rem;
-  margin-inline: auto;
-}
-
-.hl-studio {
-  width: 100%;
+  background: radial-gradient(circle, var(--hl-line-strong) 0.8px, transparent 1.1px) center / 24px
+    24px;
+  mask-image: radial-gradient(ellipse 63% 66% at 50% 23%, #000, transparent);
   pointer-events: none;
 }
 
-.hl-studio > :not([hidden]) {
-  display: block;
-  width: 100%;
-  height: auto;
-  background: transparent;
+.hl-hero-copy {
+  max-width: 64rem;
+  margin-inline: auto;
 }
 
 .hl-eyebrow {
   display: inline-flex;
   align-items: center;
-  gap: 0.55rem;
+  gap: 0.65rem;
   color: var(--hl-muted);
-  font-size: 0.875rem;
-  font-weight: 550;
+  font: 500 0.78rem/1.4 var(--hl-mono);
 }
 
 .hl-eyebrow-dot {
-  width: 0.85rem;
-  height: 1rem;
-  background: var(--docs-honey);
-  clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%);
+  width: 0.46rem;
+  height: 0.46rem;
+  border-radius: 50%;
+  background: var(--hl-ok);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--hl-ok) 14%, transparent);
 }
 
 .hl-hero h1 {
-  margin-top: 1.35rem;
-  font-family: ui-rounded, var(--hl-display);
-  font-size: min(3.75vw, 3.3rem);
-  font-weight: 850;
-  line-height: 1.12;
-  letter-spacing: -0.038em;
-  color: var(--hl-ink);
+  margin-top: 1.4rem;
+  font: 750 clamp(2rem, 6.25vw, 5.15rem) / 1.08 var(--hl-display);
+  letter-spacing: -0.045em;
   text-wrap: balance;
 }
 
 :lang(zh-CN) .hl-hero h1 {
-  font-size: min(4.65vw, 4rem);
-  letter-spacing: -0.035em;
-  line-height: 1.22;
+  line-height: 1.15;
+  letter-spacing: -0.025em;
 }
 
-.hl-hero h1 > span {
+.hl-hero .hl-lead {
   display: block;
-  width: fit-content;
+  font-weight: 400;
+  font-size: 0.89em;
+  color: color-mix(in srgb, var(--hl-text) 74%, var(--hl-bg));
 }
 
-.hl-title,
-.hl-agents .hl-lead {
+.hl-title {
   position: relative;
+  display: inline-block;
+  padding-block: 0.04em;
 }
 
-.hl-title::after,
-.hl-agents .hl-lead::after {
-  content: "";
+/* 只在能裁剪文字时使用明暗变化。浅色模式下高光依然是深灰色。 */
+@supports (background-clip: text) {
+  @media (forced-colors: none) {
+    .hl-title {
+      background: linear-gradient(
+          108deg,
+          var(--hl-text) 32%,
+          color-mix(in srgb, var(--hl-text) 72%, var(--hl-bg)) 48%,
+          var(--hl-text) 65%
+        )
+        54% 0 / 190% 100%;
+      background-clip: text;
+      color: transparent;
+    }
+  }
+}
+
+.hl-caret {
   position: absolute;
-  inset: 97% 4% auto 37%;
-  height: 0.16em;
-  background: var(--hl-highlight);
-  border-radius: 80% 65% 30% 45%;
-  transform: rotate(-1.8deg);
+  inset-inline-start: calc(100% + 0.08em);
+  bottom: 0.18em;
+  height: 0.8em;
+  width: 0.055em;
+  border-radius: 0.02em;
+  background: var(--hl-ok);
 }
 
-.hl-lead {
-  color: var(--hl-text);
-}
-
-.hl-hero .hl-lead,
-.hl-agents .hl-lead {
-  color: inherit;
+/* 全角句号占一格，利用后半格放光标，不改变标题的换行位置。 */
+:lang(zh-CN) .hl-caret {
+  inset-inline-start: calc(100% - 0.42em);
 }
 
 .hl-intro {
-  max-width: 30em;
-  margin-top: 1.75rem;
+  max-width: 42rem;
+  margin: 1.1rem auto 0;
   color: var(--hl-muted);
   font-size: clamp(1rem, 1.4vw, 1.15rem);
-  line-height: 1.7;
+  line-height: 1.65;
   text-wrap: balance;
-  word-break: keep-all;
-  overflow-wrap: anywhere;
 }
 
 .hl-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.9rem;
+  gap: 0.75rem;
   align-items: center;
-  margin-top: 1.75rem;
-}
-
-.hl-hero-copy {
-  --hl-btn-bg: var(--hl-highlight);
-  --hl-btn-text: #39251f;
-  --docs-button-hover: #ffdb75;
+  justify-content: center;
+  margin-top: 1.65rem;
 }
 
 .hl-actions .hl-btn {
-  border: 2px solid var(--hl-outline);
-  box-shadow: 0 3px 0 var(--hl-outline);
-  font-weight: 700;
-  min-height: 3.1rem;
   justify-content: center;
+  min-height: 3rem;
 }
 
 .hl-actions .hl-btn:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 5px 0 var(--hl-outline);
-}
-
-.hl-actions .hl-btn:active {
-  transform: translateY(3px);
-  box-shadow: none;
+  transform: translateY(-1px);
 }
 
 .hl-btn {
@@ -403,8 +371,13 @@
 }
 
 .hl-actions .hl-btn-ghost {
-  background: #fffdf6;
-  color: var(--hl-btn-text);
+  border: 1px solid var(--hl-line-strong);
+  background: var(--hl-bg);
+}
+
+.hl-actions .hl-btn-ghost:hover {
+  border-color: var(--hl-dim);
+  background: var(--hl-surface);
 }
 
 .hl-btn-icon {
@@ -421,8 +394,9 @@
 .hl-platforms {
   display: flex;
   flex-wrap: wrap;
+  justify-content: center;
   gap: 0.25rem 1.1rem;
-  margin: 1.35rem 0 0;
+  margin: 1.1rem 0 0;
   color: var(--hl-muted);
   font-size: 0.875rem;
 }
@@ -489,7 +463,7 @@
 /* 实景窗口 */
 .hl-window-wrap {
   max-width: 72rem;
-  margin: clamp(2.5rem, 7vh, 4.5rem) auto 0;
+  margin: clamp(2rem, 5svh, 3rem) auto 0;
   perspective: 1800px;
 }
 
@@ -787,7 +761,7 @@ html .hl .cm.cm.cm {
 /* ---------- 03 运行时蜂巢 ---------- */
 
 .hl-agents {
-  background: var(--hl-paper);
+  background: var(--hl-bg-2);
   display: grid;
   align-items: center;
   min-height: min(calc(100svh - var(--sl-nav-height)), 60rem);
@@ -808,22 +782,6 @@ html .hl .cm.cm.cm {
 .hl-agents .hl-h2 {
   font-size: clamp(1.65rem, 3.85vw, 3.4rem);
   line-height: 1.35;
-  font-weight: 800;
-  font-family: ui-rounded, var(--hl-display);
-  color: var(--hl-ink);
-}
-
-.hl-agents .hl-lead {
-  width: fit-content;
-}
-
-.hl-agents .hl-lead::after {
-  inset: 92% 9% auto 43%;
-  height: 0.12em;
-}
-
-.hl-agents .hl-rest {
-  color: inherit;
 }
 
 .hl-apiary {
@@ -831,31 +789,6 @@ html .hl .cm.cm.cm {
   width: 100%;
   max-width: 40rem;
   justify-self: center;
-}
-
-.hl-scout {
-  position: absolute;
-  width: 19%;
-  pointer-events: none;
-}
-
-.hl-flight {
-  position: absolute;
-  width: 100%;
-  stroke: var(--hl-trail);
-  pointer-events: none;
-}
-
-.hl-scout-in {
-  left: 0;
-  top: -2%;
-  transform: rotate(-14deg);
-}
-
-.hl-scout-out {
-  right: 0;
-  bottom: -2%;
-  transform: rotate(12deg);
 }
 
 .hl-logo {
@@ -913,10 +846,9 @@ html .hl .cm.cm.cm {
   width: 96%;
   height: auto;
   fill: var(--hl-surface);
-  stroke: color-mix(in srgb, var(--hl-ink) 62%, var(--hl-paper));
+  stroke: var(--hl-line-strong);
   stroke-width: clamp(1px, 0.33cqw, 2px);
   overflow: visible;
-  filter: drop-shadow(0 0.45cqw 0 var(--hl-shadow-ink));
   pointer-events: none;
 }
 
@@ -950,7 +882,7 @@ html .hl .cm.cm.cm {
 
 .hl-core .hl-hex {
   fill: var(--docs-honey);
-  stroke: var(--hl-outline);
+  stroke: var(--docs-honey);
 }
 
 .hl-core .hl-logo {
@@ -1539,7 +1471,7 @@ html .hl .cm.cm.cm {
   transform: translateX(3px);
 }
 
-/* 首屏用同一条时间线排好标题、笔划和 G1。正文与链接始终留在原位。 */
+/* 标题入场时光标闪动几次，随后停下，交互演示保持可读。 */
 @media screen and (prefers-reduced-motion: no-preference) {
   .hl-hero h1 > span,
   .hl-h2.hl-in-view > span {
@@ -1551,10 +1483,13 @@ html .hl .cm.cm.cm {
     animation-delay: 140ms;
   }
 
-  .hl-title::after,
-  .hl-agents .hl-h2.hl-in-view .hl-lead::after {
-    transform-origin: left;
-    animation: hl-stroke 480ms 460ms cubic-bezier(0.55, 0, 0.24, 1) backwards;
+  .hl-hero h1 > .hl-title {
+    animation-name: hl-line-in, hl-sheen;
+    animation-duration: 680ms, 2.2s;
+  }
+
+  .hl-caret {
+    animation: hl-blink 1s 0.75s steps(1, end) 3;
   }
 
   .hl-hero .hl-intro,
@@ -1563,19 +1498,17 @@ html .hl .cm.cm.cm {
     animation: hl-ink 550ms 210ms ease-out backwards;
   }
 
-  .hl-studio {
-    animation: hl-fly-in 1050ms cubic-bezier(0.24, 0.72, 0.25, 1) backwards;
-  }
-
-  .hl.is-ready .hl-window {
-    transform: rotateX(calc((1 - var(--tilt)) * 12deg)) scale(calc(0.88 + var(--tilt) * 0.12));
+  @media (min-width: 64rem) {
+    .hl.is-ready .hl-window {
+      transform: rotateX(calc((1 - var(--tilt)) * 7deg)) scale(calc(0.95 + var(--tilt) * 0.05));
+    }
   }
 
   .hl-hive {
     background-position: center var(--drift, 0px);
   }
 
-  /* 中心、内圈、外圈按顺序落位，围绕蜂巢的两只蜜蜂随滚动沿虚线飞行。 */
+  /* 中心、内圈、外圈按顺序落位。 */
   .hl-apiary.hl-in-view .hl-cell {
     animation: hl-assemble 560ms cubic-bezier(0.2, 0.75, 0.26, 1) backwards;
     animation-delay: calc(var(--order) * 45ms);
@@ -1584,51 +1517,6 @@ html .hl .cm.cm.cm {
   .hl-apiary.hl-observed:not(.hl-in-view) .hl-cell {
     opacity: 0.32;
     transform: scale(0.55) rotate(-8deg);
-  }
-
-  .hl-flight {
-    stroke-dashoffset: calc(var(--flight, 0) * 12);
-  }
-
-  .hl-scout-in {
-    translate: calc(-16% * var(--flight, 0)) calc(65% * var(--flight, 0));
-    rotate: calc(-24deg * var(--flight, 0));
-  }
-
-  .hl-scout-out {
-    translate: calc(16% * var(--flight, 0)) calc(-65% * var(--flight, 0));
-    rotate: calc(24deg * var(--flight, 0));
-  }
-
-  /* 外层跟随滚动，内层独立悬飞。两只蜂的飞行周期、翼拍和眨眼错开。 */
-  .hl-apiary.hl-in-view .hl-scout > svg {
-    overflow: visible;
-    animation: hl-hover 2.8s ease-in-out infinite;
-  }
-
-  .hl-apiary.hl-in-view .hl-scout-out > svg {
-    animation: hl-hover 3.4s -1.6s ease-in-out infinite reverse;
-  }
-
-  .hl-scout-out {
-    --wing-beat: 240ms;
-    --blink: 5.3s;
-  }
-
-  .hl-apiary.hl-in-view .hl-wing {
-    /* 翅根在 Courier 的 160 × 144 画布上，左右镜像沿用同一支点。 */
-    transform-origin: 72px 59px;
-    animation: hl-flap var(--wing-beat, 210ms) ease-in-out infinite;
-  }
-
-  .hl-apiary.hl-in-view .hl-wing-far {
-    animation-delay: -35ms;
-  }
-
-  .hl-apiary.hl-in-view .hl-eye {
-    transform-box: fill-box;
-    transform-origin: center;
-    animation: hl-blink var(--blink, 4.1s) -1.8s ease-in-out infinite;
   }
 
   .hl-tier.hl-in-view .hl-tier-meter,
@@ -1661,41 +1549,15 @@ html .hl .cm.cm.cm {
   }
 }
 
-@keyframes hl-hover {
-  0%,
-  100% {
-    transform: translate(-2%, -12%) rotate(-4deg);
-  }
-  27% {
-    transform: translate(5%, 2%) rotate(3deg);
-  }
-  53% {
-    transform: translate(1%, 13%) rotate(5deg);
-  }
-  80% {
-    transform: translate(-6%, 0) rotate(-2deg);
-  }
-}
-
-@keyframes hl-flap {
-  0%,
-  100% {
-    transform: rotate(19deg) scaleY(1.04);
-  }
-  50% {
-    transform: rotate(-27deg) scaleY(0.62);
+@keyframes hl-sheen {
+  from {
+    background-position: 120% 0;
   }
 }
 
 @keyframes hl-blink {
-  0%,
-  92%,
-  96%,
-  100% {
-    transform: scaleY(1);
-  }
-  94% {
-    transform: scaleY(0.09);
+  50% {
+    opacity: 0;
   }
 }
 
@@ -1720,18 +1582,6 @@ html .hl .cm.cm.cm {
 @keyframes hl-stroke {
   from {
     scale: 0 1;
-  }
-}
-
-@keyframes hl-fly-in {
-  from {
-    opacity: 0.1;
-    transform: translate(9%, 10%) rotate(8deg) scale(0.68);
-  }
-
-  68% {
-    opacity: 1;
-    transform: translate(-1%, -2%) rotate(-2deg) scale(1.025);
   }
 }
 
@@ -1811,62 +1661,39 @@ html .hl .cm.cm.cm {
 
 /* ---------- 手机 ---------- */
 
-@media (width < 54rem) {
-  .hl-welcome {
-    grid-template-columns: minmax(0, 1fr);
-    justify-items: center;
-    gap: 1.5rem;
-    text-align: center;
-  }
-
-  .hl-studio {
-    width: min(100%, 28rem);
+@media (max-width: 44rem) {
+  .hl-hero {
+    padding-top: 2rem;
+    text-align: left;
   }
 
   .hl-hero h1 {
-    font-size: min(7.3vw, 3.1rem);
+    font-size: clamp(1.5rem, 7.7vw, 3.35rem);
   }
 
   :lang(zh-CN) .hl-hero h1 {
-    font-size: min(9vw, 3.5rem);
+    font-size: min(9.35vw, 3.5rem);
   }
 
-  .hl-hero h1 > span,
-  .hl-intro {
-    margin-inline: auto;
-  }
-
-  .hl-actions,
-  .hl-platforms,
-  .hl-eyebrow {
-    justify-content: center;
-  }
-}
-
-@media (width < 22.5rem) {
-  :lang(en) .hl-actions .hl-btn {
-    width: 100%;
-  }
-}
-
-@media (max-width: 44rem) {
-  .hl-eyebrow,
   .hl-platforms {
-    font-size: 0.8rem;
+    justify-content: flex-start;
+    font-size: 0.82rem;
   }
 
   .hl-actions {
-    gap: 0.7rem;
+    gap: 0.65rem;
     margin-top: 1.25rem;
   }
 
   .hl-actions .hl-btn {
+    flex: 1 0 auto;
     padding-inline: clamp(0.55rem, 3vw, 1.25rem);
     font-size: 0.9rem;
   }
 
   .hl-intro {
-    margin-top: 1.15rem;
+    margin: 1.15rem 0 0;
+    text-wrap: pretty;
   }
 
   .hl-window-wrap {

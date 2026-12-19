@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { load } from "cheerio";
 import { analyticsFor, getSiteConfig, withBase } from "./site-config.mjs";
 import { expectedRoutes } from "./navigation.mjs";
+import { repoUrl } from "./project-links.mjs";
 
 const appRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const output = join(appRoot, "dist");
@@ -153,31 +154,29 @@ for (const [url, { filepath, dom }] of documents) {
     `${label}: expected header brand "${headerTitle}"`,
   );
   if (isHome) {
-    // 旧插画残留的 SVG 节点会变成额外的网格行，把演示窗口推到第二屏以外。
-    const welcome = dom(".hl-hero > .hl-welcome");
-    const studio = welcome.children(".hl-studio");
+    // 产品预览紧跟标题和下载入口，关掉 JS 或开启省流量模式也有对应主题的静态界面。
+    const hero = dom(".hl-hero");
+    const copy = hero.children(".hl-hero-copy");
+    const preview = copy.next(".hl-window-wrap").find("[data-hl-demo]");
     check(
-      welcome.length === 1 &&
-        welcome.children().length === 2 &&
-        welcome.children(".hl-hero-copy").length === 1 &&
-        studio.length === 1 &&
-        welcome.next().is(".hl-window-wrap"),
-      `${label}: expected only hero copy and illustration above the demo`,
+      hero.children().length === 2 &&
+        copy.find("h1").length === 1 &&
+        copy.find(".hl-actions .hl-btn-primary").attr("href") === `${repoUrl}/releases/latest` &&
+        copy.find(".hl-actions .hl-btn-ghost").attr("href") ===
+          new URL("start/quickstart/", url).pathname &&
+        preview.attr("data-hl-demo") === lang,
+      `${label}: expected hero copy and download links immediately above the product demo`,
     );
-    const poster = studio.children("img");
-    const canvas = studio.children("canvas");
-    check(
-      Boolean(poster.attr("src")) &&
-        !poster.is("[hidden]") &&
-        canvas.is("[hidden]") &&
-        canvas.attr("width") === poster.attr("width") &&
-        canvas.attr("height") === poster.attr("height"),
-      `${label}: expected a static hero illustration matching the animation dimensions`,
-    );
-    for (const layer of ["bees", "hive", "cell"]) {
-      const src = canvas.attr(`data-${layer}`);
-      check(Boolean(src), `${label}: missing hero animation layer: ${layer}`);
-      if (src) validateTarget(src, url, label, false);
+    for (const theme of ["dark", "light"]) {
+      const shot = preview.find(`img.hl-shot-${theme}`);
+      check(
+        shot.length === 1 &&
+          !!shot.attr("alt") &&
+          shot.attr("src")?.endsWith(`/studio.${lang === "en" ? "en." : ""}${theme}.1600.webp`) &&
+          shot.attr("width") === "2880" &&
+          shot.attr("height") === "1800",
+        `${label}: missing ${theme} product preview or dimensions`,
+      );
     }
 
     // 蜂巢的两圈固定为 6 + 12 格，增减运行时时也要重新检查两种语言的排布。

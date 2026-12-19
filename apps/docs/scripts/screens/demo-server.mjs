@@ -986,6 +986,8 @@ function seedDatabase(databasePath, repo) {
     "room-pins",
     JSON.stringify(ROOMS.filter((room) => room.pinned).map((room) => room.id)),
   );
+  // 演示房间已有成员，按已读当前版本处理，避免更新提示遮住截图中的成员栏和终端。
+  database.setSetting("whats-new", require("../../packages/superhive/package.json").version);
   return database;
 }
 

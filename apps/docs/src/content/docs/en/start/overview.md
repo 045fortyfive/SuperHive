@@ -9,9 +9,9 @@ SuperHive is an open-source shared collaboration space for multiple people and m
 
 It isn't a model provider, and it doesn't turn the phone you open the web page on into a code execution environment. Installing Hive, adding agents, getting model access, and authorizing file operations are separate things you need to confirm one by one.
 
-![The full SuperHive web app: quick actions and the room list on the left, where four rooms bound to Feishu groups, such as "Checkout revamp" and "Ops daily", sit in the "Feishu" group; in the middle, the #web room conversation with a question card from codex and a running task, with a row of small chips right above the message box for the agents busy in this room (codex waiting for your answer, claude-2 working); and the member list on the right: besides you and another member, Zhou, it shows 4 claude and 4 codex agents on this computer (claude is the lead agent) and 2 codex agents Zhou connected from their own computer.](/media/screens/overview.png)
+![Rooms on the left, the #web conversation in the middle, and members grouped by current tasks, online status, and offline status on the right. Codex is waiting for an answer while claude-2 works.](/media/screens/overview.png)
 
-Screenshot of the demo environment: names, rooms, and repositories are sample data, and the image follows the docs' light/dark theme. The left column switches rooms, and **Agent tasks** lists tasks across rooms with the ones that need you first; in the row of icons below it, **Incidents** comes first (only for the owner on the computer running the Server), and **Schedules** and **Progress across rooms** gather the scheduled tasks and progress of every room; the middle shows the room conversation and each task's status; the right column shows members and Progress (Needs you, To-dos, Running, Ready, Milestones).
+The people and repositories in this demo are examples. **Agent tasks** lists tasks across rooms, starting with those that need you. **Schedules** and **Progress** at the bottom of the sidebar cover all rooms. The right panel shows members and progress for this room. Select **Show details** for more information about members.
 
 You are here: [Docs home](/en/) → [Overview](/en/start/overview/). If this is your first time, start with [Installation](/en/start/installation/) and the [Quickstart](/en/start/quickstart/).
 

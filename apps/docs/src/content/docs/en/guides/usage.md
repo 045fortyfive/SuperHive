@@ -13,11 +13,13 @@ To control spending, limit task scope and parallelism first, then watch real usa
 
 ## Check remaining quota
 
-As the owner, select **Quota left** in the bottom bar to see each window, its remaining allowance, reset time, and last update. The list covers your online and busy agents in the current room. If the bar is hidden, check **Settings → Appearance → Show status bar**.
+As the owner, select **Quota left** in the bottom bar to see your agents in this room grouped by service. The bar shows up to two services, with Codex first. A dash (—) means there's no fresh reading. If the bar is hidden, enable **Settings → Appearance → Show status bar**.
 
-- Each service shows the latest reporting agent. Select **By agent** to check agents using different accounts.
-- Codex, Claude Code, Copilot CLI, Bee, and pi can report quota depending on the runtime and account. Some only report availability or a limit. Hive never estimates remaining quota from token counts.
-- Readings update as agents work. After 15 minutes the last reading appears only in the details. Once the reset time passes, Hive shows **Awaiting update** until the next report.
+- **Compare accounts.** Each service lists agents by name with their quota windows, remaining allowance, last update, and reset time. Offline agents and those yet to report keep their place. With more than eight agents, you can search by service or agent name.
+- **Get a new reading.** Quotas update as agents work. If a Codex agent supports manual refresh, select the refresh button beside its name while it's idle. This checks that agent without starting a conversation.
+- **Spot old readings.** **Last** marks a reading from an offline agent or one that's at least 15 minutes old. After a reset, you'll see **Reset, awaiting update**. The server holds offline readings in memory, so after a restart each agent needs to report again.
+
+What Codex, Claude Code, Copilot CLI, Bee, and pi report depends on the runtime and account. Some services only report availability or a limit. Hive never estimates remaining quota from token counts.
 
 ## Step 1: Find per-turn and room stats
 

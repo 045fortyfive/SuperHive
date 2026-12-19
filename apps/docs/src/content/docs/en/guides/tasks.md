@@ -33,7 +33,7 @@ A member being online only means a connection exists. It does not mean a task ha
 | Stopping / Stopped    | A stop was requested / the task is confirmed stopped                               | Check what already happened before deciding whether to retry                     |
 | Outcome unknown       | Interrupted, no progress for a long time, or stop never confirmed                  | Inspect the actual files, commits, or external results first; don't simply rerun |
 
-![A running task: the status bar under the message shows "@codex Running" with elapsed time, plus "Details" and "Stop"; the agent's reply card shows "Running", the current command, and a step summary; the row of small chips right above the message box lists the agents busy in this room: codex waiting for your answer, claude-2 working, then "Working".](/media/screens/running.png)
+![Codex is waiting for your answer and claude-2 is running. View progress expands the steps. Details opens the task. Both agents appear above the message box.](/media/screens/running.png)
 
 Screenshot of the demo environment: names, rooms, and repositories are sample data, and the image follows the docs' light/dark theme.
 
@@ -43,8 +43,8 @@ Screenshot of the demo environment: names, rooms, and repositories are sample da
 
 The built-in Bee, your own pi, Claude Code, Codex, OpenCode, omp, Gemini CLI, agy, Grok Build, Qoder CLI, Kimi Code, DeepSeek Harness, Qwen Code, CodeBuddy, and Kiro CLI support live Activity, showing tools, commands, files, and progress. Activity is kept only in Server memory: it is not written to the database or sent to IM. You can view it for a while after the task ends, but after a refresh or restart don't rely on it as a durable audit record.
 
-- **Chips above the input**: a row of chips sits right above the message input and lists the agents that are working, waiting for your answer, or waiting for your call. It doesn't scroll with the messages, so you can click a chip from anywhere to jump to that agent's Activity or question. The chips take one line; the ones that don't fit go into a "+N" at the end, which lists the rest and how long each has been running. Agents waiting for your answer or your call come first and never go into "+N".
-- **Activity card**: it hangs under the message the agent is working on and folds into one line above the reply once the reply arrives. Between steps, when one step is done and the next hasn't started, the title says "Thinking" and the last line of the timeline counts the seconds; the time marked "total" next to the title is for the whole turn.
+- **Agents above the message box.** The list stays the same as you scroll through chat. Select an agent to jump to its task or question. Agents waiting for your answer or decision come first. When space runs out, select **+N** to see the rest. Search by name when more than eight agents are folded away.
+- **Task progress.** Select **View progress** on a task to expand the steps and **Hide steps** to return to the summary. Select **Details** for the task status and available actions.
 - **Member list**: a running agent shows how long this turn has been going next to its name. Clicking it jumps first to anything waiting for your answer, approval, or call; otherwise it jumps to the turn it's running. Only its tasks in the current room count: each room gets its own copy of a local agent, so when the agent with the same name is busy in another room, the one here is still idle, shows no timer, and clicking it @-mentions it. Tasks across all rooms are under "Agent tasks" on the left.
 
 When an agent is busy, new messages queue by default. Supported runtimes can take a "Steer" between tool calls:

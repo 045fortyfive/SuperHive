@@ -101,8 +101,8 @@ export const SHOTS = [
   {
     name: "ask",
     room: "web",
-    // 左右留 10px：再宽就带进侧栏的边
-    clip: `__shot.rect("article.message.question", { x: 10, y: 12 }, true)`,
+    // 和 running 对齐，左右各留 8px，避免带进侧栏的边。
+    clip: `__shot.rect("article.message.question", { x: 8, y: 12 }, true)`,
   },
   {
     name: "decide",

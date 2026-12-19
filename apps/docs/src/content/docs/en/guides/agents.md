@@ -183,7 +183,7 @@ Screenshot of the demo environment: names, rooms, and repositories are sample da
 
 ### Start on this computer: 1–5 at a time
 
-![Step 3 of the add-agent dialog, "Start agent": it joins as "Rong-claude" with Full access; below, Name, Count (1, with − / + on either side), and the working directory card (web in large type, ~/work/web below it, with "Change…" and a "Type a path" link underneath) share one row, followed by a red reminder that Full access has no sandbox, a collapsed "Local MCP: all loaded (customize)", and a collapsed "Or copy the command and run it elsewhere"; the "Start on this computer" button is at the bottom right, next to "Back".](/media/screens/agent-launch.png)
+![Step 3 lets you set the name, count, working directory, and an optional identity for this room. Start on this computer is at the bottom right.](/media/screens/agent-launch.png)
 
 Screenshot of the demo environment; the working directory is a sample path. Adjust the count with "− / +"; at 2 or more, the form lists the names it will start, in order.
 

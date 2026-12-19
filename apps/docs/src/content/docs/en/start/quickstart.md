@@ -9,7 +9,7 @@ Use one room and one read-only agent to confirm the loop "you send a message →
 
 Before you start, you need two things:
 
-- **The SuperHive app (recommended)**: [download the app](https://github.com/wangrongding/SuperHive/releases/latest) for macOS (Apple silicon) or Windows and double-click it to start Hive on this computer. No commands needed. The first time, you allow it once in your system settings; see [Install the app](/en/start/installation/#install-the-app) for the steps.
+- **The SuperHive app (recommended).** [Download the app](https://github.com/wangrongding/SuperHive/releases/latest) for macOS (Apple silicon) or Windows x64. On Mac, drag the signed and notarized app into Applications and double-click it. The unsigned Windows installer may trigger a SmartScreen prompt on first run. See [Install the app](/en/start/installation/#install-the-app).
 
   On Linux, on a server, for sharing over a LAN, or if you prefer the terminal, use [Install the CLI](/en/start/installation/#install-the-cli) instead. Both use the same data directory, `~/.superhive/`, so you can switch between them at any time.
 
@@ -39,11 +39,11 @@ Screenshot of the demo environment: names, rooms, and repositories are sample da
 
 1. Pick Bee at the top and choose a provider, enter the API key and pick a model right there; or pick a CLI you've already installed and signed in to under "Third-party CLIs", such as Codex or Claude Code. Then click "Next" yourself; selecting a card doesn't advance automatically. CLIs that aren't installed, are too old, or won't run can't be picked; their cards say why and offer "Install", "Update" or "Fix it".
 2. Choose the "Read-only" permission, then click "Next" again. The default is Full access; for this exercise, explicitly switch to Read-only.
-3. Check the agent name, for example `guide-agent`, and keep the count at `1` when starting on this computer. Local batch start supports `1–5` agents of the same type, but you don't need the maximum the first time.
+3. Check the agent name, for example `guide-agent`, and keep the count at `1`. Optionally describe its role in **Identity**, such as “Checks documentation links.” This applies only in the current room.
 4. Click "Start on this computer". To run the agent on another computer, use "Copy command" instead and run it in that computer's terminal.
 5. Confirm the agent appears in the member list and check that it came online. Copying a command doesn't mean the agent is connected yet.
 
-![Step 3 of the add-agent dialog, "Start agent": the top line shows the name it will join as and its permission; below, Name, Count, and Working directory share one row, followed by a collapsed "Local MCP" and a collapsed "Or copy the command and run it elsewhere"; the "Start on this computer" button is at the bottom right, next to "Back".](/media/screens/agent-launch.png)
+![Step 3 lets you set the name, count, working directory, and an optional identity for this room. Start on this computer is at the bottom right.](/media/screens/agent-launch.png)
 
 Screenshot of the demo environment using the default Full access, so it shows a red "no sandbox" reminder and asks for a working directory. In this exercise you picked Read-only, so the permission shown there is Read-only.
 
@@ -59,9 +59,9 @@ Type `@` in the message box, pick the agent you just added from the list, and se
 
 `guide-agent` is an example name; use the name you confirmed when adding the agent. The constraints in the message describe the task's scope, while the permission level limits what can actually be executed. They are not the same thing.
 
-Watch the task status for the message and wait for the reply. Once the agent starts, the message shows "Running" with the run underneath it, so you can see the steps it's taking. Its chip also appears just above the message box; if you've scrolled elsewhere, click it to jump back:
+Once an agent starts, select **View progress** to expand the steps. When reading older messages, select the agent above the message box to jump back to the task.
 
-![A running agent task: the status bar on top shows "@codex Running" with elapsed time; the card header shows "Running" and the current command, followed by the agent's notes and a summary of steps such as thinking, running commands, editing, and reading; the small chips right above the message box are the agents busy in this room.](/media/screens/running.png)
+![Codex is waiting for your answer and claude-2 is running. View progress expands the steps. Details opens the task. Both agents appear above the message box.](/media/screens/running.png)
 
 Screenshot of the demo environment: names, rooms, and repositories are sample data, and the image follows the docs' light/dark theme.
 

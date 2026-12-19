@@ -32,7 +32,7 @@ An `@name` written as an example or when quoting someone doesn't wake that membe
 
 ## Quote replies and the message menu
 
-Right-click a message, or hover over it and click "More" at the right end of its action bar (long-press on touch screens), to open the message menu. It only lists what applies to that message:
+Hover over a message to quote or copy it. In a narrow window, select **More actions** to see what you can do with the message. You can also right-click it or long-press the text on a touch screen.
 
 - **Quote reply**: inserts the message into the input as a quote block; select some text first and only that part is quoted. Once sent it shows as a quote card that jumps back to the original when clicked, and the agent knows which message you quoted.
 - **Copy**: copy the text (Markdown), its number, or a link to the message; opened on a link or code block, it can also copy the link or the code.

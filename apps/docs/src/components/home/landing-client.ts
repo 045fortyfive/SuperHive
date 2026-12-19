@@ -1,14 +1,11 @@
 // 首页的交互：顶部进度条、右侧分段刻度、逐字上色、流程分段点亮、实景窗口的可交互演示、复制命令。
 // 所有滚动效果共用一个 rAF 节流的 scroll 处理；减少动态效果时只保留圆点高亮、进度条和点击类交互。
 
-import { setupBeeStudio } from "./bee-studio";
-
 const root = document.querySelector<HTMLElement>("[data-hl]");
 if (root) init(root);
 
 function init(root: HTMLElement) {
   const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
-  setupBeeStudio(root, reduce);
   const bar = root.querySelector<HTMLElement>("[data-hl-progress]");
   const statement = root.querySelector<HTMLElement>("[data-hl-statement]");
   const stagesSection = root.querySelector<HTMLElement>("[data-hl-stages]");
@@ -57,13 +54,11 @@ function init(root: HTMLElement) {
       }
     }
 
-    // 以窗口本身的位置计算，窄屏上先滚完插画，演示窗口才开始回正。
+    // 按演示窗口进入视口的距离逐渐回正。
     const windowTop = windowEl?.getBoundingClientRect().top ?? 0;
     const tilt = Math.max(0, Math.min(1, (1 - windowTop / window.innerHeight) / 0.8));
-    const flight = apiary ? progressOf(apiary, 1, 0) : 0;
     const drift = statement ? progressOf(statement, 1, 0) : 0;
     windowEl?.style.setProperty("--tilt", tilt.toFixed(3));
-    apiary?.style.setProperty("--flight", (1 - 2 * flight).toFixed(3));
     statement?.style.setProperty("--drift", `${(drift * 98).toFixed(1)}px`);
   };
 

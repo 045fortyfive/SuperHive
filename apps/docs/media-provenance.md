@@ -31,8 +31,6 @@
 
 ## 原创示意图
 
-首页首屏的 G1「糯米团子」蜜蜂、蜂巢和独立蜂格使用内置 ImageGen 生成。三张透明图层和按首帧导出的静态插图以 WebP 保存在 `src/assets/bee-studio/`。`src/components/home/bee-studio.ts` 用 Canvas 2D 绘制翅膀、星光和拼合动画。运行时蜂巢旁的蜜蜂仍由 `Courier.astro` 用内联 SVG 绘制。这些装饰插图不承载操作信息，已对辅助技术隐藏。
-
 `public/media/workroom.svg` 与 `public/media/codex2/`、`codex4/`、`architecture/` 的 SVG 为原理或操作示意，必须明确标注非真实界面截图，并带有意义的替代文本。分享图 `social-card.png` 根据 `src/assets/social-card.svg` 用 Sharp 生成，不是产品界面。
 
 文档主题调整时，仅统一原创示意图、标志与分享图的配色；真正界面截图保持原始裁切像素，不重绘、不改色。
