@@ -100,6 +100,14 @@ function Harness({
             className={jump.highlightedMessageId === item.id ? "highlighted" : ""}
           >
             {item.content}
+            {item.id === trigger.id && (
+              <>
+                <div className="invocation-chip" data-invocation-id="another" />
+                <div className="invocation-chip" data-invocation-id={invocation.id}>
+                  继续或忽略
+                </div>
+              </>
+            )}
             {item.kind === "question" && !item.deletedAt && (
               <div className="question-options">
                 <button>选项</button>
@@ -374,6 +382,45 @@ describe("attention message navigation", () => {
       act(() => jump.locateAttention({ ...invocation, status }));
       await waitFor(() => expect(jump.highlightedMessageId).toBe(trigger.id));
       expect(fetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it("跨房间点等你决定的提醒：补拉长委派后对准指定任务的按钮，普通跳转仍对准消息", async () => {
+    const view = render(<Harness snapshot={[]} roomId="general" />);
+    act(() =>
+      jump.locateAttention({
+        ...invocation,
+        status: "timed_out",
+        detailText: { key: "bridge.crashedMidTurn" },
+      }),
+    );
+    const recent = Array.from({ length: 30 }, (_, index) => message(trigger.seq + 1 + index));
+    vi.mocked(fetch).mockResolvedValueOnce(respond([trigger]));
+    view.rerender(<Harness snapshot={recent} />);
+    await waitFor(() => expect(jump.highlightedMessageId).toBe(trigger.id));
+    expect(scrollIntoView.mock.instances.at(-1)).toBe(screen.getByText("继续或忽略"));
+    act(() => jump.jumpToMessage(trigger.id));
+    expect(scrollIntoView.mock.instances.at(-1)).toBe(screen.getByText(trigger.content));
+  });
+
+  it.each([false, true])(
+    "定位待决定的操作行时保留补拉期间的焦点选择（转到输入框：%s）",
+    async (moved) => {
+      render(<Harness snapshot={[message(trigger.seq + 1)]} />);
+      const finish = delayNextPage();
+      act(() =>
+        jump.locateAttention(
+          { ...invocation, status: "timed_out", detailText: { key: "bridge.crashedMidTurn" } },
+          undefined,
+          { focus: true },
+        ),
+      );
+      const composer = screen.getByRole("textbox");
+      if (moved) composer.focus();
+      finish(respond([trigger]));
+      await waitFor(() => expect(jump.highlightedMessageId).toBe(trigger.id));
+      expect(scrollIntoView.mock.instances.at(-1)).toBe(screen.getByText("继续或忽略"));
+      expect(document.activeElement).toBe(moved ? composer : screen.getByText(trigger.content));
     },
   );
 

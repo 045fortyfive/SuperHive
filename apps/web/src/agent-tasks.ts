@@ -9,8 +9,7 @@ export type AgentTaskAttention = Extract<AttentionKind, "question" | "approval" 
 
 /**
  * 这条调用是不是停下在等人处理：等人回答的谁看都算（写明在等谁）；
- * 等放行、等决定只算和 viewer 有关的（和侧栏「需要你处理」同一口径），等决定房主另外全算
- * （对话流底部的「等你决定」一直只给房主看）；没给 viewer 时这两类都不算
+ * 等放行、等决定和任务提醒按同一规则判断；没给 viewer 时这两类都不算
  */
 export function agentTaskAttention(
   invocation: Invocation,
@@ -20,7 +19,6 @@ export function agentTaskAttention(
   if (kind === "question") return kind;
   if (kind !== "approval" && kind !== "decide") return undefined;
   if (!viewer) return undefined;
-  if (kind === "decide" && viewer.isOwner) return kind;
   return concernsMe(invocation, viewer, kind) ? kind : undefined;
 }
 

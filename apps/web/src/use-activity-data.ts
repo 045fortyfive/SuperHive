@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type {
   ChatMessage,
   Invocation,
@@ -18,6 +18,23 @@ import type { GlobalEvents } from "./use-room-connection";
 import { useSchedules } from "./use-schedules";
 import { useWhiteboardOverview } from "./use-whiteboard-overview";
 import { setModelCatalogLoader } from "./model-catalog";
+
+function olderThan(incoming: Invocation, existing: Invocation | undefined) {
+  if (!existing) return false;
+  return incoming.attempts !== existing.attempts
+    ? incoming.attempts < existing.attempts
+    : incoming.updatedAt < existing.updatedAt;
+}
+
+function applyTask(tasks: Map<string, Invocation>, invocation: Invocation) {
+  if (isInFlight(invocation) || needsAttention(invocation)) tasks.set(invocation.id, invocation);
+  else tasks.delete(invocation.id);
+}
+
+type TaskRefresh = {
+  changes: Map<string, Invocation>;
+  removedRooms: Set<string>;
+};
 
 /** 跨房间的数据：提及我的消息、各房间的 Agent 任务、搜索与用量；随全局事件更新 */
 export function useActivityData({
@@ -73,7 +90,7 @@ export function useActivityData({
       if (!response.ok) throw new Error(t("请求失败 ({0})", { 0: response.status }));
       return localizeServerPayload((await response.json()) as T);
     },
-    [base, meta],
+    [authToken, base, meta],
   );
 
   // models.dev 资料库（参考价、上下文窗口）按同一份凭证向 Server 查
@@ -103,18 +120,45 @@ export function useActivityData({
     setMentionMessages(payload.messages);
   }, [authorizedJson, username]);
 
+  // 按发起顺序保留在途查询。后发查询可能很慢或失败，只有成功应用的快照才能淘汰旧查询。
+  const pendingRefreshes = useRef(new Set<TaskRefresh>());
+  useEffect(() => {
+    const pending = pendingRefreshes.current;
+    return () => pending.clear();
+  }, [authToken, base, username]);
+
   const refreshTasks = useCallback(async () => {
-    const payload = await authorizedJson<{
-      invocations: Invocation[];
-      messages: ChatMessage[];
-      onlineInvocationIds?: string[];
-    }>("/api/invocations");
-    setOnlineInvocationIds(new Set(payload.onlineInvocationIds ?? []));
-    attentionRef.current?.seed(payload.invocations);
-    setActiveInvocations(
-      new Map(payload.invocations.map((invocation) => [invocation.id, invocation])),
-    );
-    setInvocationMessages(new Map(payload.messages.map((message) => [message.id, message])));
+    const pending = pendingRefreshes.current;
+    const request: TaskRefresh = { changes: new Map(), removedRooms: new Set() };
+    pending.add(request);
+    try {
+      const payload = await authorizedJson<{
+        invocations: Invocation[];
+        messages: ChatMessage[];
+        onlineInvocationIds?: string[];
+      }>("/api/invocations");
+      if (!pending.has(request)) return;
+      const tasks = new Map(payload.invocations.map((item) => [item.id, item]));
+      for (const item of request.changes.values()) {
+        if (!olderThan(item, tasks.get(item.id))) applyTask(tasks, item);
+      }
+      const messages = new Map(payload.messages.map((message) => [message.id, message]));
+      if (request.removedRooms.size) {
+        for (const [id, task] of tasks) if (request.removedRooms.has(task.roomId)) tasks.delete(id);
+        for (const [id, message] of messages)
+          if (request.removedRooms.has(message.roomId)) messages.delete(id);
+      }
+      for (const earlier of pending) {
+        if (earlier === request) break;
+        pending.delete(earlier);
+      }
+      attentionRef.current?.seed(tasks.values());
+      setActiveInvocations(tasks);
+      setOnlineInvocationIds(new Set(payload.onlineInvocationIds?.filter((id) => tasks.has(id))));
+      setInvocationMessages(messages);
+    } finally {
+      pending.delete(request);
+    }
   }, [authorizedJson]);
 
   const searchMessages = useCallback<SearchFn>(
@@ -141,12 +185,16 @@ export function useActivityData({
 
   /** 合并一条调用的最新状态：结束了、不用再管的拿掉；比手上的旧的推送不覆盖新的 */
   const mergeInvocation = useCallback((invocation: Invocation) => {
+    // 每份快照只补自己发出之后的推送，包括已经结束或忽略的任务。
+    for (const { changes } of pendingRefreshes.current) {
+      if (!olderThan(invocation, changes.get(invocation.id)))
+        changes.set(invocation.id, invocation);
+    }
     setActiveInvocations((current) => {
       const existing = current.get(invocation.id);
-      if (existing && existing.updatedAt > invocation.updatedAt) return current;
+      if (olderThan(invocation, existing)) return current;
       const next = new Map(current);
-      if (isInFlight(invocation) || needsAttention(invocation)) next.set(invocation.id, invocation);
-      else next.delete(invocation.id);
+      applyTask(next, invocation);
       return next;
     });
   }, []);
@@ -174,6 +222,7 @@ export function useActivityData({
         mentionTimer = debounced(mentionTimer, refreshMentions, 800);
       },
       onRoomDeleted: (roomId) => {
+        for (const request of pendingRefreshes.current) request.removedRooms.add(roomId);
         setActiveInvocations((current) => {
           const next = new Map(
             [...current].filter(([, invocation]) => invocation.roomId !== roomId),

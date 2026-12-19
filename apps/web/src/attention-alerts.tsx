@@ -554,8 +554,14 @@ export function useAttention({
       // 其他 Agent 的待答事项保留在内存，切回时可见，但当前不响、不发系统通知。
       if (!matchesAgent && !waiting) return;
       if (options.restore || !matchesAgent) {
+        // 断线期间同一条任务可能重试后又停下，关闭提醒要记在新一轮上。
         setToasts((current) =>
-          current.some((item) => item.invocation.id === invocation.id && item.kind === kind)
+          current.some(
+            (item) =>
+              item.invocation.id === invocation.id &&
+              item.kind === kind &&
+              item.invocation.attempts >= invocation.attempts,
+          )
             ? current
             : withToast(current, toast),
         );
@@ -841,15 +847,17 @@ export function AttentionToasts({
           </Button>
         </div>
       )}
-      {shown.map((toast) => (
-        <AttentionToastItem
-          key={toast.id}
-          toast={toast}
-          roomName={roomName}
-          onOpen={onOpen}
-          onDismiss={onDismiss}
-        />
-      ))}
+      <div className="attention-toast-list">
+        {shown.map((toast) => (
+          <AttentionToastItem
+            key={toast.id}
+            toast={toast}
+            roomName={roomName}
+            onOpen={onOpen}
+            onDismiss={onDismiss}
+          />
+        ))}
+      </div>
     </div>
   );
 }
@@ -874,7 +882,15 @@ function AttentionToastItem({
             {toastIcons[toast.kind]}
           </span>
           <span className="attention-toast-text">
-            <strong>{attentionTitle(toast.kind, toast.invocation)}</strong>
+            <strong>
+              {toast.kind === "decide" ? (
+                <>
+                  <bdi>{toast.invocation.agentName}</bdi> {attentionLabels.decide}
+                </>
+              ) : (
+                attentionTitle(toast.kind, toast.invocation)
+              )}
+            </strong>
             <span>{attentionBody(toast.invocation, roomName(toast.invocation.roomId))}</span>
           </span>
         </Pressable>

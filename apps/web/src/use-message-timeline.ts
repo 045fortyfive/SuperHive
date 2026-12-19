@@ -29,7 +29,7 @@ export type FlashTargets = {
 };
 const EMPTY_FLASH: FlashTargets = { messageIds: new Set(), invocationIds: new Set() };
 
-type JumpOptions = { focus?: boolean };
+type JumpOptions = { focus?: boolean; decisionId?: string };
 type JumpTarget = { id: string; options?: JumpOptions };
 
 /** 从详情主动跳出时，焦点跟到消息本身，不能留在屏外入口或选中「允许」等可直接提交的按钮。 */
@@ -44,6 +44,13 @@ function focusMessage(target: HTMLElement) {
       target.addEventListener("blur", restore, { once: true });
     else restore();
   }
+}
+
+/** 长委派展开后，操作行可能在几屏之外；同一条消息派给多个 Agent 时只对准这一次调用。 */
+function jumpAnchor(target: HTMLElement, decisionId?: string) {
+  return decisionId
+    ? target.querySelector<HTMLElement>(`.invocation-chip[data-invocation-id="${decisionId}"]`)
+    : target.querySelector<HTMLElement>(".question-options");
 }
 
 /** 消息列表的渲染窗口：只挂载当前话题里最近的一段，更早的按需展开 */
@@ -136,7 +143,8 @@ export function useMessageJump({
   const { messageListRef, bottomAnimationRef, detachAnimationCancelRef, nearBottomRef } = scroll;
   const [highlightedMessageId, setHighlightedMessageId] = useState<string>();
   const [pendingJump, setPendingJump] = useState<JumpTarget>();
-  /** 产物面板「定位到消息」：目标消息还没载入时先补拉，载入后再跳 */
+  const [decisionId, setDecisionId] = useState<string>();
+  /** 先补拉消息，载入后再跳。等你决定的提醒还要记着是哪条操作行。 */
   const [pendingLocate, setPendingLocate] = useState<JumpTarget>();
   // 切换房间后待定位的消息（在新房间快照到达后再滚动过去）；带序号的不在最近记录里时先补拉
   const [crossRoomJump, setCrossRoomJump] = useState<{
@@ -169,7 +177,14 @@ export function useMessageJump({
 
   function locateAttention(invocation: Invocation, triggerSeq?: number, options?: JumpOptions) {
     if (window.matchMedia?.("(max-width: 1100px)").matches) closeMobilePanel(false);
-    setAttentionJump({ invocation, options, ...(triggerSeq === undefined ? {} : { triggerSeq }) });
+    setAttentionJump({
+      invocation,
+      options:
+        attentionKind(invocation) === "decide"
+          ? { ...options, decisionId: invocation.id }
+          : options,
+      ...(triggerSeq === undefined ? {} : { triggerSeq }),
+    });
   }
 
   useEffect(() => {
@@ -316,10 +331,11 @@ export function useMessageJump({
     const reduce =
       document.documentElement.dataset.reduceMotion === "true" ||
       window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    (target.querySelector<HTMLElement>(".question-options") ?? target).scrollIntoView({
+    (jumpAnchor(target, pendingJump.options?.decisionId) ?? target).scrollIntoView({
       block: "center",
       behavior: reduce ? "auto" : "smooth",
     });
+    setDecisionId(pendingJump.options?.decisionId);
     setHighlightedMessageId(pendingJump.id);
   }, [pendingJump, timeline]);
 
@@ -328,15 +344,15 @@ export function useMessageJump({
     const list = messageListRef.current;
     const root = list?.shadowRoot ?? list;
     const target = root?.querySelector<HTMLElement>(`[data-message-id="${highlightedMessageId}"]`);
-    const options = target?.querySelector<HTMLElement>(".question-options");
-    const align = () => options?.scrollIntoView({ block: "center", behavior: "auto" });
+    const anchor = target && jumpAnchor(target, decisionId);
+    const align = () => anchor?.scrollIntoView({ block: "center", behavior: "auto" });
     let observer: ResizeObserver | undefined;
     let frame = 0;
     const stop = () => {
       observer?.disconnect();
       cancelAnimationFrame(frame);
     };
-    if (options && target) {
+    if (anchor && target) {
       align();
       if (typeof ResizeObserver !== "undefined") {
         observer = new ResizeObserver(() => {
@@ -360,7 +376,7 @@ export function useMessageJump({
       list?.removeEventListener("pointerdown", stop);
       document.removeEventListener("keydown", stop);
     };
-  }, [highlightedMessageId]);
+  }, [highlightedMessageId, decisionId]);
 
   // 切到目标房间并拿到快照后再定位；不在最近加载的记录里时给出提示
   useEffect(() => {

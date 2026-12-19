@@ -139,6 +139,10 @@
   pointer-events: none;
 }
 
+.attention-toast-list {
+  display: contents;
+}
+
 /* 提示多于一条时的顶栏：折起来的条数 + 全部关闭 */
 .attention-toasts-bar {
   display: flex;
@@ -190,7 +194,8 @@
   color: var(--danger);
 }
 
-.attention-toast.unknown .attention-toast-icon {
+.attention-toast.unknown .attention-toast-icon,
+.attention-toast.decide .attention-toast-icon {
   background: var(--warning-soft);
   color: var(--warning);
 }
@@ -236,6 +241,18 @@
   font-weight: var(--weight-semibold);
 }
 
+/* 长名字只省略名字，给「等你决定」和下一行的房间名留位置。 */
+.attention-toast.decide strong {
+  display: flex;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.attention-toast.decide bdi {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .attention-toast-text span {
   overflow: hidden;
   color: var(--text-secondary);
@@ -266,6 +283,170 @@
 
 .attention-toast-close {
   align-self: center;
+}
+
+/* 常驻提醒给对话和输入框让位。桌面端盖到远程房间上的独立窗口及老客户端左下角布局不变。 */
+.app-shell:has(.corner-dock:not(.beside-remote) .attention-toast.decide) > .status-bar {
+  order: 1;
+}
+
+.corner-dock-anchor > .corner-dock:not(.beside-remote):has(.attention-toast.decide) {
+  position: static;
+  z-index: auto;
+  flex: none;
+  width: 100%;
+  padding: 0 8px max(6px, env(safe-area-inset-bottom));
+
+  /* 同列的更新卡片等仍按原来的宽度靠右。 */
+  > :not(.attention-toasts:has(.attention-toast.decide)) {
+    align-self: flex-end;
+    width: min(360px, calc(100vw - 16px));
+  }
+
+  /* 即使右栏展开也要占用实际高度，成员列表滚到底时，末行仍能看到、点到。 */
+  > .attention-toasts:has(.attention-toast.decide) {
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px;
+
+    .attention-toasts-bar {
+      flex: none;
+      flex-direction: column;
+      gap: 0;
+      padding: 0;
+    }
+
+    .attention-toast-list {
+      display: flex;
+      min-width: 0;
+      gap: 6px;
+      overflow-x: auto;
+      overscroll-behavior-x: contain;
+      scroll-snap-type: x proximity;
+      pointer-events: auto;
+    }
+
+    .attention-toast {
+      flex: none;
+      width: 320px;
+      max-width: calc(100% - 24px);
+      box-shadow: none;
+      scroll-snap-align: start;
+    }
+
+    .attention-toast:only-child {
+      width: 360px;
+      max-width: 100%;
+    }
+
+    .attention-toast-open {
+      padding-block: 5px;
+    }
+  }
+}
+
+/* 提醒、状态栏和桌面终端占掉的高度不固定。按对话面板实际剩余高度给任务留出
+   操作空间，让多行草稿在编辑器内滚动，避免新消息和返回按钮浮在操作上。 */
+.app-shell:has(.corner-dock:not(.beside-remote) .attention-toast.decide) {
+  .message-list {
+    min-height: min(144px, 32%);
+  }
+
+  .composer {
+    flex-shrink: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    align-items: center;
+
+    &:has(> .composer-answering) {
+      grid-template-rows: auto auto minmax(0, 1fr);
+    }
+
+    > :is(.jump-to-bottom, .jump-pill) {
+      position: static;
+      grid-row: 1;
+      margin: 0 6px 4px 0;
+      transform: none;
+      animation: none;
+    }
+
+    > .typing {
+      grid-area: 1 / 3;
+      margin-bottom: 4px;
+    }
+
+    .typing-agents.wrap {
+      flex-wrap: nowrap;
+      overflow-x: auto;
+    }
+
+    .typing-agents.wrap > li {
+      flex: none;
+    }
+
+    > :is(.composer-answering, .composer-box, .readonly-note) {
+      grid-column: 1 / -1;
+    }
+
+    > :is(.composer-box, .readonly-note) {
+      grid-row: -2;
+      align-self: stretch;
+      overflow-y: auto;
+      overscroll-behavior-y: contain;
+    }
+
+    .composer-input {
+      display: flex;
+      flex-direction: column;
+      min-height: 54px;
+    }
+
+    .rich-composer.expanded {
+      /* 沿用展开时的半屏高度，空间不足时可以跟随输入区缩小。 */
+      height: max(176px, 50vh);
+      min-height: 54px;
+    }
+  }
+
+  /* resizeComposer 的行内样式只考虑窗口高度，面板收缩后纯文本草稿仍须能滚动到末行。 */
+  .composer textarea {
+    overflow-y: auto !important;
+  }
+}
+
+/* 矮窗把发送按钮排在草稿旁，附件队列和提示保留纵向排版。 */
+@media (max-height: 480px) {
+  .app-shell:has(.corner-dock:not(.beside-remote) .attention-toast.decide) .composer {
+    padding-bottom: 8px;
+
+    .composer-box:not(:has(.composer-attachments, .composer-notice, .char-count)) {
+      flex-direction: row;
+      align-items: center;
+
+      .composer-input {
+        flex: 1;
+        min-width: 0;
+        align-self: stretch;
+      }
+
+      .composer-footer {
+        padding: 4px 8px;
+      }
+
+      .composer-hint {
+        display: none;
+      }
+
+      @media (max-width: 480px) {
+        .composer-expand > span {
+          display: none;
+        }
+      }
+    }
+  }
 }
 
 @keyframes attention-toast-in {

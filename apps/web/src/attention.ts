@@ -178,15 +178,16 @@ export function awaitingAnswerLabel(awaits: AnswerAwaits = { me: true }): string
 
 /**
  * 这条调用的结果是不是该提醒「我」：这件活是替我做的（服务端的 onBehalfOf：我直接派的、替我从别的房间转来的，
- * 或从这两种委派下去的子任务；成员 ID 优先，旧数据按名字），或者我是房主、它被拦下在等房主放行。
- * 委派下去的子任务（有上游调用）结果回执给委派它的 Agent，完成、失败、中断由那个 Agent 接着处理，
- * 只有停下来问人时才提醒发起人；被拦下等放行的照旧只提醒房主。老服务端没有 onBehalfOf，退回看发起方是不是我。
+ * 或从这两种委派下去的子任务；成员 ID 优先，旧数据按名字），或者我是房主、它在等我放行或决定是否继续。
+ * 子任务的普通结果交回委派方，提问提醒发起人。中断后即使已回执，仍需要房主决定是否继续。
  */
 export function concernsMe(
   invocation: Invocation,
   me: { username: string; participantIds?: ReadonlySet<string>; isOwner?: boolean },
   kind: AttentionKind | undefined = attentionKind(invocation),
 ): boolean {
+  // 和对话底部的「等你决定」一致，包括没有记下替谁做的 Agent 委派。
+  if (kind === "decide" && me.isOwner) return true;
   if (invocation.status === "blocked") {
     if (me.isOwner) return true;
     if (invocation.blockReason === "guest_approval") return false;
