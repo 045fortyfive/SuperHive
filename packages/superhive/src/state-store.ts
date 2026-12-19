@@ -67,6 +67,8 @@ export type AgentState = {
   };
   /** 消息在两次执行之间排队时也要保留保护，下一轮接手或任务结束就删除。 */
   pendingTools?: Record<string, ToolHistory>;
+  /** 等待本地重试的原派发轮次。即使没用过工具，也可能被后来完成的消息越过。 */
+  waitingAttempts?: Record<string, number>;
   /** 中断后转给人决定的提及：当时记下的改动步骤，人点「继续」时交给 Agent（最多留 50 条） */
   interruptedSteps?: Record<string, ExecutionStep[]>;
   /**

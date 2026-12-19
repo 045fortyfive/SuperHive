@@ -3375,6 +3375,206 @@ describe("AgentBridge", () => {
       expect((await store.load())?.undeliveredReports).toBeUndefined();
     });
 
+    it.each(["same", "other", "parked"] as const)(
+      "reconciles a wait behind the cursor exactly once without starting a turn (%s)",
+      async (mode) => {
+        const a = chat();
+        const b = chat();
+        const threadId = mode === "same" ? "A" : "B";
+        const steps = [{ summary: "write a.ts", done: true }];
+        const parkedSessions =
+          mode === "parked"
+            ? [{ threadId: "A", workspace: "", seenSeq: 0, parkedAt: a.createdAt }]
+            : [];
+        const invocations = [invocationFor(a, "running"), invocationFor(b, "completed")];
+        room.messages.push(a, b);
+        await startBridge(
+          {
+            ...baseState(),
+            threadId,
+            parkedSessions,
+            ...(mode === "parked" ? { lane: "sibling" } : {}),
+            lastProcessedSeq: b.seq,
+            processedMessageIds: [b.id],
+            pendingTools: { [a.id]: { executionId: "old", threadId: "A", mutated: true, steps } },
+          },
+          invocations,
+          mode === "same" ? [a, b] : [],
+        );
+        await room.handlers.onSnapshot({
+          self,
+          messages: [],
+          latestSeq: b.seq,
+          participants: [self],
+          invocations,
+        });
+        expect(room.reports).toEqual([
+          expect.objectContaining({
+            messageId: a.id,
+            attempt: 1,
+            status: "uncertain",
+            detailText: { key: "bridge.reconnectedGone" },
+          }),
+        ]);
+        expect(responder.calls).toHaveLength(0);
+        const saved = await store.load();
+        expect(saved).toMatchObject({
+          threadId,
+          parkedSessions,
+          processedMessageIds: [b.id, a.id],
+          lastProcessedSeq: b.seq,
+          interruptedSteps: { [a.id]: steps },
+        });
+        expect(saved?.pendingTools).toBeUndefined();
+      },
+    );
+
+    it("keeps the active crash recovery separate from an interrupted wait", async () => {
+      const a = chat();
+      const b = chat();
+      room.messages.push(a, b);
+      await startBridge(
+        {
+          ...baseState(),
+          lastProcessedSeq: b.seq,
+          threadId: "B",
+          waitingAttempts: { [a.id]: 1, [b.id]: 1 },
+          pendingTools: {
+            [a.id]: {
+              executionId: "old",
+              threadId: "A",
+              steps: [{ summary: "publish", done: true }],
+            },
+          },
+          inflight: crashed([b.id], { threadId: "B" }),
+        },
+        [invocationFor(a, "running"), invocationFor(b, "running")],
+        [b],
+      );
+      await waitUntil(() => responder.calls.length === 1);
+      expect(room.statuses(a.id)).toEqual(["uncertain"]);
+      expect(responder.calls[0]!.threadId).toBe("B");
+      expect(responder.calls[0]!.prompt).not.toContain("publish");
+      responder.finish("done", "B");
+      await waitUntil(() => room.statuses(b.id).includes("completed"));
+      expect(responder.calls).toHaveLength(1);
+      expect(await store.load()).not.toHaveProperty("waitingAttempts");
+    });
+
+    it("keeps an unfinished irreversible step for a human continuing an interrupted wait", async () => {
+      const a = chat();
+      const step = { summary: "publish", done: false, irreversible: true };
+      await startBridge(
+        {
+          ...baseState(),
+          lastProcessedSeq: a.seq + 120,
+          threadId: "B",
+          pendingTools: { [a.id]: { executionId: "old", threadId: "A", steps: [step] } },
+        },
+        [invocationFor(a, "running")],
+      );
+      expect(room.reports.at(-1)?.detailText).toEqual({
+        key: "bridge.crashedIrreversible",
+        params: { step: "publish" },
+      });
+      expect(responder.calls).toHaveLength(0);
+      room.handlers.onMention(
+        a,
+        a.seq,
+        true,
+        false,
+        false,
+        false,
+        undefined,
+        true,
+        undefined,
+        undefined,
+        2,
+      );
+      await waitUntil(() => responder.calls.length === 1);
+      expect(responder.calls[0]!.prompt).toContain("publish（可能没执行完）");
+      expect(responder.calls[0]!.prompt).not.toContain("会话已接上");
+      responder.finish("checked", "B");
+      await waitUntil(() => room.statuses(a.id).includes("completed"));
+    });
+
+    it("only closes the saved dispatch of an interrupted wait, even in a mixed batch", async () => {
+      const [a, b, c, d, e, f] = [chat(), chat(), chat(), chat(), chat(), chat()] as const;
+      const messages = [a, b, c, d, e, f];
+      room.messages.push(...messages);
+      const state = {
+        ...baseState(),
+        waitingAttempts: { [a.id]: 3, [b.id]: 2, [c.id]: 2 },
+        pendingTools: Object.fromEntries(
+          messages.map(({ id }) => [id, { executionId: "old", threadId: "original" }]),
+        ),
+      };
+      await startBridge(state, [
+        invocationFor(a, "running", { attempts: 3 }),
+        invocationFor(b, "cancelling", { attempts: 2 }),
+        invocationFor(c, "running", { attempts: 3 }),
+        invocationFor(d, "running", { attempts: 2 }),
+        invocationFor(e, "completed"),
+        invocationFor(f, "timed_out", { resolution: { kind: "dismissed" } }),
+      ]);
+      expect(room.reports).toEqual([
+        expect.objectContaining({ messageId: a.id, attempt: 3, status: "uncertain" }),
+        expect.objectContaining({ messageId: b.id, attempt: 2, status: "cancelled" }),
+      ]);
+      expect(responder.calls).toHaveLength(0);
+      expect((await store.load())?.pendingTools).toBeUndefined();
+    });
+
+    it.each([true, false])(
+      "tracks the dispatch through a live wait and a restart after later work (tools=%s)",
+      async (tools) => {
+        extraTuning = { upstreamRetryDelaysMs: [60_000] };
+        const a = chat();
+        const b = chat();
+        const invocations = [invocationFor(a, "running", { attempts: 2 })];
+        await startBridge(baseState());
+        room.messages.push(a);
+        room.handlers.onMention(
+          a,
+          a.seq,
+          true,
+          false,
+          false,
+          false,
+          undefined,
+          false,
+          undefined,
+          undefined,
+          2,
+        );
+        await waitUntil(() => responder.calls.length === 1);
+        responder.fail(new AgentUpstreamError("429", "A", "rate_limited", tools));
+        await waitUntil(() => room.reports.some((r) => r.failure === "rate_limited"));
+        await bridge.whenIdle(5);
+        await room.handlers.onSnapshot({
+          self,
+          messages: [a],
+          participants: [self],
+          latestSeq: a.seq,
+          invocations,
+        });
+        expect(room.statuses(a.id)).not.toContain("uncertain");
+        room.messages.push(b);
+        room.handlers.onMention(b, b.seq, false);
+        await waitUntil(() => responder.calls.length === 2);
+        responder.finish("NO_REPLY", "A");
+        await waitUntil(() => room.statuses(b.id).includes("completed"));
+        await bridge.stop();
+        room.reports = [];
+        await startBridge(undefined, invocations);
+        expect(room.reports).toEqual([
+          expect.objectContaining({ messageId: a.id, status: "uncertain", attempt: 2 }),
+        ]);
+        expect(responder.calls).toHaveLength(2);
+        expect(await store.load()).not.toHaveProperty("waitingAttempts");
+      },
+    );
+
     it("still reports reconnectedGone for a running call it knows nothing about", async () => {
       const mention = chat();
       room.messages.push(mention);
