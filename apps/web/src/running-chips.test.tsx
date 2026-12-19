@@ -364,6 +364,24 @@ describe("输入框上方的胶囊只占一行", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
+  it("按下空白处关闭时挡住触屏后续的抢焦点动作，点其他控件则让它正常聚焦", () => {
+    const { bar } = setup(five);
+    const more = within(bar).getByRole("button", { name: "还有 3 个 Agent" });
+    const press = (target: HTMLElement) =>
+      fireEvent(target, new MouseEvent("pointerdown", { bubbles: true, cancelable: true }));
+
+    fireEvent.click(more);
+    expect(press(within(bar).getByText("正在处理"))).toBe(false);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(more);
+
+    fireEvent.click(more);
+    const other = within(bar).getByRole("button", { name: "a1" });
+    expect(press(other)).toBe(true);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).not.toBe(more);
+  });
+
   it("等你回答、等你决定的排最前，多到一行放不下也不收进「+N」", () => {
     const { bar, shown, jump } = setup([
       { name: "a1" },

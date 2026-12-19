@@ -9,6 +9,7 @@ import {
 } from "./attention";
 import { Icon } from "./app-icons";
 import { AvatarGlyph } from "./avatar";
+import { isBlankPointerDown } from "./context-menu";
 import { returnFocus } from "./focus-return";
 import { t } from "./i18n";
 import { Input } from "./input";
@@ -330,13 +331,14 @@ function MoreAgents({
     if (document.activeElement === document.body) menu.current?.focus({ preventScroll: true });
   }, [rows, query]);
 
-  const close = () => {
+  const close = (outside?: PointerEvent) => {
     setOpen(false);
     setQuery("");
-    // 点别的控件时保留目标焦点，点空白处才还给「+N」。
-    window.setTimeout(() => {
-      if (document.activeElement?.matches("body, .chat-panel")) returnFocus(trigger.current);
-    });
+    // 触屏松手后才会合成 mousedown，可能抢走已经还给「+N」的焦点。只拦空白处。
+    if (outside && isBlankPointerDown(outside)) {
+      outside.preventDefault();
+      returnFocus(trigger.current);
+    }
   };
 
   const select = (row: AgentActivityRow) => {
