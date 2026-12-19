@@ -173,6 +173,203 @@ function setup(
   return { view, jump, props };
 }
 
+const busyWorker: Props["participants"][number] = {
+  id: "worker",
+  roomId: "general",
+  username: "worker",
+  type: "agent",
+  status: "busy",
+  joinedAt: at,
+  lastSeenAt: at,
+};
+
+describe("详情只取本轮可见的信息", () => {
+  const inspect = () => {
+    fireEvent.click(screen.getByRole("button", { name: /查看调用详情/ }));
+    return screen.getByRole("dialog", { name: "调用详情" });
+  };
+  it("优先显示自己的任务正文、最新进度和对应的消息入口", () => {
+    const trigger = {
+      ...question,
+      content: "> #6320 · Bob\n> 旧内容\n\n@worker **修复回焦**，再测试。",
+    };
+    const progress = { ...reply, kind: "progress" as const, content: "已修复，正在回归" };
+    const messages = [
+      trigger,
+      progress,
+      ...[
+        { senderId: "same-name" },
+        { parentMessageId: "other" },
+        { createdAt: "2026-11-25T00:00:00.000Z" },
+        { deletedAt: at },
+      ].map((extra, i) => ({
+        ...progress,
+        ...extra,
+        id: "other-" + i,
+        seq: 6410 + i,
+        content: "不要串进详情",
+      })),
+    ];
+    const { jump } = setup(messages, [running]);
+    const dialog = inspect();
+    expect(within(dialog).getByRole("heading").textContent).toBe("修复回焦，再测试。");
+    expect(dialog.textContent).toContain("Alice 发起");
+    expect(dialog.textContent).toContain(progress.content);
+    expect(dialog.textContent).not.toContain("不要串进详情");
+    fireEvent.click(within(dialog).getByRole("button", { name: "原消息 #6370" }));
+    expect(jump.jumpToMessage).toHaveBeenCalledWith(question.id, { focus: true });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+  it("重试的新步骤比服务端开工时间早 120ms 也要显示，撤回进度不能从调用缓存重现", () => {
+    const removed: ChatMessage = { ...reply, kind: "progress", content: "", deletedAt: at };
+    const retry = { ...running, attempts: 2, progress: "旧的摘要" };
+    const { view, props } = setup([question, removed], [retry]);
+    const dialog = inspect();
+    expect(dialog.textContent).not.toMatch(/旧的摘要|完整执行过程/);
+    const traces: Props["traces"] = new Map([
+      [
+        running.id,
+        [
+          {
+            id: "new",
+            kind: "tool",
+            tool: "command",
+            startedAt: new Date(Date.parse(at) - 120).toISOString(),
+            endedAt: new Date(Date.parse(at) + 80).toISOString(),
+            summary: "pnpm test second-pass",
+          },
+        ],
+      ],
+    ]);
+    view.rerender(<MessageList {...props} traces={traces} />);
+    expect(dialog.textContent).toContain("pnpm test second-pass");
+    expect(dialog.textContent).toContain("完整执行过程（1 步）");
+    expect(dialog.textContent).not.toContain("旧的摘要");
+  });
+
+  it.each(["choice", "text", undefined] as const)(
+    "执行中 %s 等待消息不被心跳覆盖，处理后移除",
+    (ask) => {
+      const summary = ask ? "复核哪个平台？" : "运行滚动回归测试";
+      const request: ChatMessage = {
+        ...reply,
+        kind: "question",
+        approval: { requestId: "request", tool: "Bash", ask },
+        text: { key: ask ? "approval.ask" : "approval.request", params: { summary } },
+        content: "@Alice " + summary + "（10 分钟内有效）",
+      };
+      const pending: Invocation = {
+        ...running,
+        progress: "等待中：" + summary,
+        progressText: {
+          key: ask ? "invocation.askWaiting" : "invocation.approvalWaiting",
+          params: { summary },
+        },
+      };
+      const { view, props, jump } = setup([question, request], [pending], {}, [busyWorker]);
+      const renderFor = (task: Invocation, open: boolean) =>
+        view.rerender(
+          <MessageList
+            {...props}
+            invocations={new Map([[task.id, task]])}
+            pendingApprovals={new Set(open ? [request.id] : [])}
+          />,
+        );
+      renderFor(pending, true);
+      const dialog = inspect();
+      expect(dialog.textContent!.split(summary)).toHaveLength(2);
+      renderFor({ ...running, progress: "仅 Bridge 心跳；未上报步骤" }, true);
+      expect(within(dialog).getByText(summary)).toBeTruthy();
+      expect(dialog.textContent).not.toMatch(/进度未知|判断执行进度|10 分钟内有效/);
+      expect(dialog.textContent).toContain(ask ? "等你回答" : "等待确认");
+      const label = ask ? "查看提问" : "查看申请";
+      fireEvent.click(within(dialog).getByRole("button", { name: label }));
+      expect(jump.jumpToMessage).toHaveBeenCalledWith(request.id, { focus: true });
+      const reopened = inspect();
+      renderFor(pending, false);
+      expect(reopened.textContent).not.toContain(summary);
+      expect(reopened.textContent).not.toContain(label);
+    },
+  );
+
+  it("只显示本轮有效申请，旧版消息没有结构化摘要时用可见正文", () => {
+    const request: ChatMessage = {
+      ...reply,
+      kind: "question",
+      approval: { requestId: "req", tool: "Bash" },
+      content: "运行桌面测试",
+    };
+    const invalid = [
+      { withdrawn: { at, reason: "取消" } },
+      { deletedAt: at },
+      { createdAt: "2026-11-24T00:00:00.000Z" },
+      { senderId: "someone-else" },
+      { parentMessageId: "unrelated" },
+    ].map((patch, i) => ({
+      ...request,
+      ...patch,
+      id: "other" + i,
+      seq: 6410 + i,
+      content: "旧申请",
+    }));
+    const messages = [question, request, ...invalid];
+    const { view, props } = setup(messages, [running]);
+    view.rerender(<MessageList {...props} pendingApprovals={new Set(messages.map((m) => m.id))} />);
+    const dialog = inspect();
+    expect(dialog.textContent).toContain(request.content);
+    expect(dialog.textContent).not.toContain("旧申请");
+  });
+
+  it("过程中收回访客权限时立即移除操作预览和完整过程，撤回任务时关掉详情", () => {
+    const { view, props } = setup([question], [{ ...running, progress: "读取 file-one.ts" }]);
+    const traces: Props["traces"] = new Map([
+      [
+        running.id,
+        [{ id: "s", kind: "tool", tool: "read", summary: "file-one.ts", startedAt: at }],
+      ],
+    ]);
+    const renderFor = (showTrace: boolean, recalled = false) =>
+      view.rerender(
+        <MessageList
+          {...props}
+          isOwner={false}
+          guest={{ showTrace } as Props["guest"]}
+          traces={traces}
+          messages={recalled ? [{ ...question, deletedAt: at, content: "" }] : [question]}
+        />,
+      );
+    renderFor(true);
+    const dialog = inspect();
+    expect(dialog.textContent).toContain("file-one.ts");
+    expect(dialog.textContent).toContain("完整执行过程");
+    renderFor(false);
+    expect(dialog.textContent).not.toMatch(/file-one.ts|完整执行过程|在终端打开会话|看改动/);
+    expect(within(dialog).getByText(question.content)).toBeTruthy();
+    renderFor(false, true);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+  it("打开本机会话时先退出模态详情，避免挡住忙碌确认", () => {
+    const { view, props } = setup([question], [running]);
+    const agent = { name: "worker" } as NonNullable<ReturnType<Props["localAgentFor"]>>;
+    view.rerender(<MessageList {...props} localAgentFor={() => agent} />);
+    const dialog = inspect();
+    fireEvent.click(within(dialog).getByRole("button", { name: "在终端打开会话" }));
+    expect(props.openAgentTerminal).toHaveBeenCalledWith(agent);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+  it("已完成时展示回复，撤回后清除摘录和跳转入口", () => {
+    const { view, props } = setup(
+      [question, reply],
+      [{ ...running, status: "completed", replyMessageId: reply.id }],
+    );
+    const dialog = inspect();
+    expect(within(dialog).getByText(reply.content)).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "查看回复" })).toBeTruthy();
+    view.rerender(<MessageList {...props} messages={[question, { ...reply, deletedAt: at }]} />);
+    expect(dialog.textContent).not.toMatch(/做完了|查看回复/);
+  });
+});
+
 describe("原消息 → 过程卡", () => {
   it("查看中的调用结束后详情继续更新，关闭后焦点跟随原消息的新入口", () => {
     const { view, props } = setup([question], [running]);
@@ -279,13 +476,7 @@ describe("过程卡 → 原消息", () => {
 });
 
 describe("对话流底部只留小胶囊", () => {
-  const worker = {
-    id: "worker",
-    roomId: "general",
-    username: "worker",
-    type: "agent",
-    status: "busy",
-  } as Props["participants"][number];
+  const worker = busyWorker;
 
   it("在跑的 Agent：底部一个「worker 正在处理」小胶囊，点了跳到它的过程卡", () => {
     const { view, jump } = setup([question], [running], {}, [worker]);
@@ -458,6 +649,17 @@ describe("底部「等你回答」卡片 → 具体那条提问", () => {
     expect(card.dataset.activityId).toBe("task");
     expect(view.container.querySelector(".thinking-card")).toBeNull();
     expect(view.container.querySelector('[data-message-id="question"] .invocation-row')).toBeNull();
+  });
+
+  it("详情显示等待中的提问，点查看提问回到答题处", () => {
+    const item = { ...waiting, questionMessageId: asked.id, questionSeq: asked.seq };
+    const { jump } = setup([question, asked], [item]);
+    fireEvent.click(screen.getByRole("button", { name: /查看调用详情/ }));
+    const dialog = screen.getByRole("dialog", { name: "调用详情" });
+    expect(within(dialog).getByText("要不要顺手把旧数据也迁过去？")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "查看提问" }));
+    expect(jump.locateAttention).toHaveBeenCalledWith(item, undefined, { focus: true });
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   const choice: ChatMessage = {

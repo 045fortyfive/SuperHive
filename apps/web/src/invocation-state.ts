@@ -1,24 +1,29 @@
-import { type Invocation, type InvocationState, type TraceStep } from "@superhive/protocol";
-import { t } from "./i18n";
+import {
+  INVOCATION_QUIET_MS,
+  type Invocation,
+  type InvocationState,
+  type TraceStep,
+} from "@superhive/protocol";
+import { localized, t } from "./i18n";
 
-const toolLabels: Record<string, string> = {
-  read: "读文件",
-  write: "改文件",
-  search: "搜索",
-  command: "跑命令",
-  collaboration: "协作工具",
-  other: "调用工具",
-};
-const phaseLabels: Record<string, string> = {
-  starting: "启动中",
-  working: "处理中",
-  thinking: "思考中",
-  tool_running: "工具执行中",
-  tool_completed: "工具刚结束",
-};
+const toolLabels = localized(() => ({
+  read: t("读文件"),
+  write: t("改文件"),
+  search: t("搜索"),
+  command: t("执行命令"),
+  collaboration: t("协作工具"),
+  other: t("调用工具"),
+}));
+const phaseLabels = localized(() => ({
+  starting: t("启动中"),
+  working: t("处理中"),
+  thinking: t("思考中"),
+  tool_running: t("工具执行中"),
+  tool_completed: t("工具刚结束"),
+}));
 
 function duration(value: number): string {
-  const seconds = Math.round(value / 1000);
+  const seconds = Math.floor(value / 1000);
   if (seconds < 60) return t("{0} 秒", { 0: seconds });
   const minutes = Math.floor(seconds / 60);
   return minutes < 60
@@ -26,137 +31,156 @@ function duration(value: number): string {
     : t("{0} 小时 {1} 分钟", { 0: Math.floor(minutes / 60), 1: minutes % 60 });
 }
 
-/** 最后一步：优先用执行过程里的摘要（命令、文件），没有时用 Runtime 上报的工具和阶段 */
-export function lastStepText(
-  invocation: Invocation,
-  steps?: readonly TraceStep[],
-): string | undefined {
-  const step = steps?.at(-1);
-  if (step) {
-    if (step.kind === "tool") {
-      const name =
-        step.name ?? (step.tool ? t(toolLabels[step.tool] ?? "调用工具") : t("调用工具"));
-      return step.summary ? `${name} ${step.summary}` : name;
-    }
-    if (step.kind === "thinking") return t("思考中");
-    if (step.text) return step.text.length > 60 ? `${step.text.slice(0, 60)}…` : step.text;
-  }
-  const runtime = invocation.runtime;
-  const parts = [
-    runtime?.tool ? t(toolLabels[runtime.tool] ?? "调用工具") : undefined,
-    runtime?.phase ? t(phaseLabels[runtime.phase] ?? "处理中") : undefined,
-  ].filter(Boolean);
-  return parts.length ? parts.join(" · ") : undefined;
-}
+type Update = { text: string; at?: string; label?: string };
+type Activity = { operation?: Update; note?: Update; lastAt?: string; heartbeatOnly: boolean };
 
 /**
- * 调用详情里「为什么是这个状态」的一句话；tone=warning 表示需要人留意（离线、迟迟没开始、长时间没进展）。
- * 已结束的调用不解释（状态本身就是结论），返回 undefined。
+ * 过程按首次出现排序，并行工具可能先开始后结束。比较实际事件时间，
+ * 不把调用 updatedAt、心跳或 API 报错算成进展。思考事件只取时间和阶段。
  */
+export function recentActivity(
+  invocation: Invocation,
+  steps: readonly TraceStep[] = [],
+  progress?: Update,
+  allowRawProgress = true,
+): Activity {
+  const { runtime } = invocation;
+  let lastAt = runtime?.lastProgressAt;
+  let note = progress;
+  let tool: TraceStep | undefined;
+  let thinking: TraceStep | undefined;
+  const at = (step: TraceStep) => step.endedAt ?? step.startedAt;
+  const newer = (a: string, b?: string) => !b || Date.parse(a) >= Date.parse(b);
+  for (const step of steps) {
+    const time = at(step);
+    if (newer(time, lastAt)) lastAt = time;
+    if (step.kind === "tool" && (!tool || newer(time, at(tool)))) tool = step;
+    if (step.kind === "thinking" && (!thinking || newer(time, at(thinking)))) thinking = step;
+    if (step.kind === "text" && step.text && newer(time, note?.at)) {
+      note = { text: step.text, at: time };
+    }
+  }
+  if (note?.at && newer(note.at, lastAt)) lastAt = note.at;
+  let operation: Update | undefined;
+  if (tool) {
+    const name = toolLabels[tool.tool ?? "other"];
+    const summary = tool.summary || tool.name;
+    const label =
+      tool.status === "error"
+        ? t("{0}失败", { 0: name })
+        : tool.status === "ok"
+          ? t("{0}已完成", { 0: name })
+          : name;
+    operation = { text: summary || label, label: summary ? label : undefined, at: at(tool) };
+  } else if (runtime?.phase || runtime?.tool) {
+    operation = {
+      text: [runtime.tool && toolLabels[runtime.tool], runtime.phase && phaseLabels[runtime.phase]]
+        .filter(Boolean)
+        .join(" · "),
+      at: runtime.lastProgressAt,
+    };
+  } else if (thinking && !note) {
+    operation = { text: t("思考"), at: at(thinking) };
+  }
+
+  // Bridge 的定时心跳也会写 progress。只有「上次」后面是此前的实际操作，时间未知。
+  // 这两类等待提示由尚未处理的提问消息展示，处理后缓存里的提示也不能再出现。
+  const key = invocation.progressText?.key;
+  const raw =
+    key !== "invocation.askWaiting" &&
+    key !== "invocation.approvalWaiting" &&
+    (allowRawProgress || invocation.progressText)
+      ? invocation.progress?.trim()
+      : undefined;
+  const heartbeat = /^仅 Bridge 心跳；/u.test(raw ?? "");
+  const reported = heartbeat ? /；上次：(.+)$/u.exec(raw ?? "")?.[1] : raw;
+  if (reported && (invocation.progressText || (!note && !tool))) note = { text: reported };
+  return { operation, note, lastAt, heartbeatOnly: heartbeat && !lastAt };
+}
+
+/** 排队、停顿和断线的依据。已经展示的操作、提问和报错不用在这里再重复一遍。 */
 export function stateExplanation(
   state: InvocationState,
   invocation: Invocation,
-  steps?: readonly TraceStep[],
+  activity: Activity,
+  now: number,
 ): { text: string; tone: "info" | "warning" } | undefined {
-  const agent = `@${invocation.agentName}`;
-  const step = lastStepText(invocation, steps);
-  const lastStep = step ? t("，最后一步是「{0}」", { 0: step }) : "";
   switch (state.code) {
     case "queued_offline":
+      return { tone: "warning", text: t("Agent 离线，上线后会自动收到任务。") };
+    case "queued_behind":
       return {
-        tone: "warning",
-        text: t("{0} 离线，消息留在服务端，等它上线后才会开始（已等 {1}）。", {
-          0: agent,
-          1: duration(state.waitedMs),
-        }),
+        tone: "info",
+        text: state.current
+          ? t("前面还有 {0} 个任务，正在处理 {1} 发起的任务。", {
+              0: state.ahead,
+              1: state.current.requesterName,
+            })
+          : t("前面还有 {0} 个任务。", { 0: state.ahead }),
       };
-    case "queued_behind": {
-      const current = state.current
-        ? t("，它正在做 {0} 派的任务", { 0: state.current.requesterName })
-        : "";
-      return {
-        tone: state.stalled ? "warning" : "info",
-        text: t("{0} 手上还有 {1} 个任务排在前面{2}；轮到后自动开始（已等 {3}）。", {
-          0: agent,
-          1: state.ahead,
-          2: current,
-          3: duration(state.waitedMs),
-        }),
-      };
-    }
     case "queued_undelivered":
       return state.stalled
-        ? {
-            tone: "warning",
-            text: t("已派出 {0}，{1} 在线但还没确认收到，可能连接异常。", {
-              0: duration(state.waitedMs),
-              1: agent,
-            }),
-          }
-        : { tone: "info", text: t("已派出，等 {0} 确认收到。", { 0: agent }) };
+        ? { tone: "warning", text: t("Agent 在线，但还没确认收到任务。") }
+        : { tone: "info", text: t("等待 Agent 确认收到任务。") };
     case "queued_received":
       return state.stalled
-        ? {
-            tone: "warning",
-            text: t("{0} 已收到，但 {1} 了还没开始。", { 0: agent, 1: duration(state.waitedMs) }),
-          }
-        : { tone: "info", text: t("{0} 已收到，马上开始。", { 0: agent }) };
+        ? { tone: "warning", text: t("Agent 已收到任务，还没开始执行。") }
+        : undefined;
     case "running_active":
-      return {
-        tone: "info",
-        text: t("正在执行：最近一次进展在 {0} 前{1}。", {
-          0: duration(state.quietMs),
-          1: lastStep,
-        }),
-      };
     case "running_quiet":
-      return {
-        tone: "warning",
-        text: t(
-          "已经 {0}没有新的执行事件{1}；可能在跑耗时的命令，也可能卡住了，不会自动停止或重试。",
-          {
-            0: duration(state.quietMs),
-            1: lastStep,
-          },
-        ),
-      };
-    case "running_heartbeat":
+    case "running_heartbeat": {
+      const runtime = invocation.runtime;
+      if (runtime?.lastError && !runtime.lastError.recoveredAt) return undefined;
+      if (activity.lastAt) {
+        const quiet = Math.max(0, now - Date.parse(activity.lastAt));
+        if (quiet >= INVOCATION_QUIET_MS) {
+          return {
+            tone: "warning",
+            text: t("已有 {0}没有新进展，任务可能仍在运行。", { 0: duration(quiet) }),
+          };
+        }
+        if (activity.note || activity.operation) return undefined;
+        return { tone: "info", text: t("{0}前收到执行进展。", { 0: duration(quiet) }) };
+      }
+      if ((activity.note && !activity.heartbeatOnly) || activity.operation || invocation.failure)
+        return undefined;
+      const heartbeat = runtime?.lastHeartbeatAt;
       return {
         tone: "info",
-        text: t("这种 Runtime 不上报执行过程，只能确认 Bridge {0} 前还在。", {
-          0: duration(state.quietMs),
-        }),
+        text: heartbeat
+          ? t("{0}前收到心跳，暂时无法判断执行进度。", {
+              0: duration(Math.max(0, now - Date.parse(heartbeat))),
+            })
+          : t("还没有执行记录，暂时无法判断进度。"),
       };
+    }
     case "running_offline":
-      return {
-        tone: "warning",
-        text: t("{0} 执行到一半断线了；重连后会继续上报，没重连回来会按结果未知处理。", {
-          0: agent,
-        }),
-      };
-    case "waiting_human":
-      return {
-        tone: "info",
-        text: t("{0} 提了问题，在等人回答；回答后它会接着做。", { 0: agent }),
-      };
+      return { tone: "warning", text: t("Agent 已断线，等待重新连接。") };
     case "blocked":
+      if (invocation.resolution || invocation.detail) return undefined;
       return {
         tone: "warning",
         text:
           state.reason === "guest_approval"
             ? t("访客发起的任务，在等房主批准。")
             : state.reason === "ping_pong"
-              ? t("两个 Agent 没人插话地互相 @ 来回太多轮，像在绕圈子，需要人点「继续」才会执行。")
-              : t("Agent 之间连续对话超过预算被拦下，需要人点「继续」才会执行。"),
+              ? t("两个 Agent 反复互相调用，已暂停。")
+              : t("已达到连续对话上限。"),
       };
     case "cancelling":
-      return {
-        tone: state.waitedMs >= 30_000 ? "warning" : "info",
-        text: t("已请求停止 {0}，等 {1} 确认真的停下。", {
-          0: duration(state.waitedMs),
-          1: agent,
-        }),
-      };
+      return invocation.detail
+        ? undefined
+        : {
+            tone: state.waitedMs >= 30_000 ? "warning" : "info",
+            text: t("等待 Agent 确认停止。"),
+          };
+    case "timed_out":
+      return invocation.detail || invocation.resolution
+        ? undefined
+        : {
+            tone: "warning",
+            text: t("未收到任务结果，仍可能有延迟的回复。"),
+          };
     default:
       return undefined;
   }

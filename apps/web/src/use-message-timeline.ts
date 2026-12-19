@@ -29,6 +29,23 @@ export type FlashTargets = {
 };
 const EMPTY_FLASH: FlashTargets = { messageIds: new Set(), invocationIds: new Set() };
 
+type JumpOptions = { focus?: boolean };
+type JumpTarget = { id: string } & JumpOptions;
+
+/** 从详情主动跳出时，焦点跟到消息本身，不能留在屏外入口或选中「允许」等可直接提交的按钮。 */
+function focusMessage(target: HTMLElement) {
+  const temporary = !target.hasAttribute("tabindex");
+  if (temporary) target.tabIndex = -1;
+  target.focus({ preventScroll: true });
+  if (temporary) {
+    const restore = () => target.removeAttribute("tabindex");
+    const root = target.getRootNode();
+    if ((root instanceof ShadowRoot || root instanceof Document) && root.activeElement === target)
+      target.addEventListener("blur", restore, { once: true });
+    else restore();
+  }
+}
+
 /** 消息列表的渲染窗口：只挂载当前话题里最近的一段，更早的按需展开 */
 export function useMessageWindow({ messages }: { messages: ChatMessage[] }) {
   // 渲染窗口：只挂载最近的一段消息，重房间切换时的同步提交成本与内存尖峰被限定为常量；
@@ -118,9 +135,9 @@ export function useMessageJump({
 }) {
   const { messageListRef, bottomAnimationRef, detachAnimationCancelRef, nearBottomRef } = scroll;
   const [highlightedMessageId, setHighlightedMessageId] = useState<string>();
-  const [pendingJumpId, setPendingJumpId] = useState<string>();
+  const [pendingJump, setPendingJump] = useState<JumpTarget>();
   /** 产物面板「定位到消息」：目标消息还没载入时先补拉，载入后再跳 */
-  const [pendingLocate, setPendingLocate] = useState<string>();
+  const [pendingLocate, setPendingLocate] = useState<JumpTarget>();
   // 切换房间后待定位的消息（在新房间快照到达后再滚动过去）；带序号的不在最近记录里时先补拉
   const [crossRoomJump, setCrossRoomJump] = useState<{
     roomId: string;
@@ -132,13 +149,14 @@ export function useMessageJump({
   const [attentionJump, setAttentionJump] = useState<{
     invocation: Invocation;
     triggerSeq?: number;
+    options?: JumpOptions;
   }>();
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
 
-  function locateAttention(invocation: Invocation, triggerSeq?: number) {
+  function locateAttention(invocation: Invocation, triggerSeq?: number, options?: JumpOptions) {
     if (window.matchMedia?.("(max-width: 1100px)").matches) closeMobilePanel(false);
-    setAttentionJump({ invocation, ...(triggerSeq === undefined ? {} : { triggerSeq }) });
+    setAttentionJump({ invocation, options, ...(triggerSeq === undefined ? {} : { triggerSeq }) });
   }
 
   useEffect(() => {
@@ -240,14 +258,14 @@ export function useMessageJump({
         return;
       }
       setMessages(combined);
-      setPendingLocate(target.id);
+      setPendingLocate({ id: target.id, ...attentionJump.options });
     };
     void resolve().catch((reason: unknown) => {
       if (!valid()) return;
       setAttentionJump(undefined);
       setError(reason instanceof Error ? reason.message : String(reason));
       const trigger = messagesRef.current.find((message) => message.id === invocation.messageId);
-      if (trigger) setPendingLocate(trigger.id);
+      if (trigger) setPendingLocate({ id: trigger.id, ...attentionJump.options });
     });
     return () => {
       cancelled = true;
@@ -271,16 +289,17 @@ export function useMessageJump({
 
   // 点击已完成的调用跳到 Agent 回复：等目标消息挂载（可能需要先扩大渲染窗口）后再滚动并短暂高亮
   useEffect(() => {
-    if (!pendingJumpId) return;
+    if (!pendingJump) return;
     const list = messageListRef.current;
     const root = list?.shadowRoot ?? list;
-    const target = root?.querySelector<HTMLElement>(`[data-message-id="${pendingJumpId}"]`);
+    const target = root?.querySelector<HTMLElement>(`[data-message-id="${pendingJump.id}"]`);
     if (!target) return;
-    setPendingJumpId(undefined);
+    setPendingJump(undefined);
     cancelAnimationFrame(bottomAnimationRef.current);
     bottomAnimationRef.current = 0;
     detachAnimationCancelRef.current?.();
     nearBottomRef.current = false;
+    if (pendingJump.focus) focusMessage(target);
     const reduce =
       document.documentElement.dataset.reduceMotion === "true" ||
       window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -288,8 +307,8 @@ export function useMessageJump({
       block: "center",
       behavior: reduce ? "auto" : "smooth",
     });
-    setHighlightedMessageId(pendingJumpId);
-  }, [pendingJumpId, timeline]);
+    setHighlightedMessageId(pendingJump.id);
+  }, [pendingJump, timeline]);
 
   useEffect(() => {
     if (!highlightedMessageId) return;
@@ -346,12 +365,12 @@ export function useMessageJump({
 
   // 补拉的消息合进来之后再跳
   useEffect(() => {
-    if (!pendingLocate || !messages.some((message) => message.id === pendingLocate)) return;
+    if (!pendingLocate || !messages.some((message) => message.id === pendingLocate.id)) return;
     setPendingLocate(undefined);
-    jumpToMessage(pendingLocate);
+    jumpToMessage(pendingLocate.id, pendingLocate);
   });
 
-  function jumpToMessage(messageId: string) {
+  function jumpToMessage(messageId: string, options?: JumpOptions) {
     const index = messages.findIndex((message) => message.id === messageId);
     if (index < 0) return;
     setOpenMachineIds((current) => new Set(current).add(messageId));
@@ -361,7 +380,7 @@ export function useMessageJump({
     if (currentTopic && index < currentTopic.index) setExpandedTopicId(currentTopic.id);
     const needed = messages.length - index;
     if (needed > visibleLimit) setVisibleLimit(needed + 10);
-    setPendingJumpId(messageId);
+    setPendingJump({ id: messageId, focus: options?.focus });
   }
 
   /**
@@ -458,14 +477,14 @@ export function useMessageJump({
       return;
     }
     setMessages((current) => mergeMessages(current, loaded));
-    setPendingLocate(found.id);
+    setPendingLocate({ id: found.id });
   }
 
   return {
     highlightedMessageId,
     setHighlightedMessageId,
-    pendingJumpId,
-    setPendingJumpId,
+    pendingJumpId: pendingJump?.id,
+    setPendingJumpId: (id: string | undefined) => setPendingJump(id ? { id } : undefined),
     setCrossRoomJumpId,
     setCrossRoomJump,
     jumpToMessage,

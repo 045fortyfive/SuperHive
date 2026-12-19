@@ -172,6 +172,76 @@ describe("single connection room navigation", () => {
     return { ...hook, socket };
   }
 
+  it("同一调用重试先清掉上轮步骤，保留本轮步骤，不比较 Agent 和服务端的时钟", () => {
+    const { result, socket } = start();
+    const roomId = "general";
+    const id = "retry";
+    const startedAt = "2026-11-26T00:00:05.000Z";
+    const update = (attempts: number, status: string) =>
+      socket.receive({
+        type: "invocation.updated",
+        invocation: { id, roomId, attempts, status, startedAt, updatedAt: startedAt },
+      });
+    const trace = { type: "invocation.trace", roomId, invocationId: id };
+    const first = {
+      id: "step",
+      kind: "tool",
+      summary: "first",
+      startedAt: "2026-11-26T00:00:09.000Z",
+    };
+    const second = { ...first, summary: "second", startedAt: "2026-11-26T00:00:04.880Z" };
+    act(() => {
+      update(1, "running");
+      socket.receive({ ...trace, steps: [first] });
+      update(1, "failed");
+      socket.receive({ ...trace, ended: true, steps: [] });
+    });
+    expect(result.current.room.traces.get(id)).toEqual([first]);
+    act(() => update(2, "queued"));
+    expect(result.current.room.traces.has(id)).toBe(false);
+    act(() => update(2, "running"));
+    expect(result.current.room.traces.has(id)).toBe(false);
+    act(() => {
+      socket.receive({ ...trace, steps: [second] });
+      update(2, "running");
+      update(1, "failed");
+    });
+    expect(result.current.room.invocations.get(id)?.attempts).toBe(2);
+    expect(result.current.room.traces.get(id)).toEqual([second]);
+    // 即使缺失结束事件，下一轮的第一批步骤和轮次更新在同一次渲染中到达也不混轮。
+    act(() => {
+      update(3, "running");
+      socket.receive({ ...trace, steps: [{ ...first, id: "third" }] });
+    });
+    expect(result.current.room.traces.get(id)).toEqual([{ ...first, id: "third" }]);
+  });
+
+  it("断线期间重试并结束，快照只保留同轮的过程汇总", () => {
+    const { result, socket } = start();
+    const roomId = "general";
+    const task = { roomId, status: "completed", attempts: 1 };
+    const current = { ...task, id: "same" };
+    const retry = { ...task, id: "retry" };
+    const step = { id: "original", kind: "text", startedAt: "2026-11-26T00:00:00Z", text: "进展" };
+    act(() => {
+      socket.receive({ ...snapshot(roomId), invocations: [current, retry] });
+      for (const invocationId of [current.id, retry.id]) {
+        socket.receive({
+          type: "invocation.trace",
+          roomId,
+          invocationId,
+          steps: [step],
+          ended: true,
+        });
+      }
+    });
+    expect(result.current.room.traces.size).toBe(2);
+    act(() =>
+      socket.receive({ ...snapshot(roomId), invocations: [current, { ...retry, attempts: 2 }] }),
+    );
+    expect([...result.current.room.traces]).toEqual([[current.id, [step]]]);
+  });
+
   it("switches without reconnecting, restores cached data immediately, and catches up", async () => {
     const { result, socket } = start();
     act(() => result.current.switchRoom("second"));

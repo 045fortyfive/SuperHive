@@ -2,7 +2,8 @@ import { InvocationUsage } from "./usage";
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { explainInvocationState, type Invocation, type TraceStep } from "@superhive/protocol";
-import { stateExplanation } from "./invocation-state";
+import { AvatarGlyph } from "./avatar";
+import { recentActivity, stateExplanation } from "./invocation-state";
 import { TraceLog } from "./live-trace";
 import "./styles/invocation-details.css";
 import { t } from "./i18n";
@@ -48,16 +49,43 @@ function Timestamp({
   );
 }
 
-function Clock({ value, now, options }: { value?: string; now: number; options: TimeOptions }) {
-  if (!value || !Number.isFinite(Date.parse(value))) return <span>{t("尚未收到")}</span>;
-  const age = Math.max(0, Math.floor((now - Date.parse(value)) / 1000));
+/** 消息预览只来自这个房间里可见的原消息、进度及回复。 */
+export type InvocationContext = {
+  from: string;
+  title: string;
+  seq?: number;
+  attachments?: number;
+  reply?: string;
+  progress?: { text: string; at: string };
+  allowRawProgress: boolean;
+  question?: string;
+  locateQuestion?: () => void;
+  pending?: { id: string; kind: "approval" | "question"; text: string; at: string };
+};
+
+function ActivityLine({
+  label,
+  text,
+  at,
+  options,
+  code,
+}: {
+  code?: boolean;
+  label: string;
+  text: string;
+  at?: string;
+  options: TimeOptions;
+}) {
   return (
-    <span>
-      <Timestamp value={value} options={options} />
-      <small>
-        {age < 60 ? t("{0} 秒前", { 0: age }) : t("{0} 分钟前", { 0: Math.floor(age / 60) })}
-      </small>
-    </span>
+    <div className="invocation-details-activity">
+      <div className="invocation-details-activity-head">
+        <strong>{label}</strong>
+        {at && <Timestamp value={at} options={options} />}
+      </div>
+      <Tooltip content={text} overflowOnly>
+        <p className="invocation-details-excerpt">{code ? <code>{text}</code> : text}</p>
+      </Tooltip>
+    </div>
   );
 }
 
@@ -79,6 +107,10 @@ function statusTone(invocation: Invocation): "active" | "done" | "attention" | "
 
 export function InvocationDetails({
   invocation,
+  context,
+  avatar,
+  onSource,
+  onQuestion,
   steps,
   label,
   agentOnline,
@@ -96,6 +128,10 @@ export function InvocationDetails({
   /** 打开「代码」面板看这个 Agent 的改动（能看工作区的人才有） */
   onViewChanges?: () => void;
   invocation: Invocation;
+  context?: InvocationContext;
+  avatar?: string;
+  onSource?: () => void;
+  onQuestion?: () => void;
   /** 同房间的其它调用：解释排队时排在谁后面 */
   others?: readonly Invocation[];
   /** 执行过程（房主和获准看过程的访客的页面有） */
@@ -111,7 +147,6 @@ export function InvocationDetails({
   onJump?: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  const titleId = useId();
   const descriptionId = useId();
   const [now, setNow] = useState(Date.now);
   // 弹窗跨零点开着：「23:59:58」过了零点变成「昨天 23:59:58」
@@ -122,7 +157,7 @@ export function InvocationDetails({
   const help = invocationFailureHelp(invocation, provider);
   const report =
     diagnostics.report && canReportInvocation(invocation) ? diagnostics.report : undefined;
-  const inProgress = ["queued", "running", "timed_out", "cancelling"].includes(invocation.status);
+  const inProgress = ["queued", "running", "cancelling"].includes(invocation.status);
   const terminalAt = invocation.finishedAt ?? (!inProgress ? invocation.updatedAt : undefined);
   const elapsed = Math.max(
     0,
@@ -132,12 +167,12 @@ export function InvocationDetails({
         1000,
     ),
   );
-  const liveLabel =
-    connectionState === "online"
-      ? t("随事件实时更新")
-      : connectionState === "connecting"
-        ? t("正在重连 · 显示最近快照")
-        : t("连接未确认或已断开 · 显示最近快照");
+  const snapshot =
+    connectionState === "connecting"
+      ? t("正在重连 · 显示最近快照")
+      : connectionState === "offline"
+        ? t("连接已断开 · 显示最近快照")
+        : undefined;
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
@@ -168,12 +203,40 @@ export function InvocationDetails({
     };
   }, []);
 
-  const tone = statusTone(invocation);
-  const explanation = stateExplanation(
-    explainInvocationState({ invocation, agentOnline, others: others ?? [], now }),
-    invocation,
-    steps,
-  );
+  const state = explainInvocationState({ invocation, agentOnline, others: others ?? [], now });
+  const activity = recentActivity(invocation, steps, context?.progress, context?.allowRawProgress);
+  const pending = context?.pending;
+  const explanation =
+    pending && state.code !== "running_offline"
+      ? undefined
+      : stateExplanation(state, invocation, activity, now);
+  const warning = explanation?.tone === "warning" || (error && !error.recoveredAt);
+  const tone = inProgress && warning ? "attention" : statusTone(invocation);
+  const detail =
+    invocation.detail !== label &&
+    invocation.detail !== activity.note?.text &&
+    !(context?.question && invocation.detailText?.key === "invocation.waitingAnswer")
+      ? invocation.detail
+      : undefined;
+  const showActivity =
+    invocation.status === "running" ||
+    invocation.status === "failed" ||
+    invocation.status === "timed_out" ||
+    invocation.status === "cancelling";
+  const question = pending?.text ?? context?.question;
+  let caption = label;
+  if (state.code === "running_offline") caption = t("已断线");
+  else if (pending) caption = pending.kind === "approval" ? t("等待确认") : label;
+  else if (invocation.status === "running" && error && !error.recoveredAt)
+    caption = error.code === 429 ? t("被限流") : t("API 异常{0}", { 0: "" });
+  else if (
+    invocation.status === "running" &&
+    !activity.lastAt &&
+    !activity.operation &&
+    (!activity.note || activity.heartbeatOnly) &&
+    !detail
+  )
+    caption = t("进度未知");
   const capability =
     runtime?.observability === "full"
       ? t("完整事件能力")
@@ -184,7 +247,7 @@ export function InvocationDetails({
     <dialog
       ref={ref}
       className="invocation-details"
-      aria-labelledby={titleId}
+      aria-label={t("调用详情")}
       aria-describedby={descriptionId}
       onCancel={(event) => {
         event.preventDefault();
@@ -203,12 +266,30 @@ export function InvocationDetails({
       }}
     >
       <header className="invocation-details-header">
-        <div>
-          <p className="invocation-details-eyebrow">
-            {t("@{0} · 第 {1} 次执行", { 0: invocation.agentName, 1: invocation.attempts })}
-          </p>
-          <h2 id={titleId}>{t("调用详情")}</h2>
+        <span className="avatar agent" aria-hidden="true">
+          <AvatarGlyph
+            type="agent"
+            name={invocation.agentName}
+            avatar={avatar}
+            provider={provider}
+          />
+        </span>
+        <div className="invocation-details-identity" id={descriptionId}>
+          <Tooltip content={invocation.agentName} overflowOnly>
+            <strong className="invocation-details-name">{invocation.agentName}</strong>
+          </Tooltip>
+          <span className="invocation-details-state" data-tone={tone} role="status">
+            {caption}
+          </span>
         </div>
+        {Number.isFinite(elapsed) && (
+          <Tooltip content={inProgress ? t("已用时间") : t("本次耗时")}>
+            <span className="invocation-details-elapsed">
+              <Icon name="clock" size={14} />
+              {t("{0} 分 {1} 秒", { 0: Math.floor(elapsed / 60), 1: elapsed % 60 })}
+            </span>
+          </Tooltip>
+        )}
         <IconButton
           className="invocation-details-close"
           label={t("关闭调用详情")}
@@ -218,67 +299,71 @@ export function InvocationDetails({
         </IconButton>
       </header>
       <div className="invocation-details-content">
-        <div
-          className="invocation-details-state"
-          data-tone={tone}
-          role="status"
-          aria-live="polite"
-          aria-atomic="true"
-        >
-          <span className="invocation-details-badge">
-            <span className="invocation-details-dot" aria-hidden="true" />
-            <strong>{label}</strong>
-          </span>
-          <span className="invocation-details-live">{liveLabel}</span>
+        <div className="invocation-details-task">
+          {context?.title && (
+            <Tooltip content={context.title} overflowOnly>
+              <h2 className="invocation-details-excerpt">{context.title}</h2>
+            </Tooltip>
+          )}
+          <div className="invocation-details-origin">
+            <span>{context?.from ?? t("{0} 发起", { 0: invocation.requesterName })}</span>
+            {onSource && (
+              <Button variant="link" onClick={onSource}>
+                {t("原消息 #{0}", { 0: context?.seq })}
+              </Button>
+            )}
+            {context?.attachments ? (
+              <span>
+                <Icon name="paperclip" size={13} />
+                {t("{0} 个附件", { 0: context.attachments })}
+              </span>
+            ) : null}
+            {invocation.attempts > 1 && <span>{t("第{0}次", { 0: invocation.attempts })}</span>}
+          </div>
         </div>
-        <dl className="invocation-details-stats" aria-live="off">
-          <div>
-            <dt>{inProgress ? t("已等待") : t("本次耗时")}</dt>
-            <dd>
-              {Number.isFinite(elapsed)
-                ? t("{0} 分 {1} 秒", { 0: Math.floor(elapsed / 60), 1: elapsed % 60 })
-                : t("未知")}
-            </dd>
-          </div>
-          <div>
-            <dt>{t("最近执行进展")}</dt>
-            <dd>
-              <Clock value={runtime?.lastProgressAt} now={now} options={timeOptions} />
-            </dd>
-          </div>
-          <div>
-            <dt>{t("Bridge 最近回报")}</dt>
-            <dd>
-              <Clock value={runtime?.lastHeartbeatAt} now={now} options={timeOptions} />
-            </dd>
-          </div>
-          <div>
-            <dt>{t("最近 Runtime 事件")}</dt>
-            <dd>
-              <Clock value={runtime?.lastRuntimeEventAt} now={now} options={timeOptions} />
-            </dd>
-          </div>
-        </dl>
+        {snapshot && <p className="invocation-details-snapshot">{snapshot}</p>}
         {explanation && (
           <section
             className={`invocation-details-why ${explanation.tone}`}
             aria-label={t("为什么是这个状态")}
           >
-            <h3>{t("为什么是这个状态")}</h3>
+            <Icon name={explanation.tone === "warning" ? "alert" : "activity"} size={17} />
             <p>{explanation.text}</p>
           </section>
+        )}
+        {question && (
+          <ActivityLine
+            label={pending?.kind === "approval" ? t("权限申请") : t("待回答的问题")}
+            text={question}
+            at={pending?.at}
+            options={timeOptions}
+          />
+        )}
+        {context?.reply && invocation.status === "completed" && (
+          <ActivityLine label={t("回复摘要")} text={context.reply} options={timeOptions} />
         )}
         {/* 认得出的报错先说一句人话、给处理按钮；原始报错照旧留在下面 */}
         {help && (
           <FailureHelpCard
-            help={help}
+            help={
+              !inProgress && help.kind === "rate_limited"
+                ? { ...help, fix: t("这次请求已结束，请稍后重试。") }
+                : help
+            }
             provider={provider}
             agentName={invocation.agentName}
             invocation={invocation}
             leave={onClose}
           />
         )}
-        {invocation.detail && <p className="invocation-details-callout">{invocation.detail}</p>}
+        {detail && !help && <p className="invocation-details-callout">{detail}</p>}
+        {invocation.resolution && (
+          <p className="invocation-details-callout">
+            {invocation.resolution.kind === "dismissed"
+              ? t("{0}已忽略", { 0: invocation.resolution.by ?? "" })
+              : (invocation.resolution.note ?? t("已被后续处理取代"))}
+          </p>
+        )}
         {error && (
           <section
             className={`invocation-details-notice ${error.recoveredAt ? "recovered" : "warning"}`}
@@ -290,14 +375,11 @@ export function InvocationDetails({
             </strong>
             <p>
               {t("发生于")} <Timestamp value={error.at} options={timeOptions} inSentence />
-              {error.retryAttempt
-                ? t("，记录到第 {0} 次重试", { 0: error.retryAttempt })
-                : t("，未提供重试次数")}
-              {t("。")}
+              {error.retryAttempt && t("，记录到第 {0} 次重试", { 0: error.retryAttempt })}
             </p>
             {!error.recoveredAt && error.nextRetryAt && inProgress && (
               <p>
-                {t("上报的预计重试时间： {0} ；不代表已执行或保证恢复。", {
+                {t("预计 {0} 重试，尚未确认。", {
                   0: messageTimeLabel(error.nextRetryAt, {
                     ...timeOptions,
                     seconds: true,
@@ -306,13 +388,26 @@ export function InvocationDetails({
                 })}
               </p>
             )}
-            {!error.recoveredAt && !inProgress && <p>{t("本次调用已结束，不表示仍在重试。")}</p>}
           </section>
         )}
-        {!agentOnline && (
-          <p className="invocation-details-description">
-            {t("Agent 当前离线；保留的是最后收到的信息。")}
-          </p>
+        {showActivity && (activity.operation || activity.note) && (
+          <section className="invocation-details-recent" aria-label={t("最近进展")}>
+            {activity.note && (
+              <ActivityLine
+                label={activity.heartbeatOnly ? t("上次进展") : t("进度消息")}
+                {...activity.note}
+                options={timeOptions}
+              />
+            )}
+            {activity.operation && (
+              <ActivityLine
+                {...activity.operation}
+                label={activity.operation.label ?? t("最近操作")}
+                code={!!activity.operation.label}
+                options={timeOptions}
+              />
+            )}
+          </section>
         )}
         {steps?.length ? (
           // 过程主要在对话流的卡片里看；这里收起放完整时间线，免得同一份内容摆两遍
@@ -323,16 +418,10 @@ export function InvocationDetails({
             <TraceLog invocation={invocation} steps={steps} />
           </Disclosure>
         ) : null}
-        {invocation.usage ? (
-          <InvocationUsage usage={invocation.usage} />
-        ) : (
-          !inProgress && (
-            <p className="invocation-details-description">
-              {runtime?.usage
-                ? t("没有收到这一轮的用量：可能在上报前就中断了。")
-                : t("这一轮没有用量记录：这种 Runtime 尚未接入用量采集，或 Agent 还在用旧版本。")}
-            </p>
-          )
+        {invocation.usage && (
+          <Disclosure className="invocation-details-usage" summary={t("用量与费用")}>
+            <InvocationUsage usage={invocation.usage} />
+          </Disclosure>
         )}
         {delegation && (
           <section aria-label={t("委派关系")}>
@@ -366,36 +455,54 @@ export function InvocationDetails({
           </section>
         )}
         <Disclosure className="invocation-details-metadata" summary={t("技术细节")}>
-          <p>
-            {t("观测能力")} <span className="invocation-details-capability">{capability}</span>
-          </p>
-          {runtime?.observability !== "full" && (
-            <p>
-              {runtime?.observability === "partial"
-                ? t("部分工具和响应事件可见；CLI 未暴露的内部重试或等待无法展示。")
-                : t("当前适配器尚未上报结构化执行事件，无法判断它在执行、等待还是重试。")}
-            </p>
-          )}
-          <dl>
-            <dt>{t("调用 ID")}</dt>
-            <dd>{invocation.id}</dd>
-            <dt>{t("最后更新")}</dt>
-            <dd>{fullMessageTime(invocation.updatedAt, { ...timeOptions, seconds: true })}</dd>
-          </dl>
-          <p id={descriptionId}>
-            {t(
-              "只展示已上报的执行事实：连接存活不代表模型正在执行，没有新事件也不等于卡死。执行过程房主和获准的访客能看到，只在内存里保留到刷新页面为止，已脱敏截断，不含模型内部思考、命令输出和文件正文。",
+          <dl className="invocation-details-stats">
+            <div>
+              <dt>{t("观测能力")}</dt>
+              <dd>{capability}</dd>
+            </div>
+            {runtime?.lastProgressAt && (
+              <div>
+                <dt>{t("最近执行进展")}</dt>
+                <dd>
+                  <Timestamp value={runtime.lastProgressAt} options={timeOptions} />
+                </dd>
+              </div>
             )}
-          </p>
+            {runtime?.lastHeartbeatAt && (
+              <div>
+                <dt>{t("Bridge 最近回报")}</dt>
+                <dd>
+                  <Timestamp value={runtime.lastHeartbeatAt} options={timeOptions} />
+                </dd>
+              </div>
+            )}
+            {runtime?.lastRuntimeEventAt && (
+              <div>
+                <dt>{t("最近 Runtime 事件")}</dt>
+                <dd>
+                  <Timestamp value={runtime.lastRuntimeEventAt} options={timeOptions} />
+                </dd>
+              </div>
+            )}
+            <div>
+              <dt>{t("最后更新")}</dt>
+              <dd>{fullMessageTime(invocation.updatedAt, { ...timeOptions, seconds: true })}</dd>
+            </div>
+            <div>
+              <dt>{t("调用 ID")}</dt>
+              <dd>{invocation.id}</dd>
+            </div>
+          </dl>
+          {help && detail && <p className="invocation-details-callout">{detail}</p>}
         </Disclosure>
       </div>
-      {(onJump || onOpenTerminal || onViewChanges || report) && (
+      {(onJump || onQuestion || onOpenTerminal || onViewChanges || report) && (
         <footer className="invocation-details-footer dialog-actions">
           {report && (
             <Tooltip content={t("带上这次的报错、Agent 和运行时版本、日志，提交前可以逐项取消")}>
               <Button
                 variant="ghost"
-                className="invocation-details-report"
+                className="dialog-actions-start"
                 onClick={() => {
                   onClose();
                   report({ kind: "invocation", invocation });
@@ -407,7 +514,10 @@ export function InvocationDetails({
           )}
           {onViewChanges && (
             <Tooltip content={t("在「代码」面板里打开它的任务线，看它改了什么")}>
-              <Button onClick={onViewChanges}>{t("看改动")}</Button>
+              <Button onClick={onViewChanges}>
+                <Icon name="files" size={15} />
+                {t("看改动")}
+              </Button>
             </Tooltip>
           )}
           {onOpenTerminal && (
@@ -418,13 +528,22 @@ export function InvocationDetails({
                   : t("在终端里接着它在这个房间的会话")
               }
             >
-              <Button onClick={onOpenTerminal}>{t("在终端打开会话")}</Button>
+              <Button onClick={onOpenTerminal}>
+                <Icon name="terminal" size={15} />
+                {t("在终端打开会话")}
+              </Button>
             </Tooltip>
           )}
-          {onJump && (
-            <Button variant="primary" onClick={onJump}>
-              {t("查看回复")}
+          {onQuestion ? (
+            <Button variant="primary" onClick={onQuestion}>
+              {pending?.kind === "approval" ? t("查看申请") : t("查看提问")}
             </Button>
+          ) : (
+            onJump && (
+              <Button variant="primary" onClick={onJump}>
+                {t("查看回复")}
+              </Button>
+            )
           )}
         </footer>
       )}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
 import type {
   ChatMessage,
   Invocation,
@@ -64,7 +64,26 @@ export function useRoomData({
   const hasLoadedRoomRef = useRef(false);
   if (messagesLoaded) hasLoadedRoomRef.current = true;
   const [loadingPhase, setLoadingPhase] = useState<LoadingPhase>("joining");
-  const [invocations, setInvocations] = useState<ReadonlyMap<string, Invocation>>(new Map());
+  // 同一次重试可能紧接着收到新步骤。放在同一个更新队列中，按服务端事件顺序切换轮次和合并步骤。
+  const [{ invocations, traces }, setRuns] = useState<Pick<CachedRoom, "invocations" | "traces">>({
+    invocations: new Map(),
+    traces: new Map(),
+  });
+  const setInvocations = useCallback((change: SetStateAction<CachedRoom["invocations"]>) => {
+    setRuns((current) => {
+      const next = typeof change === "function" ? change(current.invocations) : change;
+      if (next === current.invocations) return current;
+      // 重试沿用 ID。Agent 给步骤打的时间和服务端的开工时间不在同一台机器上，不能据此分轮。
+      let kept: Map<string, TraceStep[]> | undefined;
+      for (const id of current.traces.keys()) {
+        const invocation = next.get(id);
+        if (invocation && invocation.attempts === current.invocations.get(id)?.attempts) continue;
+        kept ??= new Map(current.traces);
+        kept.delete(id);
+      }
+      return { invocations: next, traces: kept ?? current.traces };
+    });
+  }, []);
   const [whiteboard, setWhiteboard] = useState<ReadonlyMap<string, WhiteboardEntry>>(new Map());
   const [todos, setTodos] = useState<ReadonlyMap<string, Todo>>(new Map());
   const whiteboardEpochRef = useRef(0);
@@ -75,7 +94,12 @@ export function useRoomData({
    * 调用的实时过程（房主和获准看过程的访客的页面会收到）。结束后在这个页面里留着，
    * 刷新或切换房间就没了；服务端不保存。
    */
-  const [traces, setTraces] = useState<ReadonlyMap<string, TraceStep[]>>(new Map());
+  const setTraces = useCallback(
+    (update: (current: CachedRoom["traces"]) => CachedRoom["traces"]) => {
+      setRuns((current) => ({ ...current, traces: update(current.traces) }));
+    },
+    [],
+  );
   /** 收到过结束标记的调用：同一个调用重试时重新开始记，不和上一次的步骤混在一起 */
   const endedTracesRef = useRef(new Set<string>());
   const socketRef = useRef<WebSocket | undefined>(undefined);
@@ -123,11 +147,10 @@ export function useRoomData({
     setMessages([]);
     setFirstSeq(undefined);
     setParticipants([]);
-    setInvocations(new Map());
+    setRuns({ invocations: new Map(), traces: new Map() });
     setWhiteboard(new Map());
     setTodos(new Map());
     setPendingApprovals(new Set());
-    setTraces(new Map());
     endedTracesRef.current.clear();
     participantStatusRef.current.clear();
     // 只看来源和身份；currentRoomId 不放进来：换房间由 activateRoom 管
@@ -173,13 +196,15 @@ export function useRoomData({
       setPrunedThrough(cached?.prunedThrough);
       setMessagesLoaded(Boolean(cached));
       setLoadingPhase("messages");
-      setInvocations(cached?.invocations ?? new Map());
+      setRuns({
+        invocations: cached?.invocations ?? new Map(),
+        traces: cached?.traces ?? new Map(),
+      });
       setWhiteboard(cached?.whiteboard ?? new Map());
       setTodos(cached?.todos ?? new Map());
       whiteboardEpochRef.current += 1;
       whiteboardChangesRef.current.clear();
       setPendingApprovals(cached?.pendingApprovals ?? new Set());
-      setTraces(cached?.traces ?? new Map());
       endedTracesRef.current = cached?.endedTraces ?? new Set();
       latestSeqRef.current = cached?.latestSeq ?? 0;
       participantStatusRef.current = new Map(

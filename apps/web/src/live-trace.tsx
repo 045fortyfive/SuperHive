@@ -304,7 +304,15 @@ export function TraceLog({ invocation, steps }: { invocation: Invocation; steps:
   const followRef = useRef(true);
   useLayoutEffect(() => {
     const element = scrollRef.current;
-    if (element && followRef.current) element.scrollTop = element.scrollHeight;
+    if (!element) return;
+    // 详情默认收起，挂载时还量不到高度。展开时补跟到最新一步，往上翻过则保留阅读位置。
+    const disclosure = element.closest("details");
+    const follow = () => {
+      if (followRef.current && element.clientHeight) element.scrollTop = element.scrollHeight;
+    };
+    follow();
+    disclosure?.addEventListener("toggle", follow);
+    return () => disclosure?.removeEventListener("toggle", follow);
   }, [steps, live]);
   return (
     <section className="trace-log" aria-label={t("执行过程")}>

@@ -38,6 +38,8 @@ import {
   waitingInvocationForQuestion,
 } from "./invocations";
 import { plainPreview } from "./activity";
+import { taskFrom, taskTitle } from "./activity-tasks";
+import type { InvocationContext } from "./invocation-details";
 import { answerAwaits, awaitingAnswerLabel, attentionTarget, questionOf } from "./attention";
 import { ThinkingCard, TraceRecap, cardAttention, showsLiveCard } from "./thinking-card";
 import { isMachineMessage, machinePreview, splitMentions } from "./machine-message";
@@ -89,7 +91,7 @@ import { useMessageTextSelect } from "./message-text-select";
 import { isFingerTyping } from "./touch-input";
 import { messageMenuItems, thinkingCardMenuItems } from "./message-menu";
 import { keepsNativeContextMenu, menuTargetOf, selectedTextWithin } from "./message-selection";
-import { splitQuote } from "./message-quote";
+import { splitQuote, stripLeadingQuote } from "./message-quote";
 import {
   LiveMailNoticeCard,
   mailCountOf,
@@ -759,6 +761,15 @@ export function MessageList({
           <InvocationInspector
             {...inspection}
             selected={inspected}
+            traces={traceAllowed ? traces : undefined}
+            onJump={(id) => {
+              jumpToMessage(id, { focus: true });
+              jump.flashOrigin({ invocationIds: [inspected.id] });
+            }}
+            context={invocationContext(inspected, messages, pendingApprovals, traceAllowed, () => {
+              jump.locateAttention(inspected, undefined, { focus: true });
+              jump.flashOrigin({ invocationIds: [inspected.id] });
+            })}
             others={[...invocations.values()]}
             onClose={() => inspect(undefined)}
           />
@@ -2019,4 +2030,68 @@ function waitingQuestion(
       ? String(invocation.detailText.params?.question ?? "").slice(0, 120)
       : undefined;
   return { ...(seq ? { seq } : {}), ...(preview ? { preview } : {}) };
+}
+
+/** 只取正在看的这次调用。重试、同名 Agent 和合批的另一条消息都不能串进来。 */
+function invocationContext(
+  invocation: Invocation,
+  messages: readonly ChatMessage[],
+  pendingApprovals: ReadonlySet<string>,
+  traceAllowed: boolean,
+  locateQuestion: () => void,
+): InvocationContext {
+  const visible = (id?: string) =>
+    id
+      ? messages.find((m) => m.roomId === invocation.roomId && m.id === id && !m.deletedAt)
+      : undefined;
+  const trigger = visible(invocation.messageId);
+  const reply = visible(invocation.replyMessageId);
+  const related = messages.filter(
+    (m) =>
+      m.roomId === invocation.roomId &&
+      m.senderId === invocation.agentId &&
+      m.parentMessageId === invocation.messageId &&
+      m.createdAt >= (invocation.startedAt ?? invocation.createdAt),
+  );
+  const updates = related.filter((m) => m.kind === "progress");
+  const progress = updates.filter((m) => !m.deletedAt).at(-1);
+  // 执行中的选择题、填空题和权限申请共用 approval 通道。心跳会更新 progress，问题本身以未处理的消息为准。
+  const request =
+    invocation.status === "running"
+      ? related
+          .filter((m) => m.approval && !m.deletedAt && !m.withdrawn && pendingApprovals.has(m.id))
+          .at(-1)
+      : undefined;
+  const summary = request?.text?.params?.summary;
+  const question =
+    invocation.status === "waiting_human" ? waitingQuestion(invocation, messages) : undefined;
+  const body = trigger ? stripLeadingQuote(messageBodyContent(trigger)) : "";
+  const special =
+    trigger?.kind === "receipt" || trigger?.kind === "schedule" ? taskTitle(body) : undefined;
+  const title = special?.title || plainPreview(body).replace(/^(?:@\S+\s+)+/u, "");
+  return {
+    from: taskFrom(invocation, special?.kind),
+    title,
+    seq: trigger?.seq,
+    attachments: trigger?.attachments?.length,
+    reply: reply ? plainPreview(messageBodyContent(reply)) : undefined,
+    // progress 也可能是工具命令，或已撤回进度消息的首行缓存。
+    allowRawProgress: traceAllowed && !updates.at(-1)?.deletedAt,
+    progress: progress
+      ? { text: plainPreview(progress.content), at: progress.createdAt }
+      : undefined,
+    question: question?.preview,
+    locateQuestion: question?.seq ? locateQuestion : undefined,
+    pending: request
+      ? {
+          id: request.id,
+          kind: request.approval?.ask ? "question" : "approval",
+          text:
+            typeof summary === "string" && summary.trim()
+              ? summary.trim()
+              : plainPreview(messageBodyContent(request)),
+          at: request.createdAt,
+        }
+      : undefined,
+  };
 }
