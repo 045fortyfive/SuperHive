@@ -754,8 +754,12 @@ export function MessageList({
             {...inspection}
             selected={inspected}
             traces={traceAllowed ? traces : undefined}
+            onJump={(id) => {
+              jumpToMessage(id, { focus: true });
+              jump.flashOrigin({ invocationIds: [inspected.id] });
+            }}
             context={invocationContext(inspected, messages, pendingApprovals, traceAllowed, () => {
-              jump.locateAttention(inspected);
+              jump.locateAttention(inspected, undefined, { focus: true });
               jump.flashOrigin({ invocationIds: [inspected.id] });
             })}
             others={[...invocations.values()]}
@@ -1936,12 +1940,14 @@ function invocationContext(
   );
   const updates = related.filter((m) => m.kind === "progress");
   const progress = updates.filter((m) => !m.deletedAt).at(-1);
-  const approval =
+  // 执行中的选择题、填空题和权限申请共用 approval 通道。心跳会更新 progress，问题本身以未处理的消息为准。
+  const request =
     invocation.status === "running"
       ? related
           .filter((m) => m.approval && !m.deletedAt && !m.withdrawn && pendingApprovals.has(m.id))
           .at(-1)
       : undefined;
+  const summary = request?.text?.params?.summary;
   const question =
     invocation.status === "waiting_human" ? waitingQuestion(invocation, messages) : undefined;
   const body = trigger ? stripLeadingQuote(messageBodyContent(trigger)) : "";
@@ -1961,6 +1967,16 @@ function invocationContext(
       : undefined,
     question: question?.preview,
     locateQuestion: question?.seq ? locateQuestion : undefined,
-    approvalId: approval?.id,
+    pending: request
+      ? {
+          id: request.id,
+          kind: request.approval?.ask ? "question" : "approval",
+          text:
+            typeof summary === "string" && summary.trim()
+              ? summary.trim()
+              : plainPreview(messageBodyContent(request)),
+          at: request.createdAt,
+        }
+      : undefined,
   };
 }

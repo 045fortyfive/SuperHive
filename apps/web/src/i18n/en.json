@@ -731,6 +731,7 @@
   "已用时间": "Elapsed time",
   "原消息 #{0}": "Original message #{0}",
   "待回答的问题": "Open question",
+  "权限申请": "Permission request",
   "回复摘要": "Reply preview",
   "预计 {0} 重试，尚未确认。": "Retry expected at {0}, still unconfirmed.",
   "最近进展": "Recent progress",

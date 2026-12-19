@@ -206,7 +206,11 @@ export function upsertInvocation(
 ): Map<string, Invocation> {
   const existing = current.get(invocation.id);
   // 乱序到达的旧快照不能覆盖更新的状态
-  if (existing && existing.updatedAt > invocation.updatedAt)
+  if (
+    existing &&
+    (existing.attempts > invocation.attempts ||
+      (existing.attempts === invocation.attempts && existing.updatedAt > invocation.updatedAt))
+  )
     return current as Map<string, Invocation>;
   const next = new Map(current);
   next.set(invocation.id, invocation);
@@ -1037,15 +1041,6 @@ export function InvocationInspector({
   const awaitsOf = (invocation: Invocation) =>
     selfName === undefined ? undefined : answerAwaits(invocation, { username: selfName, isOwner });
   const openTerminal = isOwner ? onOpenTerminal?.(selected) : undefined;
-  // 重试沿用调用 ID，新过程到达前内存中可能还留着上次的步骤。
-  const steps = traces?.get(selected.id);
-  const attemptStart = selected.startedAt;
-  const currentSteps =
-    selected.attempts > 1
-      ? steps?.filter(
-          (step) => attemptStart && Date.parse(step.startedAt) >= Date.parse(attemptStart),
-        )
-      : steps;
   const leave = (action: () => void) => () => {
     onClose();
     action();
@@ -1057,8 +1052,12 @@ export function InvocationInspector({
       invocation={selected}
       context={context}
       avatar={participant?.avatar}
-      steps={currentSteps}
-      label={invocationStatusLabel(selected, agentOnline, awaitsOf(selected))}
+      steps={traces?.get(selected.id)}
+      label={
+        context?.pending?.kind === "question"
+          ? awaitingAnswerLabel(awaitsOf(selected))
+          : invocationStatusLabel(selected, agentOnline, awaitsOf(selected))
+      }
       agentOnline={agentOnline}
       provider={participant?.provider}
       connectionState={connectionState}
@@ -1069,7 +1068,7 @@ export function InvocationInspector({
       onViewChanges={onViewChanges && leave(() => onViewChanges(selected))}
       onSource={context?.seq ? jump(selected.messageId) : undefined}
       onQuestion={
-        context?.locateQuestion ? leave(context.locateQuestion) : jump(context?.approvalId)
+        context?.locateQuestion ? leave(context.locateQuestion) : jump(context?.pending?.id)
       }
       onJump={jump(selected.replyMessageId)}
     />

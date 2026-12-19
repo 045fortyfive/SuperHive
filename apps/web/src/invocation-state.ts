@@ -84,7 +84,14 @@ export function recentActivity(
   }
 
   // Bridge 的定时心跳也会写 progress。只有「上次」后面是此前的实际操作，时间未知。
-  const raw = allowRawProgress || invocation.progressText ? invocation.progress?.trim() : undefined;
+  // 这两类等待提示由尚未处理的提问消息展示，处理后缓存里的提示也不能再出现。
+  const key = invocation.progressText?.key;
+  const raw =
+    key !== "invocation.askWaiting" &&
+    key !== "invocation.approvalWaiting" &&
+    (allowRawProgress || invocation.progressText)
+      ? invocation.progress?.trim()
+      : undefined;
   const heartbeat = /^仅 Bridge 心跳；/u.test(raw ?? "");
   const reported = heartbeat ? /；上次：(.+)$/u.exec(raw ?? "")?.[1] : raw;
   if (reported && (invocation.progressText || (!note && !tool))) note = { text: reported };

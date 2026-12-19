@@ -173,6 +173,16 @@ function setup(
   return { view, jump, props };
 }
 
+const busyWorker: Props["participants"][number] = {
+  id: "worker",
+  roomId: "general",
+  username: "worker",
+  type: "agent",
+  status: "busy",
+  joinedAt: at,
+  lastSeenAt: at,
+};
+
 describe("详情只取本轮可见的信息", () => {
   const inspect = () => {
     fireEvent.click(screen.getByRole("button", { name: /查看调用详情/ }));
@@ -207,31 +217,107 @@ describe("详情只取本轮可见的信息", () => {
     expect(dialog.textContent).toContain(progress.content);
     expect(dialog.textContent).not.toContain("不要串进详情");
     fireEvent.click(within(dialog).getByRole("button", { name: "原消息 #6370" }));
-    expect(jump.jumpToMessage).toHaveBeenCalledWith(question.id);
+    expect(jump.jumpToMessage).toHaveBeenCalledWith(question.id, { focus: true });
     expect(screen.queryByRole("dialog")).toBeNull();
   });
-  it("重试同一条消息时不复用上次的过程，撤回进度也不能从调用缓存重现", () => {
+  it("重试的新步骤比服务端开工时间早 120ms 也要显示，撤回进度不能从调用缓存重现", () => {
     const removed: ChatMessage = { ...reply, kind: "progress", content: "", deletedAt: at };
     const retry = { ...running, attempts: 2, progress: "旧的摘要" };
     const { view, props } = setup([question, removed], [retry]);
+    const dialog = inspect();
+    expect(dialog.textContent).not.toMatch(/旧的摘要|完整执行过程/);
     const traces: Props["traces"] = new Map([
       [
         running.id,
-        [{ id: "old", kind: "text", startedAt: "2026-11-20T04:00:00.000Z", text: "旧的步骤" }],
+        [
+          {
+            id: "new",
+            kind: "tool",
+            tool: "command",
+            startedAt: new Date(Date.parse(at) - 120).toISOString(),
+            endedAt: new Date(Date.parse(at) + 80).toISOString(),
+            summary: "pnpm test second-pass",
+          },
+        ],
       ],
     ]);
     view.rerender(<MessageList {...props} traces={traces} />);
+    expect(dialog.textContent).toContain("pnpm test second-pass");
+    expect(dialog.textContent).toContain("完整执行过程（1 步）");
+    expect(dialog.textContent).not.toContain("旧的摘要");
+  });
+
+  it.each(["choice", "text", undefined] as const)(
+    "执行中 %s 等待消息不被心跳覆盖，处理后移除",
+    (ask) => {
+      const summary = ask ? "复核哪个平台？" : "运行滚动回归测试";
+      const request: ChatMessage = {
+        ...reply,
+        kind: "question",
+        approval: { requestId: "request", tool: "Bash", ask },
+        text: { key: ask ? "approval.ask" : "approval.request", params: { summary } },
+        content: "@Alice " + summary + "（10 分钟内有效）",
+      };
+      const pending: Invocation = {
+        ...running,
+        progress: "等待中：" + summary,
+        progressText: {
+          key: ask ? "invocation.askWaiting" : "invocation.approvalWaiting",
+          params: { summary },
+        },
+      };
+      const { view, props, jump } = setup([question, request], [pending], {}, [busyWorker]);
+      const renderFor = (task: Invocation, open: boolean) =>
+        view.rerender(
+          <MessageList
+            {...props}
+            invocations={new Map([[task.id, task]])}
+            pendingApprovals={new Set(open ? [request.id] : [])}
+          />,
+        );
+      renderFor(pending, true);
+      const dialog = inspect();
+      expect(dialog.textContent!.split(summary)).toHaveLength(2);
+      renderFor({ ...running, progress: "仅 Bridge 心跳；未上报步骤" }, true);
+      expect(within(dialog).getByText(summary)).toBeTruthy();
+      expect(dialog.textContent).not.toMatch(/进度未知|判断执行进度|10 分钟内有效/);
+      expect(dialog.textContent).toContain(ask ? "等你回答" : "等待确认");
+      const label = ask ? "查看提问" : "查看申请";
+      fireEvent.click(within(dialog).getByRole("button", { name: label }));
+      expect(jump.jumpToMessage).toHaveBeenCalledWith(request.id, { focus: true });
+      const reopened = inspect();
+      renderFor(pending, false);
+      expect(reopened.textContent).not.toContain(summary);
+      expect(reopened.textContent).not.toContain(label);
+    },
+  );
+
+  it("只显示本轮有效申请，旧版消息没有结构化摘要时用可见正文", () => {
+    const request: ChatMessage = {
+      ...reply,
+      kind: "question",
+      approval: { requestId: "req", tool: "Bash" },
+      content: "运行桌面测试",
+    };
+    const invalid = [
+      { withdrawn: { at, reason: "取消" } },
+      { deletedAt: at },
+      { createdAt: "2026-11-24T00:00:00.000Z" },
+      { senderId: "someone-else" },
+      { parentMessageId: "unrelated" },
+    ].map((patch, i) => ({
+      ...request,
+      ...patch,
+      id: "other" + i,
+      seq: 6410 + i,
+      content: "旧申请",
+    }));
+    const messages = [question, request, ...invalid];
+    const { view, props } = setup(messages, [running]);
+    view.rerender(<MessageList {...props} pendingApprovals={new Set(messages.map((m) => m.id))} />);
     const dialog = inspect();
-    expect(dialog.textContent).not.toMatch(/旧的步骤|旧的摘要|完整执行过程/);
-    view.rerender(
-      <MessageList
-        {...props}
-        traces={
-          new Map([[running.id, [{ id: "new", kind: "text", startedAt: at, text: "新的步骤" }]]])
-        }
-      />,
-    );
-    expect(dialog.textContent).toContain("新的步骤");
+    expect(dialog.textContent).toContain(request.content);
+    expect(dialog.textContent).not.toContain("旧申请");
   });
 
   it("过程中收回访客权限时立即移除操作预览和完整过程，撤回任务时关掉详情", () => {
@@ -390,13 +476,7 @@ describe("过程卡 → 原消息", () => {
 });
 
 describe("对话流底部只留小胶囊", () => {
-  const worker = {
-    id: "worker",
-    roomId: "general",
-    username: "worker",
-    type: "agent",
-    status: "busy",
-  } as Props["participants"][number];
+  const worker = busyWorker;
 
   it("在跑的 Agent：底部一个「worker 正在处理」小胶囊，点了跳到它的过程卡", () => {
     const { view, jump } = setup([question], [running], {}, [worker]);
@@ -578,7 +658,7 @@ describe("底部「等你回答」卡片 → 具体那条提问", () => {
     const dialog = screen.getByRole("dialog", { name: "调用详情" });
     expect(within(dialog).getByText("要不要顺手把旧数据也迁过去？")).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "查看提问" }));
-    expect(jump.locateAttention).toHaveBeenCalledWith(item);
+    expect(jump.locateAttention).toHaveBeenCalledWith(item, undefined, { focus: true });
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 

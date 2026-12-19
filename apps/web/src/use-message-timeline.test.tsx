@@ -130,6 +130,42 @@ function respond(messages: ChatMessage[], latestSeq = messages.at(-1)?.seq ?? 0)
 }
 
 describe("attention message navigation", () => {
+  it("从详情跳出时等目标挂载后聚焦消息，不选中可提交的选项，普通定位不抢焦点", async () => {
+    const snapshot = [
+      trigger,
+      question,
+      message(21, { kind: "topic" }),
+      ...Array.from({ length: 40 }, (_, i) => message(30 + i)),
+    ];
+    render(<Harness snapshot={snapshot} />);
+    const entry = screen.getByRole("button", { name: "保持焦点" });
+    entry.focus();
+    act(() => jump.jumpToMessage(question.id, { focus: true }));
+    const target = screen.getByText(question.content);
+    await waitFor(() => expect(document.activeElement).toBe(target));
+    expect(target.tabIndex).toBe(-1);
+    entry.focus();
+    act(() => jump.jumpToMessage(question.id));
+    expect(document.activeElement).toBe(entry);
+    act(() => jump.jumpToMessage(trigger.id, { focus: true }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByText(trigger.content)));
+  });
+
+  it("详情里的查看提问补拉旧消息后也把焦点交给问题正文", async () => {
+    render(<Harness snapshot={[message(21)]} />);
+    vi.mocked(fetch).mockResolvedValueOnce(respond([question]));
+    screen.getByRole("button", { name: "保持焦点" }).focus();
+    act(() =>
+      jump.locateAttention(
+        { ...invocation, questionMessageId: question.id, questionSeq: question.seq },
+        undefined,
+        { focus: true },
+      ),
+    );
+    await waitFor(() => expect(jump.highlightedMessageId).toBe(question.id));
+    expect(document.activeElement).toBe(screen.getByText(question.content));
+  });
+
   it("keeps options centered through delayed layout and stops tracking on user input", async () => {
     let resize!: ResizeObserverCallback;
     const disconnect = vi.fn();

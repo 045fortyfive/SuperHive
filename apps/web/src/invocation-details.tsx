@@ -60,7 +60,7 @@ export type InvocationContext = {
   allowRawProgress: boolean;
   question?: string;
   locateQuestion?: () => void;
-  approvalId?: string;
+  pending?: { id: string; kind: "approval" | "question"; text: string; at: string };
 };
 
 function ActivityLine({
@@ -205,7 +205,11 @@ export function InvocationDetails({
 
   const state = explainInvocationState({ invocation, agentOnline, others: others ?? [], now });
   const activity = recentActivity(invocation, steps, context?.progress, context?.allowRawProgress);
-  const explanation = stateExplanation(state, invocation, activity, now);
+  const pending = context?.pending;
+  const explanation =
+    pending && state.code !== "running_offline"
+      ? undefined
+      : stateExplanation(state, invocation, activity, now);
   const warning = explanation?.tone === "warning" || (error && !error.recoveredAt);
   const tone = inProgress && warning ? "attention" : statusTone(invocation);
   const detail =
@@ -219,10 +223,10 @@ export function InvocationDetails({
     invocation.status === "failed" ||
     invocation.status === "timed_out" ||
     invocation.status === "cancelling";
-  const question = context?.question;
+  const question = pending?.text ?? context?.question;
   let caption = label;
   if (state.code === "running_offline") caption = t("已断线");
-  else if (context?.approvalId) caption = t("等待确认");
+  else if (pending) caption = pending.kind === "approval" ? t("等待确认") : label;
   else if (invocation.status === "running" && error && !error.recoveredAt)
     caption = error.code === 429 ? t("被限流") : t("API 异常{0}", { 0: "" });
   else if (
@@ -328,7 +332,12 @@ export function InvocationDetails({
           </section>
         )}
         {question && (
-          <ActivityLine label={t("待回答的问题")} text={question} options={timeOptions} />
+          <ActivityLine
+            label={pending?.kind === "approval" ? t("权限申请") : t("待回答的问题")}
+            text={question}
+            at={pending?.at}
+            options={timeOptions}
+          />
         )}
         {context?.reply && invocation.status === "completed" && (
           <ActivityLine label={t("回复摘要")} text={context.reply} options={timeOptions} />
@@ -527,7 +536,7 @@ export function InvocationDetails({
           )}
           {onQuestion ? (
             <Button variant="primary" onClick={onQuestion}>
-              {context?.approvalId ? t("查看申请") : t("查看提问")}
+              {pending?.kind === "approval" ? t("查看申请") : t("查看提问")}
             </Button>
           ) : (
             onJump && (
