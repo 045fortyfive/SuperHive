@@ -47,9 +47,12 @@
 }
 
 .panel-resizer:hover::after,
-.panel-resizer.dragging::after,
-.panel-resizer:focus-visible::after {
+.panel-resizer.dragging::after {
   background: var(--border-heavy);
+}
+
+.panel-resizer:focus-visible::after {
+  background: var(--text-tertiary);
 }
 
 .panel-resizer:focus-visible {
@@ -84,10 +87,6 @@ body.resizing-panel:has(.panel-resizer.collapse-armed.members) {
   background: color-mix(in srgb, var(--bg-sidebar) 72%, transparent);
   pointer-events: none;
   animation: fade-in var(--duration-fast) var(--ease-out);
-}
-
-.panel-collapse-hint.members {
-  background: color-mix(in srgb, var(--bg-main) 72%, transparent);
 }
 
 .panel-collapse-hint-label {

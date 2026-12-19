@@ -132,7 +132,7 @@
   grid-template-columns: minmax(0, 1fr);
   gap: 1px;
   padding: 6px 4px 8px;
-  border-bottom: 1px solid var(--chat-line);
+  border-bottom: 1px solid var(--border-light);
 }
 
 .sidebar-action {
@@ -906,7 +906,6 @@
 .sidebar-user {
   position: relative;
   padding: 6px 0 8px;
-  border-top: 1px solid var(--border-light);
   padding-bottom: max(8px, env(safe-area-inset-bottom));
 }
 
@@ -1228,7 +1227,7 @@
 
 .chat-header {
   container: chat-header / inline-size;
-  border-bottom: 1px solid var(--chat-line);
+  border-bottom: 1px solid var(--border-light);
   height: var(--header-height);
   display: flex;
   flex: 0 0 auto;
@@ -1543,13 +1542,16 @@
 .members-panel {
   display: flex;
   flex-direction: column;
-  border-left: 1px solid var(--chat-line);
-  background: var(--chat-paper);
+  background: var(--bg-sidebar);
+}
+
+/* 停靠的预览与对话同底色，保留分界。成员栏和房间栏靠底色区分，拖动时由把手画线。 */
+.preview-docked .members-panel {
+  border-left: 1px solid var(--border-light);
 }
 
 .side-panel-heading {
   container: side-panel-heading / inline-size;
-  border-bottom: 1px solid var(--chat-line);
   height: var(--header-height);
   display: flex;
   flex: 0 0 auto;
@@ -1580,6 +1582,22 @@
   background: var(--bg-main);
   content: "";
   transform: translateX(var(--tab-indicator-x, 0));
+}
+
+/* 系统强制配色会抹平底色差，改用系统色区分两侧栏和选中的页签。 */
+@media (forced-colors: active) {
+  .rooms-panel {
+    border-right: 1px solid CanvasText;
+  }
+
+  .members-panel {
+    border-left: 1px solid CanvasText;
+  }
+
+  .side-tabs::before {
+    box-sizing: border-box;
+    border: 1px solid ButtonText;
+  }
 }
 
 :root[data-theme="dark"] .side-tabs::before {
@@ -1735,6 +1753,11 @@
   scrollbar-gutter: stable;
 }
 
+/* 进展和成员共用侧栏底色，分组标题与说明也保持相同的对比度。 */
+.whiteboard-scroll {
+  --text-tertiary: var(--chat-meta);
+}
+
 .member-section {
   display: flex;
   align-items: center;
@@ -1763,7 +1786,6 @@
 
 .member-section:not(:first-child) {
   margin-top: 8px;
-  border-top: 1px solid var(--chat-line);
 }
 
 .member-section > span {
@@ -1952,7 +1974,8 @@ div.member[role="button"] {
   grid-auto-flow: column;
   flex: 0 0 auto;
   gap: 4px;
-  padding: 8px;
+  margin-inline: 8px;
+  padding: 8px 0;
   padding-bottom: max(8px, env(safe-area-inset-bottom));
   border-top: 1px solid var(--border-light);
 }
