@@ -196,14 +196,12 @@
   opacity: 0.5;
 }
 
-/* 回到底部 / 新消息提示：悬浮在输入框上方居中 */
+/* 翻阅历史时在输入框上方单独占一行。不能覆盖最后一行消息的「更多」等操作。 */
 .jump-to-bottom,
 .jump-pill {
-  position: absolute;
-  z-index: 5;
-  bottom: calc(100% + 12px);
-  left: 50%;
-  transform: translateX(-50%);
+  display: block;
+  height: 36px;
+  margin: 4px auto 8px;
   border: 0;
   background: var(--bg-elevated);
   color: var(--text);
@@ -213,14 +211,12 @@
 
 .jump-to-bottom {
   width: 36px;
-  height: 36px;
   display: grid;
   place-items: center;
   border-radius: 50%;
 }
 
 .jump-pill {
-  height: 32px;
   padding: 0 14px;
   border-radius: var(--radius-pill);
   font-size: var(--text-sm);
@@ -228,10 +224,9 @@
   white-space: nowrap;
 }
 
-/* 用 ~ 不用 +：「回到底部」按钮后面跟着悬停提示的隐藏说明 */
-.jump-pill ~ .jump-to-bottom,
-.jump-to-bottom ~ .jump-pill {
-  bottom: calc(100% + 56px);
+/* 两个入口都跳到最新消息，有新消息时只显示带条数的按钮。中间还有悬停提示。 */
+.jump-to-bottom:has(~ .jump-pill) {
+  display: none;
 }
 
 .jump-to-bottom:hover,

@@ -3,6 +3,8 @@ import {
   Fragment,
   Suspense,
   useCallback,
+  useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -11,6 +13,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type SetStateAction,
 } from "react";
+import { Popover, type PopoverPoint } from "./popover";
 import { RoomLoading } from "./room-loading";
 import { RoomTimelineLoading } from "./room-timeline-loading";
 import type { LoadingStatus } from "./loading-status";
@@ -75,7 +78,12 @@ import type { ComposerState } from "./use-composer";
 import type { MessageActions } from "./use-message-actions";
 import { Tooltip } from "./tooltip";
 import { Button, IconButton } from "./button";
-import { anchoredMenuPoint, contextMenuPoint, type ContextMenuState } from "./context-menu";
+import {
+  anchoredMenuPoint,
+  contextMenuPoint,
+  isBlankPointerDown,
+  type ContextMenuState,
+} from "./context-menu";
 import { isTouchContextMenu, useLongPress } from "./long-press";
 import { useMessageTextSelect } from "./message-text-select";
 import { isFingerTyping } from "./touch-input";
@@ -144,7 +152,7 @@ type ReplyTarget = {
 };
 
 type DockPreview = (attachment: Attachment, origin: { senderId: string; seq: number }) => void;
-type MenuOpener = (menu: ContextMenuState) => void;
+type MenuOpener = (menu: ContextMenuState | undefined) => void;
 /** 这条消息引用的原消息；excerpt / body 是从正文开头拆出来的引用块和其余正文 */
 type QuoteState = {
   messageId: string;
@@ -925,6 +933,52 @@ export function MessageList({
   );
 }
 
+function messageListOf(element: HTMLElement) {
+  const root = element.getRootNode();
+  return root instanceof ShadowRoot ? root.host : element.closest(".message-list");
+}
+
+/** 菜单和撤回确认都可能在首行滚走后关闭。不能让下一次回车操作屏外的按钮。 */
+function returnMessageFocus(article: HTMLElement, trigger: HTMLElement | undefined) {
+  if (!article.isConnected) return;
+  const list = messageListOf(article);
+  const bounds = list?.getBoundingClientRect();
+  const top = Math.max(0, bounds?.top ?? 0);
+  const bottom = Math.min(window.innerHeight, bounds?.bottom ?? window.innerHeight);
+  const left = Math.max(0, bounds?.left ?? 0);
+  const right = Math.min(window.innerWidth, bounds?.right ?? window.innerWidth);
+  // 正文菜单没有按钮锚点。窗口变窄时，原来的快捷操作也可能已折进「更多」。
+  const more = article.querySelector<HTMLElement>(".message-more");
+  for (const button of new Set([trigger, more])) {
+    if (!button?.isConnected || button.tabIndex < 0) continue;
+    const box = button.getBoundingClientRect();
+    const x = box.left + box.width / 2;
+    const y = box.top + box.height / 2;
+    if (x < left || x > right || y < top || y > bottom) continue;
+    button.focus({ preventScroll: true });
+    // 触屏操作期间窗口可能暂时失焦，此时 :focus 为假，但焦点已经正确落在按钮上。
+    const root = button.getRootNode();
+    if ((root instanceof ShadowRoot ? root : document).activeElement === button) return;
+  }
+  const body = article.querySelector<HTMLElement>(".message-body");
+  const rect = body?.getBoundingClientRect();
+  if (
+    body &&
+    rect &&
+    rect.bottom > top &&
+    rect.top < bottom &&
+    rect.right > left &&
+    rect.left < right
+  ) {
+    // 只在回焦时让正文接收焦点，避免平时点文字也让工具栏常驻。
+    body.tabIndex = -1;
+    body.addEventListener("blur", () => body.removeAttribute("tabindex"), { once: true });
+    body.focus({ preventScroll: true });
+  } else {
+    list?.closest<HTMLElement>(".chat-panel")?.focus({ preventScroll: true });
+  }
+}
+
 /** 对话流里的一条消息：头像与名字、正文（Agent 之间的往来默认收成一行）、附件、提问选项、任务状态和操作按钮 */
 function MessageItem({
   message,
@@ -1113,6 +1167,49 @@ function MessageItem({
     if (shareMode || textSelect.selecting) return;
     openSenderMenu(event, { id: message.senderId, name: message.senderName });
   };
+  const [moreOpen, setMoreOpen] = useState(false);
+  const recallTrigger = useRef<HTMLElement | null>(null);
+  const [recallPoint, setRecallPoint] = useState<PopoverPoint>();
+  const restoreRecallFocus = useRef(false);
+  const confirmingRecall =
+    !message.deletedAt && !shareMode && !readOnly && self && recallCandidateId === message.id;
+  const cancelRecall = () => {
+    restoreRecallFocus.current = true;
+    setRecallCandidateId(undefined);
+  };
+  // 消息滚出列表后不能留下可用键盘确认的隐藏按钮，也不要把聊天滚回原处。
+  useEffect(() => {
+    const trigger = recallTrigger.current;
+    if (!confirmingRecall || !trigger || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry || entry.isIntersecting) return;
+      restoreRecallFocus.current = true;
+      setRecallCandidateId((current) => (current === message.id ? undefined : current));
+    });
+    observer.observe(trigger);
+    return () => observer.disconnect();
+  }, [confirmingRecall, message.id, setRecallCandidateId]);
+  // 关闭后再回焦。若确认期间窗口变窄，撤回已折进「更多」，就回到同一条消息的「更多」。
+  useLayoutEffect(() => {
+    if (confirmingRecall || !restoreRecallFocus.current) return;
+    restoreRecallFocus.current = false;
+    const trigger = recallTrigger.current;
+    const article = trigger?.closest<HTMLElement>("article.message");
+    if (article && trigger) returnMessageFocus(article, trigger);
+  }, [confirmingRecall]);
+  const requestRecall = (trigger: HTMLElement, point?: { x: number; y: number }) => {
+    recallTrigger.current = trigger;
+    // 正文右键、长按时，首行的按钮可能早已滚出。确认框跟着点击处，整条消息离屏才关闭。
+    if (point) {
+      const box = trigger.getBoundingClientRect();
+      setRecallPoint({
+        x: point.x - box.left,
+        y: point.y - box.top,
+        boundary: messageListOf(trigger),
+      });
+    } else setRecallPoint(undefined);
+    setRecallCandidateId(message.id);
+  };
   const openMessageMenu = (event: ReactMouseEvent<HTMLElement>, anchor?: HTMLElement) => {
     if (shareMode || message.deletedAt || textSelect.selecting || keepsNativeContextMenu(event))
       return;
@@ -1128,6 +1225,8 @@ function MessageItem({
     const point = anchor ? anchoredMenuPoint(anchor) : contextMenuPoint(event);
     openContextMenu({
       ...point,
+      onReturnFocus: (target) => returnMessageFocus(article, target),
+      ...(anchor ? { onTriggerExpanded: setMoreOpen } : {}),
       title: `#${message.seq} · ${message.senderName}`,
       items: messageMenuItems({
         seq: message.seq,
@@ -1192,15 +1291,7 @@ function MessageItem({
           })),
         recall:
           self && !readOnly
-            ? () => {
-                setRecallCandidateId(message.id);
-                // 确认条在操作条里：显示出来并把焦点放上去，键盘也能接着选
-                window.requestAnimationFrame(() =>
-                  article
-                    .querySelector<HTMLButtonElement>(".message-recall-confirm button")
-                    ?.focus(),
-                );
-              }
+            ? () => (anchor ? requestRecall(anchor) : requestRecall(article, point))
             : undefined,
       }),
     });
@@ -1240,6 +1331,170 @@ function MessageItem({
       </Pressable>
     </Tooltip>
   );
+  const sequence = (
+    <Tooltip
+      content={grouped ? t("复制序号引用") : t("复制序号引用（可用于在聊天中引用这条消息）")}
+    >
+      <Pressable
+        className="message-seq"
+        aria-label={t("复制消息序号 #{0}", { 0: message.seq })}
+        onClick={(event) => {
+          event.stopPropagation();
+          void copySeqReference(message);
+        }}
+      >
+        {copiedMessageId === `seq:${message.id}` ? t("已复制") : `#${message.seq}`}
+      </Pressable>
+    </Tooltip>
+  );
+  // 先排常驻的时间和回应链接，只有末尾的快捷操作（含本条序号）随悬停显隐。
+  const messageActions = !message.deletedAt && !shareMode && (
+    <div className="message-actions">
+      {onRecordTodo && (
+        <IconButton
+          size="sm"
+          label={t("记为待办")}
+          tooltip={t("记为待办")}
+          onClick={() => void onRecordTodo(message)}
+        >
+          <Icon name="check" size={15} />
+        </IconButton>
+      )}
+      {!readOnly && (
+        <IconButton
+          size="sm"
+          className="message-quote-action"
+          label={t("引用回复 #{0}", { 0: message.seq })}
+          tooltip={t("引用")}
+          onClick={() => quoteThis()}
+        >
+          <Icon name="quote" size={15} />
+        </IconButton>
+      )}
+      <IconButton
+        size="sm"
+        className="message-copy-action"
+        label={t("复制消息原文")}
+        tooltip={t("复制消息")}
+        onClick={() => void copyMessageContent(message)}
+      >
+        <Icon name={copiedMessageId === message.id ? "check" : "copy"} size={15} />
+      </IconButton>
+      {readOnly ? null : !self ? (
+        <IconButton
+          size="sm"
+          label={t("在输入框中提及 {0}", { 0: message.senderName })}
+          tooltip={`@${message.senderName}`}
+          onClick={() => appendMention(message.senderName)}
+        >
+          @
+        </IconButton>
+      ) : (
+        <IconButton
+          size="sm"
+          tone="danger"
+          label={t("撤回这条消息")}
+          tooltip={t("撤回")}
+          aria-expanded={confirmingRecall}
+          onClick={(event) =>
+            confirmingRecall ? cancelRecall() : requestRecall(event.currentTarget)
+          }
+        >
+          <Icon name="undo" size={15} />
+        </IconButton>
+      )}
+      <IconButton
+        size="sm"
+        className="message-more"
+        label={t("更多操作")}
+        tooltip={t("更多（也可以右键消息）")}
+        aria-haspopup="menu"
+        aria-expanded={moreOpen}
+        onClick={(event) => {
+          if (moreOpen) openContextMenu(undefined);
+          else if (confirmingRecall && recallTrigger.current === event.currentTarget)
+            cancelRecall();
+          else openMessageMenu(event, event.currentTarget);
+        }}
+      >
+        <Icon name="more" size={16} />
+      </IconButton>
+      {sequence}
+    </div>
+  );
+  const recallConfirmation =
+    confirmingRecall &&
+    (() => {
+      // 这条消息派出、还没结束的任务：撤回时默认一起停掉
+      const open = (invocationsByMessage.get(message.id) ?? []).filter((invocation) =>
+        ["queued", "running", "waiting_human", "blocked"].includes(invocation.status),
+      );
+      // 只有已经开始做的才有「只撤回、让它做完」可选；排队中的撤回后本来就不会再执行
+      const started = open.some(
+        (invocation) => invocation.status === "running" || invocation.status === "waiting_human",
+      );
+      const noteId = `recall-note-${message.id}`;
+      return (
+        <Popover
+          inline
+          className="message-recall-popover"
+          label={t("确认撤回")}
+          anchorRef={recallTrigger}
+          point={recallPoint}
+          onClose={(outside) => {
+            if (outside && !isBlankPointerDown(outside)) {
+              setRecallCandidateId(undefined);
+              return;
+            }
+            outside?.preventDefault();
+            cancelRecall();
+          }}
+        >
+          <span
+            className={`message-recall-confirm ${open.length ? "with-tasks" : ""}`}
+            role="group"
+            aria-label={t("确认撤回")}
+            {...(open.length ? { "aria-describedby": noteId } : {})}
+          >
+            <span className="message-recall-question">
+              {open.length
+                ? t("撤回并停止 {0} 的任务？", {
+                    0: [...new Set(open.map((invocation) => `@${invocation.agentName}`))].join(
+                      "、",
+                    ),
+                  })
+                : t("撤回这条消息？")}
+            </span>
+            {open.length > 0 && (
+              <small id={noteId} className="message-recall-note">
+                {t(
+                  "只停这条消息直接派出的任务，它们再派出去的子任务不受影响；已经改的文件、跑过的命令不会撤销。",
+                )}
+              </small>
+            )}
+            <span className="message-recall-actions">
+              <Button size="sm" onClick={cancelRecall}>
+                {t("取消")}
+              </Button>
+              {started && (
+                <Tooltip content={t("消息撤回，正在做的照常做完，只是不再回复")}>
+                  <Button size="sm" onClick={() => recallMessage(message.id)}>
+                    {t("只撤回")}
+                  </Button>
+                </Tooltip>
+              )}
+              <Button
+                size="sm"
+                variant="danger"
+                onClick={() => recallMessage(message.id, open.length > 0)}
+              >
+                {open.length ? t("撤回并停止") : t("撤回")}
+              </Button>
+            </span>
+          </span>
+        </Popover>
+      );
+    })();
   return (
     <article
       className={`message ${message.senderType} ${
@@ -1380,20 +1635,13 @@ function MessageItem({
                   {t("来自{0}", { 0: IM_CHANNEL_LABELS[message.via.channel] })}
                 </span>
               ))}
-            <MessageTime at={message.createdAt} options={timeOptions} />
-            <Tooltip content={t("复制序号引用（可用于在聊天中引用这条消息）")}>
-              <Pressable
-                className="message-seq"
-                aria-label={t("复制消息序号 #{0}", { 0: message.seq })}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  void copySeqReference(message);
-                }}
-              >
-                {copiedMessageId === `seq:${message.id}` ? t("已复制") : `#${message.seq}`}
-              </Pressable>
-            </Tooltip>
-            {replyLink}
+            <div className="message-stamp">
+              <div className="message-references">
+                <MessageTime at={message.createdAt} options={timeOptions} />
+                {replyLink}
+              </div>
+              {messageActions || sequence}
+            </div>
             {questionActions}
           </header>
         )}
@@ -1586,142 +1834,9 @@ function MessageItem({
           {selectedMessageIds.has(message.id) && <Icon name="check" size={12} />}
         </span>
       ) : (
-        <div className="message-actions">
-          {onRecordTodo && (
-            <IconButton
-              size="sm"
-              label={t("记为待办")}
-              tooltip={t("记为待办")}
-              onClick={() => void onRecordTodo(message)}
-            >
-              <Icon name="check" size={13} />
-            </IconButton>
-          )}
-          {grouped && (
-            <Tooltip content={t("复制序号引用")}>
-              <Button
-                size="sm"
-                variant="ghost"
-                aria-label={t("复制消息序号 #{0}", { 0: message.seq })}
-                onClick={() => void copySeqReference(message)}
-              >
-                <span className="message-action-seq">
-                  {copiedMessageId === `seq:${message.id}` ? "✓" : `#${message.seq}`}
-                </span>
-              </Button>
-            </Tooltip>
-          )}
-          {!readOnly && (
-            <IconButton
-              size="sm"
-              label={t("引用回复 #{0}", { 0: message.seq })}
-              tooltip={t("引用")}
-              onClick={() => quoteThis()}
-            >
-              <Icon name="quote" size={13} />
-            </IconButton>
-          )}
-          <IconButton
-            size="sm"
-            label={t("复制消息原文")}
-            tooltip={t("复制消息")}
-            onClick={() => void copyMessageContent(message)}
-          >
-            <Icon name={copiedMessageId === message.id ? "check" : "copy"} size={13} />
-          </IconButton>
-          {readOnly ? null : message.senderName.toLocaleLowerCase() !==
-            username.toLocaleLowerCase() ? (
-            <IconButton
-              size="sm"
-              label={t("在输入框中提及 {0}", { 0: message.senderName })}
-              tooltip={`@${message.senderName}`}
-              onClick={() => appendMention(message.senderName)}
-            >
-              @
-            </IconButton>
-          ) : recallCandidateId === message.id ? (
-            (() => {
-              // 这条消息派出、还没结束的任务：撤回时默认一起停掉
-              const open = (invocationsByMessage.get(message.id) ?? []).filter((invocation) =>
-                ["queued", "running", "waiting_human", "blocked"].includes(invocation.status),
-              );
-              // 只有已经开始做的才有「只撤回、让它做完」可选；排队中的撤回后本来就不会再执行
-              const started = open.some(
-                (invocation) =>
-                  invocation.status === "running" || invocation.status === "waiting_human",
-              );
-              const noteId = `recall-note-${message.id}`;
-              return (
-                <span
-                  className={`message-recall-confirm ${open.length ? "with-tasks" : ""}`}
-                  role="group"
-                  aria-label={t("确认撤回")}
-                  {...(open.length ? { "aria-describedby": noteId } : {})}
-                >
-                  <span className="message-recall-question">
-                    {open.length
-                      ? t("撤回并停止 {0} 的任务？", {
-                          0: [
-                            ...new Set(open.map((invocation) => `@${invocation.agentName}`)),
-                          ].join("、"),
-                        })
-                      : t("撤回这条消息？")}
-                  </span>
-                  {open.length > 0 && (
-                    <small id={noteId} className="message-recall-note">
-                      {t(
-                        "只停这条消息直接派出的任务，它们再派出去的子任务不受影响；已经改的文件、跑过的命令不会撤销。",
-                      )}
-                    </small>
-                  )}
-                  <span className="message-recall-actions">
-                    <Button size="sm" onClick={() => setRecallCandidateId(undefined)}>
-                      {t("取消")}
-                    </Button>
-                    {started && (
-                      <Tooltip content={t("消息撤回，正在做的照常做完，只是不再回复")}>
-                        <Button size="sm" onClick={() => recallMessage(message.id)}>
-                          {t("只撤回")}
-                        </Button>
-                      </Tooltip>
-                    )}
-                    <Button
-                      size="sm"
-                      variant="danger"
-                      onClick={() => recallMessage(message.id, open.length > 0)}
-                    >
-                      {open.length ? t("撤回并停止") : t("撤回")}
-                    </Button>
-                  </span>
-                </span>
-              );
-            })()
-          ) : (
-            <IconButton
-              size="sm"
-              tone="danger"
-              label={t("撤回这条消息")}
-              tooltip={t("撤回")}
-              onClick={() => setRecallCandidateId(message.id)}
-            >
-              <Icon name="undo" size={13} />
-            </IconButton>
-          )}
-          {recallCandidateId !== message.id && (
-            // 右键菜单的键盘 / 触屏入口：和右键是同一份菜单
-            <IconButton
-              size="sm"
-              className="message-more"
-              label={t("更多操作")}
-              tooltip={t("更多（也可以右键消息）")}
-              aria-haspopup="menu"
-              onClick={(event) => openMessageMenu(event, event.currentTarget)}
-            >
-              <Icon name="more" size={13} />
-            </IconButton>
-          )}
-        </div>
+        grouped && messageActions
       )}
+      {recallConfirmation}
     </article>
   );
 }

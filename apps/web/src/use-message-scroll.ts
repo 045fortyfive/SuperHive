@@ -201,14 +201,21 @@ export function useMessageScroll({
   useEffect(() => {
     const list = messageListRef.current;
     if (!list || !scrollContentElement || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
-      if (bottomAnimationRef.current || !list.clientHeight) return;
-      const distance = list.scrollHeight - list.scrollTop - list.clientHeight;
+    let previousHeight = list.clientHeight;
+    const observer = new ResizeObserver((entries) => {
+      const height = list.clientHeight;
+      const grew = height > previousHeight;
+      previousHeight = height;
+      if (bottomAnimationRef.current || !height) return;
+      const distance = list.scrollHeight - list.scrollTop - height;
       if (!nearBottomRef.current) {
         // 收起过程后可能已回到底部，但 scrollTop 没变，不会触发 scroll。
         // 只在真正贴底时恢复跟随，不能把仍在上方阅读的人拉走。
         if (distance <= 1) handleMessageListScroll();
       } else if (distance > 1) {
+        // 「回到底部」收起后，如果只是列表多露了几行，就保留键盘或鼠标所在的位置。
+        // 正文同时变高、或输入框挤小列表时，仍按原来的贴底策略处理。
+        if (grew && !entries.some((entry) => entry.target === scrollContentElement)) return;
         list.scrollTo({ top: list.scrollHeight, behavior: "instant" });
       }
     });

@@ -196,6 +196,24 @@ function Harness({ props }: { props: Props }) {
   );
 }
 
+function RecallHarness({
+  props,
+  recallMessage,
+}: {
+  props: Props;
+  recallMessage: Props["actions"]["recallMessage"];
+}) {
+  const [recallCandidateId, setRecallCandidateId] = useState<string>();
+  return (
+    <Harness
+      props={{
+        ...props,
+        actions: { ...props.actions, recallCandidateId, setRecallCandidateId, recallMessage },
+      }}
+    />
+  );
+}
+
 const ids: Record<string, string> = {
   帮我看看: "00000000-0000-4000-8000-000000000001",
   看完了: "00000000-0000-4000-8000-000000000002",
@@ -432,6 +450,261 @@ describe("消息右键菜单", () => {
     expect(menuLabels()[0]).toBe("引用回复");
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Enter" });
     expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("时间紧挨回应链接，自己的序号和快捷操作都排在后面", () => {
+    const { props, actions, jump } = makeProps([question, reply]);
+    render(<Harness props={props} />);
+    const article = articleOf("看完了");
+    const header = article.querySelector("header")!;
+    const source = header.querySelector(".message-reply-to")!;
+    const toolbar = header.querySelector(".message-actions")!;
+    expect(header.querySelector("time")!.nextElementSibling).toBe(source);
+    expect(source.parentElement!.nextElementSibling).toBe(toolbar);
+    const sequence = within(header).getByRole("button", { name: "复制消息序号 #2" });
+    expect(toolbar.querySelector("button:last-of-type")).toBe(sequence);
+    fireEvent.click(sequence);
+    expect(actions.copySeqReference).toHaveBeenCalledWith(reply);
+    expect(jump.jumpToMessage).not.toHaveBeenCalled();
+    fireEvent.click(source);
+    expect(jump.jumpToMessage).toHaveBeenCalledWith(question.id);
+  });
+
+  it("再次点更多不会先在 pointerdown 关闭、又在 click 重开", () => {
+    const { props } = makeProps([question, reply]);
+    render(<Harness props={props} />);
+    const more = within(articleOf("看完了")).getByRole("button", { name: "更多操作" });
+    more.focus();
+    fireEvent.click(more);
+    expect(more.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.pointerDown(more);
+    fireEvent.click(more);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(more.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(more);
+
+    fireEvent.click(more);
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(more.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("更多菜单的标题独立于滚动区，点空白回到原按钮，点输入框则交出焦点", () => {
+    const { props } = makeProps([question, reply]);
+    render(<Harness props={props} />);
+    const article = articleOf("看完了");
+    const more = within(article).getByRole("button", { name: "更多操作" });
+    const press = (target: Element) =>
+      fireEvent(target, new MouseEvent("pointerdown", { bubbles: true, cancelable: true }));
+    const input = screen.getByRole("textbox", { name: "composer" });
+    input.focus();
+    fireEvent.click(more);
+    const menu = screen.getByRole("menu");
+    const list = menu.querySelector(".context-menu-options")!;
+    expect(list.contains(menu.querySelector(".context-menu-title"))).toBe(false);
+    expect(list.querySelectorAll('[role="menuitem"]')).toHaveLength(menuLabels().length);
+    fireEvent.scroll(list);
+    expect(screen.getByRole("menu")).toBe(menu);
+    expect(press(article)).toBe(false);
+    expect(document.activeElement).toBe(more);
+    fireEvent.click(more);
+    expect(press(input)).toBe(true);
+    input.focus();
+    expect(document.activeElement).toBe(input);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("连续短消息只保留一组操作，复制的是这一条的序号", () => {
+    const next = { ...question, id: "next", seq: 2, content: "补充" };
+    const { props, actions } = makeProps([question, next], { invocationList: [] });
+    props.win.timeline[1]!.grouped = true;
+    render(<Harness props={props} />);
+    const row = document.querySelector<HTMLElement>("article.grouped")!;
+    expect(row.querySelector("header")).toBeNull();
+    expect(row.querySelectorAll(".message-actions")).toHaveLength(1);
+    fireEvent.click(within(row).getByRole("button", { name: "复制消息序号 #2" }));
+    expect(actions.copySeqReference).toHaveBeenCalledWith(next);
+  });
+
+  it("撤回确认不会占用消息头，可按 Esc 取消并回到原按钮", () => {
+    const { props, actions } = makeProps([question], { invocationList: [] });
+    const view = render(<Harness props={props} />);
+    const trigger = screen.getByRole("button", { name: "撤回这条消息" });
+    fireEvent.click(trigger);
+    expect(actions.setRecallCandidateId).toHaveBeenCalledWith(question.id);
+    view.rerender(
+      <Harness
+        props={{ ...props, actions: { ...props.actions, recallCandidateId: question.id } }}
+      />,
+    );
+    const confirm = screen.getByRole("group", { name: "确认撤回" });
+    expect(confirm.closest("header")).toBeNull();
+    const cancel = within(confirm).getByRole("button", { name: "取消" });
+    expect(document.activeElement).toBe(cancel);
+    fireEvent.keyDown(cancel, { key: "Escape" });
+    expect(actions.setRecallCandidateId).toHaveBeenLastCalledWith(undefined);
+    view.rerender(<Harness props={props} />);
+    expect(screen.queryByRole("group", { name: "确认撤回" })).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("连续短消息确认不撑开正文列，再点撤回或按 Esc 只关闭并回焦", () => {
+    const next = { ...question, id: "next", seq: 2, content: "收到啦" };
+    const { props } = makeProps([question, next], { invocationList: [] });
+    props.win.timeline[1]!.grouped = true;
+    const recallMessage = vi.fn();
+    render(<RecallHarness props={props} recallMessage={recallMessage} />);
+    const row = document.querySelector<HTMLElement>("article.grouped")!;
+    const trigger = within(row).getByRole("button", { name: "撤回这条消息" });
+    for (const action of ["repeat", "escape", "cancel"]) {
+      trigger.focus();
+      fireEvent.click(trigger);
+      const confirm = within(row).getByRole("group", { name: "确认撤回" });
+      expect(confirm.closest(".message-content, .message-actions")).toBeNull();
+      expect(confirm.closest(".app-popover")).not.toBeNull();
+      const cancel = within(confirm).getByRole("button", { name: "取消" });
+      expect(document.activeElement).toBe(cancel);
+      if (action === "repeat") {
+        fireEvent.pointerDown(trigger);
+        fireEvent.click(trigger);
+      } else if (action === "escape") fireEvent.keyDown(cancel, { key: "Escape" });
+      else fireEvent.click(cancel);
+      expect(within(row).queryByRole("group", { name: "确认撤回" })).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+      expect(recallMessage).not.toHaveBeenCalled();
+    }
+    fireEvent.click(trigger);
+    fireEvent.click(within(row).getByRole("button", { name: "撤回" }));
+    expect(recallMessage).toHaveBeenCalledExactlyOnceWith(next.id, false);
+  });
+
+  it.each(["右键", "长按"])("%s长消息正文撤回时，首行离屏仍可确认，整条离屏才关闭", (method) => {
+    const { props } = makeProps([question], { invocationList: [] });
+    const recallMessage = vi.fn();
+    const observers = new Map<Element, (visible: boolean) => void>();
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(private notify: (entries: Partial<IntersectionObserverEntry>[]) => void) {}
+        observe(target: Element) {
+          observers.set(target, (isIntersecting) => this.notify([{ target, isIntersecting }]));
+        }
+        disconnect() {}
+      },
+    );
+    try {
+      render(<RecallHarness props={props} recallMessage={recallMessage} />);
+      const row = articleOf("帮我看看");
+      const body = row.querySelector<HTMLElement>(".message-body p")!;
+      const list = row.closest<HTMLElement>(".message-list")!;
+      const more = within(row).getByRole("button", { name: "更多操作" });
+      let top = -160;
+      vi.spyOn(list, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 52, 390, 560));
+      vi.spyOn(row, "getBoundingClientRect").mockImplementation(
+        () => new DOMRect(4, top, 382, 950),
+      );
+      const content = row.querySelector<HTMLElement>(".message-body")!;
+      vi.spyOn(content, "getBoundingClientRect").mockImplementation(
+        () => new DOMRect(48, top + 40, 330, 910),
+      );
+      vi.spyOn(more, "getBoundingClientRect").mockReturnValue(new DOMRect(160, -158, 32, 32));
+      const open = () => {
+        if (method === "长按") act(() => dispatchContextMenu(body, { x: 96, y: 140 }));
+        else fireEvent.contextMenu(body, { clientX: 96, clientY: 140 });
+        fireEvent.click(screen.getByRole("menuitem", { name: "撤回" }));
+        const dialog = within(row).getByRole("dialog", { name: "确认撤回" });
+        expect(observers.has(row)).toBe(true);
+        expect(observers.has(more)).toBe(false);
+        expect(dialog.style.left).toBe("96px");
+        expect(dialog.style.top).toBe("146px");
+        expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "取消" }));
+        return dialog;
+      };
+      const dialog = open();
+      top -= 24;
+      fireEvent.scroll(list);
+      expect(dialog.style.top).toBe("122px");
+      top -= 200;
+      fireEvent.scroll(list);
+      expect(dialog.style.top).toBe("58px");
+      fireEvent.keyDown(dialog, { key: "Escape" });
+      expect(document.activeElement).toBe(content);
+      expect(content.tabIndex).toBe(-1);
+      // 模拟按钮的回车默认行为，不能再打开屏外菜单或引用消息。
+      for (let i = 0; i < 2; i++) {
+        const target = document.activeElement!;
+        if (fireEvent.keyDown(target, { key: "Enter" }) && target instanceof HTMLButtonElement)
+          fireEvent.click(target);
+      }
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(props.composer.quoteMessage).not.toHaveBeenCalled();
+      const next = open();
+      top = -1100;
+      act(() => observers.get(row)!(false));
+      expect(next.isConnected).toBe(false);
+      expect(row.contains(document.activeElement)).toBe(false);
+      expect(recallMessage).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("打开更多后滚动，首行离屏时回到正文，整条离屏时不再聚焦它", () => {
+    const { props } = makeProps([question]);
+    render(<Harness props={props} />);
+    const row = articleOf("帮我看看");
+    const list = row.closest<HTMLElement>(".message-list")!;
+    const content = row.querySelector<HTMLElement>(".message-body")!;
+    const more = within(row).getByRole("button", { name: "更多操作" });
+    let top = 90;
+    vi.spyOn(list, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 52, 390, 560));
+    vi.spyOn(row, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, top, 380, 800));
+    vi.spyOn(content, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(50, top + 40, 320, 760),
+    );
+    vi.spyOn(more, "getBoundingClientRect").mockImplementation(() => new DOMRect(160, top, 32, 32));
+    for (const offset of [8, -400, -900]) {
+      top = 90;
+      fireEvent.click(more);
+      expect(screen.getByRole("menu")).toBeTruthy();
+      top = offset;
+      fireEvent.scroll(list);
+      expect(screen.queryByRole("menu")).toBeNull();
+      if (top > -800) expect(document.activeElement).toBe(content);
+      else expect(row.contains(document.activeElement)).toBe(false);
+    }
+  });
+
+  it("触屏取消撤回时，即使窗口暂时失焦也保留可见的原按钮", () => {
+    const { props } = makeProps([question], { invocationList: [] });
+    render(<RecallHarness props={props} recallMessage={vi.fn()} />);
+    const row = articleOf("帮我看看");
+    const more = within(row).getByRole("button", { name: "更多操作" });
+    const list = row.closest<HTMLElement>(".message-list")!;
+    vi.spyOn(list, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 52, 320, 560));
+    vi.spyOn(more, "getBoundingClientRect").mockReturnValue(new DOMRect(160, 120, 32, 32));
+    vi.spyOn(row.querySelector(".message-body")!, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(40, 156, 260, 80),
+    );
+    const matches = more.matches.bind(more);
+    vi.spyOn(more, "matches").mockImplementation(
+      (selector) => selector !== ":focus" && matches(selector),
+    );
+    fireEvent.click(more);
+    fireEvent.click(screen.getByRole("menuitem", { name: "撤回" }));
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(document.activeElement).toBe(more);
+  });
+
+  it.each([-410, 1200])("从纵坐标 %i 的按钮展开更多，菜单仍在视口内", (y) => {
+    const { props } = makeProps([question]);
+    render(<Harness props={props} />);
+    const more = within(articleOf("帮我看看")).getByRole("button", { name: "更多操作" });
+    vi.spyOn(more, "getBoundingClientRect").mockReturnValue(new DOMRect(160, y, 32, 32));
+    fireEvent.click(more);
+    const top = parseFloat(screen.getByRole("menu").style.top);
+    expect(top).toBeGreaterThanOrEqual(8);
+    expect(top).toBeLessThanOrEqual(window.innerHeight - 8);
   });
 
   it("悬停操作条的「引用」按钮和右键引用回复是同一个动作", () => {

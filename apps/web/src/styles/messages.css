@@ -176,7 +176,8 @@
 .message {
   position: relative;
   display: grid;
-  grid-template-columns: 33px minmax(0, 1fr);
+  --avatar-column: 33px;
+  grid-template-columns: var(--avatar-column) minmax(0, 1fr);
   column-gap: 13px;
   margin: 26px -10px 0;
   padding: 2px 10px;
@@ -283,7 +284,16 @@
 }
 
 .message:hover .message-seq,
-.message-seq:focus-visible {
+.message:focus-within .message-seq {
+  opacity: 1;
+}
+
+.message-actions .message-seq {
+  max-width: calc(100% - 156px);
+  margin-left: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   opacity: 1;
 }
 
@@ -356,44 +366,94 @@
   color: var(--danger);
 }
 
-/* ---------- 悬浮操作条 ---------- */
-.message-actions {
-  position: absolute;
-  z-index: 2;
-  grid-column: 2 / 3;
-  top: -8px;
-  right: 0;
+/* 时间、回应链接始终相邻。剩余宽度交给操作栏，不让悬停、聚焦或复制反馈挤动正文。 */
+.message-stamp,
+.message-references {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0 8px;
+}
+
+.message-stamp {
+  flex: 1 1 auto;
   max-width: 100%;
+}
+
+.message-references {
   flex-wrap: wrap;
+}
+
+.message-actions {
+  container: message-actions / inline-size;
+  flex: 1 0 32px;
   display: flex;
   align-items: center;
+  height: 20px;
   gap: 1px;
-  padding: 2px;
-  border-radius: var(--radius-md);
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow-popover);
   opacity: 0;
   pointer-events: none;
   transition: opacity var(--duration-fast);
 }
 
 .message:hover .message-actions,
-.message:focus-within .message-actions {
+.message:focus-within .message-actions,
+.message-actions:has([aria-expanded="true"]) {
   opacity: 1;
   pointer-events: auto;
 }
 
-/* 序号按钮里的「#123」：等宽数字，和正文里的 #seq 引用一致 */
-.message-action-seq {
-  font-family: var(--font-mono);
-  font-size: 11px;
+/* 连续消息没有标题，短句旁边就能操作。长段落只给「更多」留位置。 */
+.message.grouped:has(> .message-actions) {
+  grid-template-columns: var(--avatar-column) minmax(0, max-content) minmax(32px, 1fr);
+}
+
+.message.grouped > .message-actions {
+  margin-top: 3px;
+}
+
+/* 按这条消息实际剩余的宽度收起快捷方式，窄分栏和长名字同样适用。 */
+@container message-actions (width >= 156px) {
+  .message-actions::before {
+    content: "";
+    width: 1px;
+    height: 14px;
+    margin-right: 5px;
+    background: var(--chat-line);
+  }
+}
+
+@container message-actions (width < 216px) {
+  .message-actions .message-seq {
+    display: none;
+  }
+}
+
+@container message-actions (width < 156px) {
+  .message-actions > .btn:not(.message-quote-action, .message-copy-action, .message-more) {
+    display: none;
+  }
+}
+
+@container message-actions (width < 88px) {
+  .message-actions > .btn:not(.message-more) {
+    display: none;
+  }
+}
+
+/* 确认层脱离消息网格，不能撑宽连续短句，也不能把贴底消息推到鼠标上方。 */
+.app-popover.message-recall-popover {
+  width: max-content;
+  max-width: min(420px, 100vw - 16px);
+  padding: 8px;
 }
 
 .message-recall-confirm {
   display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
-  padding-left: 8px;
+  gap: 4px 8px;
   color: var(--text-secondary);
   font-size: var(--text-xs);
   white-space: nowrap;
@@ -401,14 +461,14 @@
 
 .message-recall-actions {
   display: inline-flex;
+  flex-wrap: wrap;
   gap: 4px;
 }
 
 /* 带任务时说明更长：允许换行，按钮另起一行靠右，窄屏上不会被挤出消息外 */
 .message-recall-confirm.with-tasks {
-  flex-wrap: wrap;
   justify-content: flex-end;
-  max-width: min(420px, calc(100vw - 48px));
+  overflow-wrap: anywhere;
   white-space: normal;
 }
 
@@ -821,7 +881,7 @@
   .message {
     margin-top: 20px;
     column-gap: 10px;
-    grid-template-columns: 28px minmax(0, 1fr);
+    --avatar-column: 28px;
   }
 
   .message > .avatar {
@@ -849,28 +909,16 @@
 
 /* 触屏的「更多」菜单包含引用、复制、提及和撤回等操作。给正文留足宽度。 */
 @media (hover: none) {
-  .message-content > header,
-  .message.grouped > .message-content {
-    padding-right: 34px;
-  }
-
   .message-actions {
+    height: 24px;
     opacity: 1;
     pointer-events: auto;
-    padding: 0;
-    background: transparent;
-    box-shadow: none;
-    top: -4px;
   }
 
-  .message-actions > .btn:not(.message-more) {
+  .message-actions::before,
+  .message-actions > .btn:not(.message-more),
+  .message-actions .message-seq {
     display: none;
-  }
-
-  .message-actions:has(.message-recall-confirm) {
-    position: relative;
-    top: auto;
-    margin-top: 6px;
   }
 
   .message-actions .btn.btn {
@@ -924,12 +972,6 @@
 }
 
 /* 待答时把问题、选项及操作放在一起，已回答和收回的回到普通对话。 */
-@media (hover: hover) {
-  .message.awaiting .message-actions {
-    top: -25px;
-  }
-}
-
 .message.awaiting > .message-content {
   padding: 12px 16px 14px;
   background: var(--chat-question);
@@ -982,11 +1024,6 @@
     padding-left: 36px;
     min-height: 28px;
     align-items: center;
-  }
-
-  .message.awaiting .message-actions {
-    top: 8px;
-    right: 6px;
   }
 }
 
@@ -1510,12 +1547,6 @@ button.message-quote:focus-visible {
 .message-quote.gone .message-quote-excerpt {
   color: var(--text-tertiary);
   font-style: italic;
-}
-
-/* 从右键菜单点「撤回」：确认条在操作条里，不悬停也要露出来 */
-.message-actions:has(.message-recall-confirm) {
-  opacity: 1;
-  pointer-events: auto;
 }
 
 /* 触屏菜单里点了「选择文字」：这条消息可以选字（message-text-select.ts），底色标出来，点别处或 Esc 退出 */

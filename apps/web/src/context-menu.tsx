@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
 import { Pressable } from "./pressable";
+import { placePopover } from "./popover";
 import { containsAcrossShadow } from "./ui-utils";
 
 export type ContextMenuItem =
@@ -30,6 +31,10 @@ export type ContextMenuState = {
    * 别处自己滚（对话流来了新消息滚到底）不关。没给时任何地方滚动都关
    */
   anchor?: HTMLElement;
+  /** 从可切换的按钮打开时，同步展开状态，第二次点击由按钮自己关。 */
+  onTriggerExpanded?: (open: boolean) => void;
+  /** 列表滚动后，调用方可把焦点还给仍可见的内容。 */
+  onReturnFocus?: (target: HTMLElement | undefined) => void;
 };
 
 /**
@@ -58,6 +63,24 @@ export function anchoredMenuPoint(anchor: HTMLElement): {
   return { x: rect.right, y: rect.bottom + 4, align: "end", anchor };
 }
 
+/** 点到背景时别让 tabIndex=-1 的面板接走焦点。点了其他控件（含 shadow 内的输入框）则交给它。 */
+export function isBlankPointerDown(event: PointerEvent): boolean {
+  return (
+    event.button === 0 &&
+    !event
+      .composedPath()
+      .some(
+        (node) =>
+          node instanceof HTMLElement &&
+          (node.tabIndex >= 0 ||
+            node.isContentEditable ||
+            node.matches(
+              "label, button, input, textarea, select, a[href], [role=button], [draggable=true]",
+            )),
+      )
+  );
+}
+
 /** 当前真正拿着焦点的元素：焦点在 shadow root 里时 document.activeElement 只是宿主 */
 function deepActiveElement(): HTMLElement | undefined {
   let active: Element | null = document.activeElement;
@@ -81,7 +104,10 @@ function focusTargetOf(anchor: HTMLElement | undefined): HTMLElement | undefined
  */
 export function ContextMenu({ menu, onClose }: { menu: ContextMenuState; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
-  const returnFocusRef = useRef<HTMLElement | undefined>(undefined);
+  const itemsRef = useRef<HTMLDivElement>(null);
+  const returnFocusRef = useRef<HTMLElement | undefined>(
+    menu.onTriggerExpanded ? menu.anchor : undefined,
+  );
   // 打开前没有焦点落在别处（鼠标右击不会聚焦那一行）就回到菜单挂着的那一行
   if (returnFocusRef.current === undefined)
     returnFocusRef.current = deepActiveElement() ?? focusTargetOf(menu.anchor);
@@ -92,9 +118,11 @@ export function ContextMenu({ menu, onClose }: { menu: ContextMenuState; onClose
       const active = document.activeElement;
       const stranded =
         !active || active === document.body || Boolean(menuElement?.contains(active));
-      if (target?.isConnected && stranded) target.focus({ preventScroll: true });
+      if (!stranded) return;
+      if (menu.onReturnFocus) menu.onReturnFocus(target);
+      else if (target?.isConnected) target.focus({ preventScroll: true });
     };
-  }, []);
+  }, [menu.onReturnFocus]);
   // 挂着的那一行从页面上没了（成员被移出房间、那一行换了列表）：菜单说的就是它，关掉
   useEffect(() => {
     if (menu.anchor && !menu.anchor.isConnected) onClose();
@@ -107,6 +135,19 @@ export function ContextMenu({ menu, onClose }: { menu: ContextMenuState; onClose
     const element = ref.current;
     if (!element) return;
     const { width, height } = element.getBoundingClientRect();
+    if (menu.onTriggerExpanded && menu.anchor) {
+      // 窗口下方空间不够时向上弹，不能盖住原来那个按钮。
+      setPosition(
+        placePopover(
+          menu.anchor.getBoundingClientRect(),
+          { width, height },
+          { width: window.innerWidth, height: window.innerHeight },
+          "start",
+        ),
+      );
+      element.focus({ preventScroll: true });
+      return;
+    }
     setPosition({
       left: Math.max(
         4,
@@ -120,9 +161,20 @@ export function ContextMenu({ menu, onClose }: { menu: ContextMenuState; onClose
     element.focus();
   }, [menu]);
 
+  useLayoutEffect(() => {
+    const notify = menu.onTriggerExpanded;
+    if (!notify) return;
+    notify(true);
+    return () => notify(false);
+  }, [menu.onTriggerExpanded]);
+
   useEffect(() => {
-    const close = (event: Event) => {
+    const close = (event: PointerEvent) => {
       if (event.target instanceof Node && ref.current?.contains(event.target)) return;
+      // 消息在 shadow root 内，window 收到的 target 是宿主。不能在 click 前把按钮关掉又打开。
+      if (menu.onTriggerExpanded && menu.anchor && event.composedPath().includes(menu.anchor))
+        return;
+      if (menu.onTriggerExpanded && isBlankPointerDown(event)) event.preventDefault();
       onClose();
     };
     // 只有菜单挂着的那一行跟着滚走了才关；对话流来新消息自己滚到底、别的面板刷新，不碰菜单
@@ -140,7 +192,7 @@ export function ContextMenu({ menu, onClose }: { menu: ContextMenuState; onClose
       window.removeEventListener("resize", onClose);
       window.removeEventListener("blur", onClose);
     };
-  }, [menu.anchor, onClose]);
+  }, [menu.anchor, menu.onTriggerExpanded, onClose]);
 
   const run = (index: number) => {
     const item = actions[index];
@@ -154,9 +206,37 @@ export function ContextMenu({ menu, onClose }: { menu: ContextMenuState; onClose
     do next = (next + direction + actions.length) % actions.length;
     while (actions[next]!.disabled);
     setActive(next);
+    const list = itemsRef.current;
+    if (list && list.scrollHeight > list.clientHeight) {
+      const target = list.querySelectorAll<HTMLElement>('[role="menuitem"]')[next];
+      target?.scrollIntoView({ block: "nearest" });
+    }
   };
 
   let actionIndex = -1;
+  const items = menu.items.map((item, index) => {
+    if (item === "separator") {
+      return <div key={`s${index}`} className="context-menu-separator" role="separator" />;
+    }
+    actionIndex += 1;
+    const current = actionIndex;
+    return (
+      <Pressable
+        key={item.label}
+        role="menuitem"
+        className={`context-menu-item${item.danger ? " danger" : ""}${current === active ? " active" : ""}`}
+        disabled={item.disabled}
+        tabIndex={-1}
+        onPointerEnter={() => !item.disabled && setActive(current)}
+        onClick={() => run(current)}
+      >
+        <span>{item.label}</span>
+        {item.hint && <small>{item.hint}</small>}
+        {item.shortcut && <small className="context-menu-shortcut">{item.shortcut}</small>}
+      </Pressable>
+    );
+  });
+
   return createPortal(
     <div
       ref={ref}
@@ -177,28 +257,13 @@ export function ContextMenu({ menu, onClose }: { menu: ContextMenuState; onClose
       }}
     >
       {menu.title && <div className="context-menu-title">{menu.title}</div>}
-      {menu.items.map((item, index) => {
-        if (item === "separator") {
-          return <div key={`s${index}`} className="context-menu-separator" role="separator" />;
-        }
-        actionIndex += 1;
-        const current = actionIndex;
-        return (
-          <Pressable
-            key={item.label}
-            role="menuitem"
-            className={`context-menu-item${item.danger ? " danger" : ""}${current === active ? " active" : ""}`}
-            disabled={item.disabled}
-            tabIndex={-1}
-            onPointerEnter={() => !item.disabled && setActive(current)}
-            onClick={() => run(current)}
-          >
-            <span>{item.label}</span>
-            {item.hint && <small>{item.hint}</small>}
-            {item.shortcut && <small className="context-menu-shortcut">{item.shortcut}</small>}
-          </Pressable>
-        );
-      })}
+      {menu.onTriggerExpanded ? (
+        <div ref={itemsRef} className="context-menu-options">
+          {items}
+        </div>
+      ) : (
+        items
+      )}
     </div>,
     document.body,
   );

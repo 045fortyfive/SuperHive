@@ -67,18 +67,32 @@ describe("useLongPress", () => {
     expect(row.classList.contains("long-pressing")).toBe(false);
   });
 
-  it("长按触发后松手补来的 click 被吞掉，不会点中这一行；之后正常点击照常", () => {
+  it("长按松手后补来的鼠标事件不会抢走菜单焦点或触发点击，下一次正常点击照常", () => {
     const onClick = vi.fn();
     render(<Row onClick={onClick} />);
     const label = screen.getByTestId("label");
     fireEvent.pointerDown(label, touch);
     act(() => vi.advanceTimersByTime(LONG_PRESS_MS));
     fireEvent.pointerUp(label, touch);
+    expect(fireEvent.mouseDown(label)).toBe(false);
     fireEvent.click(label);
     expect(onClick).not.toHaveBeenCalled();
     vi.advanceTimersByTime(500);
     fireEvent.click(label);
     expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it("浏览器没有补鼠标事件时，也不拦紧接着的下一次按下", () => {
+    const onClick = vi.fn();
+    render(<Row onClick={onClick} />);
+    const label = screen.getByTestId("label");
+    fireEvent.pointerDown(label, touch);
+    act(() => vi.advanceTimersByTime(LONG_PRESS_MS));
+    fireEvent.pointerUp(label, touch);
+    fireEvent.pointerDown(label, { pointerType: "mouse" });
+    expect(fireEvent.mouseDown(label)).toBe(true);
+    fireEvent.click(label);
+    expect(onClick).toHaveBeenCalledOnce();
   });
 
   it("手指挪动超过阈值（在滚动）就取消，不打开菜单", () => {

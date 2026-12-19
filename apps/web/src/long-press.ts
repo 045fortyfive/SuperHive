@@ -84,7 +84,7 @@ export function useLongPress(
       if (press) finish();
     }
 
-    /** 长按触发后：吞掉这次按压之后系统补来的 click 和 contextmenu（各一次），松手后再过一会儿就不管了 */
+    /** 长按松手时，浏览器补的 mousedown 会先把焦点从菜单抢走，等 click 才拦就晚了。 */
     const swallowAfterFire = () => {
       const swallow = (event: Event) => {
         event.preventDefault();
@@ -92,14 +92,19 @@ export function useLongPress(
         window.removeEventListener(event.type, swallow, true);
       };
       const stop = () => {
+        window.removeEventListener("pointerdown", stop, true);
         window.removeEventListener("pointerup", release, true);
         window.removeEventListener("pointercancel", release, true);
+        window.removeEventListener("mousedown", swallow, true);
         window.removeEventListener("click", swallow, true);
         window.removeEventListener("contextmenu", swallow, true);
       };
       // 松手后的 click 紧跟着 pointerup 到；留一点余量再撤掉。万一 pointerup 丢了，过几秒也撤掉，不能一直吞点击
       const release = () => setTimeout(stop, 400);
       setTimeout(stop, 5000);
+      // 新一轮按压必有自己的 pointerdown，不能吞掉用户紧接着点菜单的操作。
+      window.addEventListener("pointerdown", stop, true);
+      window.addEventListener("mousedown", swallow, true);
       window.addEventListener("click", swallow, true);
       window.addEventListener("contextmenu", swallow, true);
       window.addEventListener("pointerup", release, true);
