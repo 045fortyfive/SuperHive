@@ -2,8 +2,9 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Invocation } from "@superhive/protocol";
+import type { Invocation, TraceStep } from "@superhive/protocol";
 import { InvocationChips, canRetryInvocation } from "./invocations";
+import { recentActivity } from "./invocation-state";
 import { groupTraceSteps } from "./live-trace";
 import { TimeFormatContext } from "./message-time";
 import { hoverTooltip } from "./test-hover";
@@ -48,7 +49,9 @@ describe("clickable invocation details", () => {
     expect(within(dialog).getByText("仅心跳 / 未接入事件")).toBeTruthy();
     // 底层事件列表已去掉：执行过程看消息下的过程框
     expect(within(dialog).queryByText("最近事件")).toBeNull();
-    expect(within(dialog).getAllByText("尚未收到")).toHaveLength(3);
+    expect(within(dialog).queryByText("尚未收到")).toBeNull();
+    expect(within(dialog).getByText("已断线")).toBeTruthy();
+    expect(dialog.querySelector(".invocation-details-stats time")).toBeNull();
     expect(document.activeElement).toBe(
       within(dialog).getByRole("button", { name: "关闭调用详情" }),
     );
@@ -192,7 +195,7 @@ describe("调用详情里的时间带上哪天", () => {
     ).toEqual(["昨天", " ", "10:00:05"]);
     const notice = dialog.querySelector(".invocation-details-notice")!;
     expect(notice.querySelector("time")?.textContent).toBe("23:59:00");
-    expect(notice.textContent).toContain("上报的预计重试时间： 23:59:58 ；");
+    expect(notice.textContent).toContain("预计 23:59:58 重试，尚未确认。");
     expect(await hoverTooltip(dialog.querySelector(".invocation-details-stats time")!)).toBe(
       "2026年12月5日 星期六 23:58:30",
     );
@@ -292,6 +295,98 @@ describe("inserting a queued message into the running task", () => {
     status: "queued",
   };
   const all = new Map([running, queued].map((item) => [item.id, item]));
+
+  it("只有心跳或没有记录时不推测任务在执行或已卡死，旧版带的上一步也不冒充刚发生", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(Date.parse(at) + 500_000));
+    const heartbeat: Invocation = {
+      ...running,
+      progress: "仅 Bridge 心跳；7分0秒未收到 Runtime 新进度，状态待核实",
+      runtime: { observability: "heartbeat", lastHeartbeatAt: at, history: [] },
+    };
+    const panel = (value: Invocation) => (
+      <InvocationChips
+        {...props}
+        participants={[agent]}
+        invocations={[value]}
+        connectionState="online"
+      />
+    );
+    const { rerender } = render(panel(heartbeat));
+    fireEvent.click(screen.getByRole("button", { name: /查看调用详情/ }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("进度未知")).toBeTruthy();
+    expect(within(dialog).getByText(/8 分钟前收到心跳，暂时无法判断执行进度/)).toBeTruthy();
+    expect(dialog.textContent).not.toMatch(/尚未收到|仅 Bridge 心跳|卡住|新进展/);
+    expect(dialog.querySelector(".invocation-details-metadata[open]")).toBeNull();
+    rerender(panel({ ...heartbeat, progress: heartbeat.progress + "；上次：正在核对改动" }));
+    expect(within(dialog).getByText("正在核对改动")).toBeTruthy();
+    expect(dialog.querySelector(".invocation-details-recent time")).toBeNull();
+    rerender(panel(running));
+    expect(within(dialog).getByText(/还没有执行记录/)).toBeTruthy();
+    expect(dialog.textContent).not.toContain("收到心跳");
+  });
+
+  it("按工具实际完成时间选最近操作，心跳和错误时间不能覆盖它", () => {
+    const when = (seconds: number) => new Date(Date.parse(at) + seconds * 1000).toISOString();
+    const steps: TraceStep[] = [
+      {
+        id: "1",
+        kind: "tool",
+        tool: "command",
+        summary: "pnpm test",
+        status: "error",
+        startedAt: at,
+        endedAt: when(30),
+      },
+      {
+        id: "2",
+        kind: "tool",
+        tool: "read",
+        summary: "a.ts",
+        startedAt: when(10),
+        endedAt: when(12),
+      },
+      { id: "3", kind: "thinking", text: "不展示内部文本", startedAt: when(15) },
+    ];
+    const value: Invocation = {
+      ...running,
+      runtime: {
+        observability: "partial",
+        lastHeartbeatAt: when(190),
+        lastRuntimeEventAt: when(180),
+        lastError: { at: when(180) },
+        history: [],
+      },
+    };
+    const result = recentActivity(value, steps, { text: "核对测试", at: when(28) });
+    expect(result.operation).toEqual({ text: "pnpm test", label: "执行命令失败", at: when(30) });
+    expect(result.note?.text).toBe("核对测试");
+    expect(result.lastAt).toBe(when(30));
+  });
+
+  it("没有结构化事件也采用已收到的步骤，静默提示由真实进度解除", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(at));
+    const panel = (time: string) => (
+      <InvocationChips
+        {...props}
+        participants={[agent]}
+        invocations={[running]}
+        traces={
+          new Map([[running.id, [{ id: "s", kind: "text", text: "正在检查", startedAt: time }]]])
+        }
+      />
+    );
+    const { rerender } = render(panel(at));
+    fireEvent.click(screen.getByRole("button", { name: /查看调用详情/ }));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).not.toMatch(/暂时无法判断|没有新进展/);
+    act(() => vi.advanceTimersByTime(120_000));
+    expect(dialog.textContent).toContain("2 分钟没有新进展");
+    rerender(panel(new Date().toISOString()));
+    expect(dialog.textContent).not.toContain("没有新进展");
+  });
 
   it("offers insert and stop-and-switch on a human message queued behind a running task", () => {
     const onSteer = vi.fn();
@@ -411,12 +506,13 @@ describe("queued status line", () => {
     const [runningChip, queuedChip] = screen.getAllByRole("button", { name: /查看调用详情/ });
     fireEvent.click(queuedChip!);
     let why = screen.getByRole("region", { name: "为什么是这个状态" });
-    expect(why.textContent).toContain("@worker 手上还有 1 个任务排在前面，它正在做 Bob 派的任务");
+    expect(why.textContent).toContain("前面还有 1 个任务，正在处理 Bob 发起的任务");
     fireEvent.click(screen.getByRole("button", { name: "关闭调用详情" }));
     fireEvent.click(runningChip!);
     why = screen.getByRole("region", { name: "为什么是这个状态" });
-    expect(why.textContent).toContain(
-      "已经 3 分钟没有新的执行事件，最后一步是「跑命令 · 工具执行中」",
+    expect(why.textContent).toContain("已有 3 分钟没有新进展");
+    expect(screen.getByRole("region", { name: "最近进展" }).textContent).toContain(
+      "执行命令 · 工具执行中",
     );
     expect(why.className).toContain("warning");
   });

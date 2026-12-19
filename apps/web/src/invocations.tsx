@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { InvocationDetails } from "./invocation-details";
+import { InvocationDetails, type InvocationContext } from "./invocation-details";
 import { invocationFailureHelp } from "./failure-help";
 import {
   agentConfirmedEnded,
@@ -1005,6 +1005,7 @@ export function InvocationChips({
 
 export function InvocationInspector({
   selected,
+  context,
   others,
   participants,
   traces,
@@ -1018,6 +1019,7 @@ export function InvocationInspector({
   onViewChanges,
 }: {
   selected: Invocation;
+  context?: InvocationContext;
   others: Invocation[];
   participants: Participant[];
   traces: ReadonlyMap<string, TraceStep[]> | undefined;
@@ -1034,11 +1036,28 @@ export function InvocationInspector({
   const agentOnline = Boolean(participant && participant.status !== "offline");
   const awaitsOf = (invocation: Invocation) =>
     selfName === undefined ? undefined : answerAwaits(invocation, { username: selfName, isOwner });
-  const openTerminal = onOpenTerminal?.(selected);
+  const openTerminal = isOwner ? onOpenTerminal?.(selected) : undefined;
+  // 重试沿用调用 ID，新过程到达前内存中可能还留着上次的步骤。
+  const steps = traces?.get(selected.id);
+  const attemptStart = selected.startedAt;
+  const currentSteps =
+    selected.attempts > 1
+      ? steps?.filter(
+          (step) => attemptStart && Date.parse(step.startedAt) >= Date.parse(attemptStart),
+        )
+      : steps;
+  const leave = (action: () => void) => () => {
+    onClose();
+    action();
+  };
+  const jump = (id: string | undefined) =>
+    id && canJumpTo(id) ? leave(() => onJump(id, selected)) : undefined;
   return (
     <InvocationDetails
       invocation={selected}
-      steps={traces?.get(selected.id)}
+      context={context}
+      avatar={participant?.avatar}
+      steps={currentSteps}
       label={invocationStatusLabel(selected, agentOnline, awaitsOf(selected))}
       agentOnline={agentOnline}
       provider={participant?.provider}
@@ -1046,23 +1065,13 @@ export function InvocationInspector({
       delegation={delegationLines(selected, others, awaitsOf)}
       others={others}
       onClose={onClose}
-      {...(openTerminal ? { onOpenTerminal: openTerminal } : {})}
-      {...(onViewChanges
-        ? {
-            onViewChanges: () => {
-              onClose();
-              onViewChanges(selected);
-            },
-          }
-        : {})}
-      {...(selected.replyMessageId && canJumpTo(selected.replyMessageId)
-        ? {
-            onJump: () => {
-              onClose();
-              onJump(selected.replyMessageId!, selected);
-            },
-          }
-        : {})}
+      onOpenTerminal={openTerminal && leave(openTerminal)}
+      onViewChanges={onViewChanges && leave(() => onViewChanges(selected))}
+      onSource={context?.seq ? jump(selected.messageId) : undefined}
+      onQuestion={
+        context?.locateQuestion ? leave(context.locateQuestion) : jump(context?.approvalId)
+      }
+      onJump={jump(selected.replyMessageId)}
     />
   );
 }
