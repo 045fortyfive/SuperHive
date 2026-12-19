@@ -128,15 +128,37 @@ export function latestReport(agents: QuotaRow[]) {
     )[0];
 }
 
+function windowSignature(service: string | undefined, w: QuotaWindow) {
+  // Codex 的 primary / secondary 是上报位置，同一周期可能换位。其他服务和未知周期仍需区分位置。
+  const timedCodex =
+    service === "codex" &&
+    (!w.source || w.source === "codex") &&
+    !w.pool &&
+    (w.kind === "primary" || w.kind === "secondary") &&
+    w.minutes !== undefined &&
+    Number.isInteger(w.minutes) &&
+    w.minutes > 0 &&
+    w.minutes <= 525600;
+  return JSON.stringify([
+    w.pool,
+    timedCodex ? null : w.kind,
+    w.minutes,
+    w.remaining,
+    w.status,
+    w.resetsAt,
+  ]);
+}
+
 /** 只比较有效读数以提示差异，结果不参与分组、计数或账号判断。 */
 export function reportsDiffer(agents: QuotaRow[]) {
   const signatures = agents
     .filter((row) => row.current.length)
-    .map((row) =>
-      row.current
-        .map((w) => JSON.stringify([w.pool, w.kind, w.minutes, w.remaining, w.status, w.resetsAt]))
+    .map(({ agent, current }) => {
+      const service = agent.provider && serviceFor(agent.provider, current, undefined).key;
+      return current
+        .map((w) => windowSignature(service, w))
         .sort()
-        .join("|"),
-    );
+        .join("|");
+    });
   return new Set(signatures).size > 1;
 }
