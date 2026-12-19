@@ -251,12 +251,6 @@
   background: var(--bg-hover);
 }
 
-.whiteboard-slot.task_directory > summary:focus-visible {
-  outline: 2px solid var(--text-secondary);
-  outline-offset: -2px;
-  border-radius: var(--radius-md);
-}
-
 .whiteboard-slot.task_directory > summary > svg {
   transition: transform var(--duration-fast) var(--ease-out);
 }

@@ -88,11 +88,6 @@ button.progress-row:hover {
   background: var(--bg-hover);
 }
 
-button.progress-row:focus-visible {
-  outline: 2px solid var(--text-secondary);
-  outline-offset: -2px;
-}
-
 :root[data-density="compact"] .progress-row {
   padding-block: 5px;
 }
@@ -223,12 +218,6 @@ button.progress-row:focus-visible {
 
 .progress-board > summary:hover {
   background: var(--bg-hover);
-}
-
-.progress-board > summary:focus-visible {
-  outline: 2px solid var(--text-secondary);
-  outline-offset: -2px;
-  border-radius: var(--radius-md);
 }
 
 .progress-board-hint {

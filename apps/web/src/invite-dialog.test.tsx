@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Participant } from "@superhive/protocol";
@@ -25,6 +25,42 @@ async function openSent(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe("InviteDialog", () => {
+  it("keeps Tab on the visible invitation panel and restores its opener on close", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ invites: [] })),
+    );
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    const opener = document.createElement("button");
+    document.body.append(opener);
+    opener.focus();
+    const view = render(
+      <InviteDialog
+        base="http://hive"
+        adminToken="t"
+        roomId="general"
+        linkFor={(token) => token}
+        onClose={onClose}
+      />,
+    );
+    expect(document.activeElement).toBe(screen.getByRole("tab", { name: "邀请" }));
+    await user.keyboard("{ArrowRight}");
+    const sent = screen.getByRole("tab", { name: /已发的邀请/ });
+    expect(document.activeElement).toBe(sent);
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "关闭" }));
+    await user.tab();
+    expect(document.activeElement).toBe(sent);
+    fireEvent.keyDown(sent, { key: "Escape", isComposing: true });
+    expect(onClose).not.toHaveBeenCalled();
+    await user.keyboard("{Escape}");
+    expect(onClose).toHaveBeenCalledOnce();
+    view.unmount();
+    expect(document.activeElement).toBe(opener);
+    opener.remove();
+  });
+
   it("lets guests see agents' activity by default and sends the switch with the invite", async () => {
     const user = userEvent.setup();
     const posted: unknown[] = [];

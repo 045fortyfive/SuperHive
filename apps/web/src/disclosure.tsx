@@ -22,7 +22,7 @@ export type DisclosureProps = Omit<DetailsHTMLAttributes<HTMLDetailsElement>, "t
  *
  * - 浏览器自带的黑三角各家长得不一样、不跟主题，这里统一去掉，换成跟着文字颜色的小箭头，展开时转 90°；
  * - 还是原生的 <details>：Enter、空格、点击展开收起，open / onToggle 照常用，读屏念「已展开 / 已收起」；
- * - 焦点框沿用 base.css 的淡灰框。
+ * - 键盘聚焦沿用 base.css 的底部短线。
  */
 export function Disclosure({
   summary,

@@ -88,7 +88,7 @@
   background: var(--bg-hover);
 }
 
-/* 方向键移过来的那格是唯一 tabIndex=0 的格子，焦点框用 base.css 统一的淡灰框 */
+/* 方向键移过来的那格是唯一 tabIndex=0 的格子，沿用 base.css 的键盘位置标记 */
 .agent-avatar-option.selected {
   border-color: var(--text);
   background: var(--bg-subtle);

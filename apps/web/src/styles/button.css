@@ -13,7 +13,7 @@
  *       卡片角上、工具条、筛选条，旁边是 32px 的输入框或下拉时不用）；btn-lg 大号 40px（只给登录这类整页表单）。
  *       和输入框、下拉放同一行用 <ControlRow>，按钮自动跟着它的尺寸
  * 状态：:disabled / aria-disabled="true" 半透明且不响应悬停（主要按钮是浅灰底、灰字）；aria-busy="true" 显示转圈；
- *       键盘聚焦沿用 base.css 的 focus-visible 外框
+ *       键盘聚焦沿用 base.css 的底部短线
  *
  * 组件样式只能改按钮的位置（margin、flex、width、position），不改颜色、高度、圆角，否则 button-usage 测试会报错。
  * 个别密集的地方（调用 chip、思考卡片标题行）可以改 --btn-height / --btn-pad 压矮，别的外观一律不动。

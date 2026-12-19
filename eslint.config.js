@@ -32,7 +32,7 @@ const NATIVE_FORM_CONTROLS = [
 const NATIVE_BUTTON = {
   selector: 'JSXOpeningElement[name.name="button"]',
   message:
-    '不要手写 <button>：操作按钮用 button.tsx 的 <Button> / <IconButton>；列表行、菜单项、遮罩、分段、标签页这类外观由所在组件画的可点区域用 pressable.tsx 的 <Pressable>（自带 type="button"、base.css 的淡灰焦点框、ref 转发）。规范见 docs/development.md「组件规范」。',
+    '不要手写 <button>：操作按钮用 button.tsx 的 <Button> / <IconButton>；列表行、菜单项、遮罩、分段、标签页这类外观由所在组件画的可点区域用 pressable.tsx 的 <Pressable>（自带 type="button"、base.css 的键盘位置标记、ref 转发）。规范见 docs/development.md「组件规范」。',
 };
 
 const NATIVE_TITLE = {

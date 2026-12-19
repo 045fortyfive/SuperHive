@@ -485,11 +485,6 @@
   text-align: left;
 }
 
-/* 和房间行一样，键盘焦点框画在里面，不压到相邻的房间 */
-.room-group-toggle:focus-visible {
-  outline-offset: -2px;
-}
-
 .room-group-chevron {
   width: 14px;
   flex: 0 0 auto;
@@ -662,12 +657,6 @@
   border-radius: var(--radius-md);
   background: transparent;
   text-align: left;
-}
-
-/* 键盘焦点框画在房间行里面，不往外扩出一圈压到相邻房间和分隔线 */
-.room-item-main:focus-visible,
-.room-item-manage:focus-visible {
-  outline-offset: -2px;
 }
 
 /* 房间名占满标记左侧，分支和人数放在悬停提示中 */
@@ -2480,10 +2469,6 @@ body.room-dragging * {
   color: var(--text);
   text-align: left;
   cursor: pointer;
-}
-
-.remote-server-toggle:focus-visible {
-  outline-offset: -2px;
 }
 
 .remote-server-title {

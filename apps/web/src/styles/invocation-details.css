@@ -282,10 +282,6 @@
   font-family: var(--font-mono);
   font-size: var(--text-xs);
 }
-.invocation-details :is(button, summary):focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 3px;
-}
 @media (max-width: 560px) {
   .invocation-details-stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));

@@ -1201,6 +1201,10 @@
   accent-color: var(--text);
 }
 
+.workspace-slider input[type="range"]:focus-visible {
+  accent-color: var(--accent);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .workspace-media-skeleton {
     animation: none;

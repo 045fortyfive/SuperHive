@@ -3,6 +3,7 @@
 import { createRef } from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { returnFocus } from "./focus-return";
 import { TOOLTIP_DELAY, Tooltip, tooltipPosition } from "./tooltip";
 
 // jsdom 没有 PointerEvent，fireEvent 造出来的事件不带 pointerType
@@ -89,6 +90,23 @@ describe("Tooltip", () => {
     wait(TOOLTIP_DELAY);
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("restores keyboard focus without covering the previous row, then shows hints again", () => {
+    render(
+      <Tooltip content="生成限时链接">
+        <button type="button">邀请成员</button>
+      </Tooltip>,
+    );
+    const button = screen.getByRole("button");
+    fireEvent.keyDown(window, { key: "Escape" });
+    act(() => returnFocus(button));
+    expect(document.activeElement).toBe(button);
+    wait(TOOLTIP_DELAY * 2);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    act(() => button.blur());
+    act(() => button.focus());
+    expect(screen.getByRole("tooltip").textContent).toBe("生成限时链接");
   });
 
   it("shows right away on keyboard focus and describes the button only when it adds something", () => {

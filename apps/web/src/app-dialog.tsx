@@ -144,8 +144,9 @@ export function AppDialog({
 /** Tab / Shift+Tab 在弹窗里循环，不跑到被遮住的页面上；焦点在弹出菜单（portal）里时不管 */
 export function trapTab(event: KeyboardEvent<HTMLElement>, dialog: HTMLElement | null) {
   if (!dialog || !(event.target instanceof Node) || !dialog.contains(event.target)) return;
+  // 未选中的页签也是 button，但只能用方向键切过去，不能成为 Tab 循环的首尾。
   const items = [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
-    (element) => !element.closest("[inert], [hidden]"),
+    (element) => element.tabIndex >= 0 && !element.closest("[inert], [hidden]"),
   );
   if (items.length === 0) return;
   const first = items[0]!;

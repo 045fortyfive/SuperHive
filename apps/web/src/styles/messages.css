@@ -902,11 +902,6 @@
   cursor: pointer;
 }
 
-.message-receipt-link:focus-visible {
-  outline: 2px solid var(--text-primary);
-  outline-offset: 3px;
-}
-
 .message-expand {
   display: block;
   margin-top: 6px;
@@ -1371,13 +1366,6 @@ label.question-option:hover {
   font-weight: var(--weight-medium);
 }
 
-/* 发送者名字可右击、可聚焦：只在键盘聚焦时给出焦点框 */
-.message-sender:focus-visible {
-  border-radius: var(--radius-xs);
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-
 /* 消息、白板里能在「代码」面板打开的提交号和任务分支名：像链接，不跳页面 */
 .md-ref-link {
   display: inline;
@@ -1398,12 +1386,6 @@ label.question-option:hover {
   color: var(--text);
   text-decoration-color: currentColor;
   text-decoration-style: solid;
-}
-
-.md-ref-link:focus-visible {
-  border-radius: var(--radius-xs);
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 1px;
 }
 
 /* Agent 回复回应的是哪条消息：常驻一个小入口，点了跳回原问题 */
@@ -1457,11 +1439,6 @@ label.question-option:hover {
 button.message-quote:hover {
   border-left-color: var(--accent);
   color: var(--text);
-}
-
-button.message-quote:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 1px;
 }
 
 .message-quote.gone {
