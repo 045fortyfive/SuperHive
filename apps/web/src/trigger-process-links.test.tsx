@@ -769,6 +769,21 @@ describe("底部「等你回答」卡片 → 具体那条提问", () => {
     expect(jump.locateAttention).toHaveBeenCalledTimes(1);
   });
 
+  it("查看未载入的提问后不把焦点交回详情按钮，普通关闭仍恢复入口", () => {
+    const item = { ...waiting, questionMessageId: asked.id, questionSeq: asked.seq };
+    const { jump } = setup([question], [item]);
+    const entry = screen.getByRole("button", { name: /查看调用详情/ });
+    entry.focus();
+    fireEvent.click(entry);
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    expect(document.activeElement).toBe(entry);
+    fireEvent.click(entry);
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "查看提问" }));
+    expect(jump.locateAttention).toHaveBeenCalledWith(item, undefined, { focus: true });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).not.toBe(entry);
+  });
+
   it("旧调用没有记下提问：已载入的按父消息找到，没载入时只写「看提问」，照样能点", () => {
     const first = setup([question, asked], [waiting]);
     expect(screen.getByRole("button", { name: "回答 worker 的提问" })).toBeTruthy();
