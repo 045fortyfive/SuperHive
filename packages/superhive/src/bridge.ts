@@ -754,10 +754,13 @@ export class AgentBridge {
     const runtimeAlive = anyProcessAlive(pids);
     const resumes = this.state.crashResumes ?? {};
     const used = Math.max(0, ...inflight.messageIds.map((id) => resumes[id] ?? 0));
+    // 选目录时退出，上一轮的记录尚未交给这次执行。用它核对风险，实际接入哪一道仍留给 runBatch。
+    const waiting = this.state.pendingTools?.[inflight.messageIds[0]!];
+    const history = waiting?.executionId === inflight.executionId ? waiting : inflight;
     // 改过东西也能接着做：只要会话还在（它记得已经做到哪），且中断那一刻没有撤不回的对外操作正在跑
-    const steps = inflight.steps ?? [];
+    const steps = history.steps ?? [];
     const irreversibleInFlight = steps.some((step) => step.irreversible && !step.done);
-    const continuable = !inflight.mutated || (Boolean(inflight.threadId) && !irreversibleInFlight);
+    const continuable = !history.mutated || (Boolean(history.threadId) && !irreversibleInFlight);
     const resumable =
       !inflight.delivering &&
       !inflight.pendingTurnStart &&
@@ -1876,11 +1879,9 @@ export class AgentBridge {
         () => this.room.fetchMessages(this.state.lastProcessedSeq),
         { signal: active.controller.signal },
       );
-      // 先落盘执行意图，再调用 Provider：崩溃后据此判定"结果未知"而不是重跑
+      // 先落盘这次执行意图。目录和分道尚未选定，上一轮的工具记录仍由 pendingTools 保管。
       this.state.inflight = {
         executionId,
-        ...(prior ? { toolUsed: true } : {}),
-        ...(prior?.mutated ? { mutated: true, steps: prior.steps ?? [] } : {}),
         messageIds: messages.map((message) => message.id),
         startedAt: new Date().toISOString(),
         minSeq: Math.min(...messages.map((message) => message.seq)),
@@ -1888,7 +1889,6 @@ export class AgentBridge {
         ...(this.options.cwd ? { cwd: this.options.cwd } : {}),
         ...(active.lane !== MAIN_LANE ? { laneKey: active.lane } : {}),
       };
-      for (const message of messages) this.clearToolHistory(message.id);
       await this.store.save(this.state);
       // 本轮新起的运行时子进程也记下：进程退出后它们可能还在跑
       stopWatchingRuntime = onRuntimeSpawn((pid) => {
@@ -2099,6 +2099,19 @@ export class AgentBridge {
           turn.compactWindow = compactWindow;
         const turnCacheTtl = this.cacheTtlFor(settings.cacheTtl);
         active.workspace = this.options.cwd;
+        // 核对过会话后再一次性移交工具记录。显式换会话时不能把旧 ID 写回新会话。
+        if (prior && handoffs === 0 && !continueHere) {
+          const inflight = this.state.inflight;
+          inflight.toolUsed = true;
+          if (prior.threadId && prior.threadId === this.state.threadId)
+            inflight.threadId = prior.threadId;
+          if (prior.mutated) {
+            inflight.mutated = true;
+            inflight.steps = prior.steps ?? [];
+          }
+          for (const message of messages) this.clearToolHistory(message.id);
+          await this.store.save(this.state);
+        }
         // 只有显式交接到任务目录，才会从已返回的回合开始下一次调用。
         if (this.state.inflight.delivering) {
           delete this.state.inflight.delivering;
@@ -2106,6 +2119,7 @@ export class AgentBridge {
           await this.store.save(this.state);
           delivering = false;
         }
+        if (active.controller.signal.aborted) throw new AgentCancelledError();
         active.accepting = true;
         reply = await this.responder.reply({
           // 带进别人房间的 Agent 不向对方分享本机账号额度，即使对方声明支持。
@@ -2854,7 +2868,8 @@ export class AgentBridge {
   ): Promise<void> {
     const turnThread = this.state.inflight?.threadId;
     if (error instanceof AgentUpstreamError && error.executed) active.toolUsed = true;
-    if (active.toolUsed || active.mutated) {
+    // 拉上下文或选目录失败时还没有新回合，当前会话可能属于别的任务。
+    if (active.turn && (active.toolUsed || active.mutated)) {
       const threadId =
         (error instanceof AgentUpstreamError ? error.threadId : undefined) ??
         turnThread ??

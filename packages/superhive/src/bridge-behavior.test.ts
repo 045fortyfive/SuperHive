@@ -2915,6 +2915,54 @@ describe("AgentBridge", () => {
       expect(room.statuses(mention.id)).not.toContain("uncertain");
     });
 
+    it.each(["replaced", "parked", "unfinished"] as const)(
+      "checks the pending tool history after a crash during resume preparation (%s)",
+      async (mode) => {
+        const mention = chat();
+        room.messages.push(mention);
+        const intent = crashed([mention.id]);
+        const steps = [{ summary: "send", done: mode !== "unfinished", irreversible: true }];
+        const state: AgentState = {
+          ...baseState(),
+          threadId: "other",
+          inflight: intent,
+          pendingTools: {
+            [mention.id]: {
+              executionId: intent.executionId,
+              threadId: "original",
+              mutated: true,
+              steps,
+            },
+          },
+        };
+        if (mode !== "replaced") {
+          state.lane = "sibling";
+          state.parkedSessions = [
+            { threadId: "original", workspace: "", seenSeq: 0, parkedAt: mention.createdAt },
+          ];
+        }
+        await startBridge(state, [invocationFor(mention, "running")]);
+        await waitUntil(
+          () => responder.calls.length > 0 || room.statuses(mention.id).includes("uncertain"),
+        );
+        if (mode === "parked") {
+          expect(responder.calls[0]).toMatchObject({
+            threadId: "original",
+            preventSessionReset: true,
+          });
+          expect(responder.calls[0]?.prompt).toContain("send");
+          expect(responder.calls[0]?.prompt).not.toContain("没有改动任何东西");
+          responder.finish("done", "original");
+          await waitUntil(() => room.statuses(mention.id).includes("completed"));
+        } else {
+          expect(responder.calls).toHaveLength(0);
+          expect((await store.load())?.threadId).toBe("other");
+          if (mode === "unfinished")
+            expect(room.reports.at(-1)?.detailText?.key).toBe("bridge.crashedIrreversible");
+        }
+      },
+    );
+
     it("does not replay a crash continuation when its original session is invalid", async () => {
       const mention = chat();
       room.messages.push(mention);
@@ -3651,6 +3699,96 @@ describe("AgentBridge", () => {
     expect(responder.calls).toHaveLength(0);
     const saved = await store.load();
     expect(saved?.threadId).toBe("other");
+    expect(saved?.pendingTools).toBeUndefined();
+  });
+
+  it.each([
+    ["context", "other"],
+    ["workspace", "other"],
+    ["workspace", "fresh"],
+    ["workspace", "parked"],
+  ] as const)(
+    "keeps the original tool session through a failed %s lookup (%s)",
+    async (lookup, session) => {
+      const mention = chat();
+      const steps = [{ summary: "first.ts", done: true }];
+      const prior = { threadId: "original", executionId: "task", mutated: true, steps };
+      extraTuning = { offlineRetryMs: 0 };
+      // 预选和正式查询都失败，下一次重试才拿到目录。
+      let busy = lookup === "workspace" ? 2 : 0;
+      taskWorkspace = {
+        resolve: async () => {
+          if (busy > 0) {
+            busy--;
+            throw new TaskWorkspaceBusyError("Hive Server is busy (503)");
+          }
+          return undefined;
+        },
+        responder: () => responder,
+      };
+      const state: AgentState = {
+        ...baseState(),
+        workspace: directory,
+        pendingTools: { [mention.id]: prior },
+      };
+      if (session !== "fresh") state.threadId = "other";
+      if (session === "parked") {
+        state.lane = "sibling";
+        state.parkedSessions = [
+          { threadId: "original", workspace: directory, seenSeq: 0, parkedAt: mention.createdAt },
+        ];
+      }
+      await startBridge(state);
+      if (lookup === "context") room.offlineCalls = 1;
+      room.messages.push(mention);
+      room.handlers.onMention(mention, mention.seq, false);
+      await waitUntil(
+        () => responder.calls.length > 0 || room.statuses(mention.id).includes("uncertain"),
+        4_000,
+      );
+      expect(busy).toBe(0);
+      expect(room.offlineCalls).toBe(0);
+      expect(room.reports.some((report) => report.progress?.includes("重试"))).toBe(true);
+      if (session === "parked") {
+        expect(responder.calls).toHaveLength(1);
+        expect(responder.calls[0]).toMatchObject({
+          threadId: "original",
+          preventSessionReset: true,
+        });
+        expect(responder.calls[0]?.prompt).toContain("first.ts");
+        expect((await store.load())?.inflight).toMatchObject(prior);
+        responder.finish("done", "original");
+        await waitUntil(() => room.statuses(mention.id).includes("completed"));
+      } else {
+        expect(responder.calls).toHaveLength(0);
+        expect(room.statuses(mention.id).at(-1)).toBe("uncertain");
+        expect((await store.load())?.threadId).toBe(state.threadId);
+      }
+      expect((await store.load())?.pendingTools).toBeUndefined();
+    },
+  );
+
+  it("honors a stop while transferring the original tool session into the resumed turn", async () => {
+    const mention = chat();
+    await startBridge({
+      ...baseState(),
+      threadId: "original",
+      pendingTools: { [mention.id]: { executionId: "task", threadId: "original" } },
+    });
+    const save = store.save.bind(store);
+    vi.spyOn(store, "save").mockImplementation(async (state) => {
+      await save(state);
+      if (state.inflight?.threadId === "original" && !state.pendingTools)
+        room.handlers.onCancel!(mention.id);
+    });
+    room.messages.push(mention);
+    room.handlers.onMention(mention, mention.seq, false);
+    await waitUntil(
+      () => responder.calls.length > 0 || room.statuses(mention.id).includes("cancelled"),
+    );
+    expect(responder.calls).toHaveLength(0);
+    const saved = await store.load();
+    expect(saved?.inflight).toBeUndefined();
     expect(saved?.pendingTools).toBeUndefined();
   });
 
