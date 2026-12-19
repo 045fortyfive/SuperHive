@@ -41,11 +41,17 @@ export function todoApi(
     remove: (id: string) => request("DELETE", `/${encodeURIComponent(id)}`),
     move: (id: string, direction: "up" | "down") =>
       request("POST", `/${encodeURIComponent(id)}/move`, { direction }),
-    handoff: (id: string, agentId: string, clientMessageId: string = createClientMessageId()) =>
+    handoff: (
+      id: string,
+      agentId: string,
+      clientMessageId: string = createClientMessageId(),
+      expectedAssigneeId?: string | null,
+    ) =>
       request("POST", `/${encodeURIComponent(id)}/handoff`, {
         username,
         agentId,
         clientMessageId,
+        expectedAssigneeId,
         locale: getLocale(),
       }),
   };

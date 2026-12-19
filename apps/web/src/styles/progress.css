@@ -10,6 +10,10 @@
   color: var(--chat-ink);
 }
 
+.progress-panel {
+  container: progress / size;
+}
+
 .progress-toolbar,
 .progress-footer,
 .progress-heading,
@@ -250,5 +254,25 @@ button.progress-row:hover {
 
   .progress-section + .progress-section {
     margin-top: 6px;
+  }
+}
+
+/* 提醒、底栏都会压缩实际可用高度。保留面板标题和入口，搜索随结果滚动。 */
+@container progress (max-height: 270px) {
+  .progress-toolbar,
+  .progress-footer {
+    padding-block: 1px;
+  }
+
+  .progress-section-tools {
+    position: static;
+  }
+
+  .progress-row {
+    scroll-margin-top: 0;
+  }
+
+  .progress-feed {
+    padding-bottom: 3px;
   }
 }

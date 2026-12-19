@@ -54,7 +54,13 @@ export function TodoPanel({
   const [filter, setFilter] = useState<"open" | "mine" | "done">("open");
   const [query, setQuery] = useState("");
   const [showAdd, setShowAdd] = useState(false);
+  const panel = useRef<HTMLElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const focusedRow = useRef<HTMLElement | null>(null);
+  const [forms, setForms] = useState<Set<string>>(() => new Set());
+  const [notice, setNotice] = useState<string>();
+  const feedback = useRef<HTMLParagraphElement>(null);
   const addButton = useRef<HTMLButtonElement>(null);
   const [title, setTitle] = useState("");
   const [adding, setAdding] = useState(false);
@@ -90,17 +96,34 @@ export function TodoPanel({
     { id: "done", name: t("已完成"), items: matches(done), empty: t("还没有完成的待办") },
   ] as const;
   const current = filters.find(({ id }) => id === filter)!;
-  // 移动接口按完整清单的相邻位置交换，筛选时不跨过看不见的待办。
-  const reorder = filter === "open" && !needle;
+  // 推送可能先于保存回执到达。即使改名或改派后不再匹配，仍用同一个 key 保留表单。
+  const retained = todos.filter((todo) => forms.has(todo.id) && !current.items.includes(todo));
+  const rows = [...retained, ...current.items];
+  // 推送也可能最后才到，此时焦点已还给操作按钮。仅当这一行消失且焦点丢失时补回搜索框。
   useLayoutEffect(() => {
+    if (!focusedRow.current || focusedRow.current.isConnected) return;
+    focusedRow.current = null;
+    if (document.activeElement === document.body) search.current?.focus();
+  });
+  // 移动接口按完整清单的相邻位置交换，筛选时不跨过看不见的待办。
+  const reorder = filter === "open" && !needle && !retained.length;
+  useLayoutEffect(() => {
+    setNotice(undefined);
     if (list.current) list.current.scrollTop = 0;
   }, [filter, needle]);
-  // 在清单已打开时从聊天「记为待办」，也要能看到新加在最上面的那条。
   useLayoutEffect(() => {
-    if (!recordTodoEpoch) return;
+    feedback.current?.scrollIntoView?.({ block: "nearest" });
+  }, [error, notice]);
+  function showNewTodo() {
     setFilter("open");
     setQuery("");
+    // 短面板由整页滚动，常规面板只有清单滚动。
+    if (panel.current) panel.current.scrollTop = 0;
     if (list.current) list.current.scrollTop = 0;
+  }
+  // 在清单已打开时从聊天「记为待办」，也要能看到新加在最上面的那条。
+  useLayoutEffect(() => {
+    if (recordTodoEpoch) showNewTodo();
   }, [recordTodoEpoch]);
   function closeAdd() {
     setShowAdd(false);
@@ -130,13 +153,35 @@ export function TodoPanel({
       canMoveDown={reorder && index < open.length - 1}
       moving={moving}
       onMove={(direction) => void move(todo, direction)}
+      outsideFilter={index < retained.length}
+      onOpen={() => {
+        setError(undefined);
+        setNotice(undefined);
+        setForms((current) => new Set(current).add(todo.id));
+      }}
+      onClose={(message) => {
+        setForms((current) => {
+          const next = new Set(current);
+          next.delete(todo.id);
+          return next;
+        });
+        setNotice(message);
+      }}
     />
   );
   return (
-    <section className="todos" aria-label={t("待办清单")}>
+    <section
+      ref={panel}
+      className="todos"
+      aria-label={t("待办清单")}
+      onFocus={(event) => {
+        focusedRow.current = event.target.closest(".todo-item");
+      }}
+    >
       <div className="todo-tools">
         <ControlRow>
           <Input
+            ref={search}
             type="search"
             aria-label={t("搜索待办")}
             placeholder={t("搜索标题、备注或成员")}
@@ -157,7 +202,11 @@ export function TodoPanel({
               label={showAdd ? t("收起添加待办") : t("添加待办")}
               variant="secondary"
               aria-expanded={showAdd}
-              onClick={() => setShowAdd(!showAdd)}
+              onClick={() => {
+                setNotice(undefined);
+                setError(undefined);
+                setShowAdd(!showAdd);
+              }}
             >
               <Icon name={showAdd ? "close" : "plus"} size={16} />
             </IconButton>
@@ -185,9 +234,7 @@ export function TodoPanel({
                   sourceMessageId: null,
                 });
                 setTitle("");
-                setFilter("open");
-                setQuery("");
-                if (list.current) list.current.scrollTop = 0;
+                showNewTodo();
                 closeAdd();
               } catch (reason) {
                 setError(todoError(reason));
@@ -214,6 +261,15 @@ export function TodoPanel({
             </ControlRow>
           </form>
         )}
+        {(error || notice) && (
+          <p
+            ref={feedback}
+            role={error ? "alert" : "status"}
+            className={error ? "todo-error" : "todo-hint"}
+          >
+            {error ?? notice}
+          </p>
+        )}
         {!canManage && <p className="todo-hint">{t("当前为只读模式")}</p>}
         <div className="todo-filters" role="group" aria-label={t("筛选待办")}>
           {filters.map(({ id, name, items }) => (
@@ -228,14 +284,9 @@ export function TodoPanel({
           ))}
         </div>
       </div>
-      {error && (
-        <p role="alert" className="todo-error">
-          {error}
-        </p>
-      )}
       <div className="todo-scroll" ref={list}>
-        {current.items.length ? (
-          <ul className="todo-list">{current.items.map(item)}</ul>
+        {rows.length ? (
+          <ul className="todo-list">{rows.map(item)}</ul>
         ) : (
           <p className="todo-empty" role="status">
             {needle ? t("没有匹配的待办") : current.empty}
@@ -256,6 +307,9 @@ function TodoItem({
   canMoveDown,
   moving,
   onMove,
+  outsideFilter,
+  onOpen,
+  onClose,
 }: {
   todo: Todo;
   members: Participant[];
@@ -266,6 +320,9 @@ function TodoItem({
   canMoveDown: boolean;
   moving: boolean;
   onMove: (direction: "up" | "down") => void;
+  outsideFilter: boolean;
+  onOpen: () => void;
+  onClose: (message?: string) => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<TodoInput>(todo);
@@ -276,12 +333,29 @@ function TodoItem({
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const [assigning, setAssigning] = useState(false);
   const [agentId, setAgentId] = useState("");
-  const [handoffId, setHandoffId] = useState(createClientMessageId);
-  const [editAgentId, setEditAgentId] = useState<string>();
+  const [delivery, setDelivery] = useState<{
+    agentId: string;
+    clientMessageId: string;
+    expectedAssigneeId: string | null;
+  }>();
   const [busy, setBusy] = useState(false);
   // 下拉不套在 <label> 里（点标签文字会直接打开下拉）：用 role="group" + aria-labelledby 起名
   const fieldId = useId();
   const [error, setError] = useState<string>();
+  const canSend = useRef(false);
+  const retry = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    canSend.current = canManage && !todo.completed;
+    return () => {
+      canSend.current = false;
+    };
+  }, [canManage, todo.completed]);
+  useLayoutEffect(() => {
+    if (!error || !delivery) return;
+    if (disclosure.current) disclosure.current.open = true;
+    if (document.activeElement === document.body) retry.current?.focus();
+    retry.current?.scrollIntoView?.({ block: "nearest" });
+  }, [error, delivery]);
   async function run(action: () => Promise<void>, after?: () => void) {
     if (busy) return;
     setBusy(true);
@@ -306,13 +380,92 @@ function TodoItem({
   useLayoutEffect(() => {
     if (busy || !returnToMenu.current) return;
     returnToMenu.current = false;
-    menuButtonRef.current?.focus();
+    if (
+      document.activeElement === document.body ||
+      disclosure.current?.contains(document.activeElement)
+    )
+      menuButtonRef.current?.focus();
   }, [editing, assigning, busy]);
-  function closeForm() {
+  function closeForm(message?: string) {
     returnToMenu.current = true;
     setAssigning(false);
     setEditing(false);
+    setDelivery(undefined);
+    setError(undefined);
+    onClose(message);
   }
+  function submit() {
+    if (!canManage || busy) return;
+    const agent = agents.find((member) => member.id === agentId);
+    if (agentId && !agent) return;
+    const send =
+      delivery ??
+      (agent && !todo.completed
+        ? {
+            agentId: agent.id,
+            clientMessageId: createClientMessageId(),
+            expectedAssigneeId: todo.assigneeId,
+          }
+        : undefined);
+    if (send && todo.completed) return;
+    void run(
+      async () => {
+        // 编辑和派发是两个独立请求。保存成功后只重试原派发，不能写回后来已变化的字段。
+        if (editing && !delivery) {
+          await actions.update(todo.id, {
+            title: draft.title,
+            notes: draft.notes,
+            ...(!send ? { assigneeId: draft.assigneeId } : {}),
+          });
+        }
+        if (!send) return;
+        setDelivery(send);
+        if (!canSend.current) throw new Error(t("待办已保存，尚未派发。"));
+        try {
+          await actions.handoff(
+            todo.id,
+            send.agentId,
+            send.clientMessageId,
+            send.expectedAssigneeId,
+          );
+        } catch (reason) {
+          const detail = todoError(reason);
+          const message =
+            reason instanceof TypeError || reason instanceof DOMException
+              ? t("派发结果未确认。")
+              : t("派发失败。{0}", {
+                  0: detail === t("待办操作失败，请重试。") ? "" : detail,
+                }).trim();
+          throw new Error(editing ? t("待办已保存。{0}", { 0: message }) : message);
+        }
+      },
+      () => closeForm(send && agent ? t("已派给 {0}", { 0: agent.username }) : undefined),
+    );
+  }
+  const locked = busy || !!delivery || !canManage;
+  const unavailable = !canManage
+    ? t("修改待办需要房主权限和在线连接")
+    : (delivery || assigning) && todo.completed
+      ? t("请先重新打开待办")
+      : agentId && !agents.some((member) => member.id === agentId)
+        ? t("所选 Agent 已离开房间")
+        : undefined;
+  const lockHint = !canManage
+    ? unavailable
+    : busy
+      ? t("操作进行中")
+      : delivery
+        ? t("如需更换 Agent，请取消后重新选择")
+        : undefined;
+  const feedback = error ? (
+    <p className="todo-error" role="alert">
+      {error}
+    </p>
+  ) : busy && (editing || assigning) ? (
+    <p className="todo-hint" role="status">
+      {delivery ? (editing ? t("待办已保存，正在派发…") : t("正在派发…")) : t("正在保存…")}
+    </p>
+  ) : null;
   return (
     <li
       className={`todo-item${todo.completed ? " completed" : ""}`}
@@ -323,6 +476,7 @@ function TodoItem({
         if (!details?.open) return;
         event.preventDefault();
         event.stopPropagation();
+        if (busy) return;
         if (editing || assigning) closeForm();
         else {
           details.open = false;
@@ -330,11 +484,13 @@ function TodoItem({
         }
       }}
     >
-      <Tooltip content={!canManage ? t("修改待办需要房主权限和在线连接") : undefined}>
+      <Tooltip
+        content={lockHint ?? (editing || assigning ? t("请先保存或取消当前操作") : undefined)}
+      >
         <span className="todo-check">
           <Checkbox
             checked={todo.completed}
-            disabled={!canManage || busy}
+            disabled={!canManage || busy || editing || assigning}
             aria-label={t(todo.completed ? "重新打开待办：{0}" : "完成待办：{0}", {
               0: todo.title,
             })}
@@ -355,6 +511,7 @@ function TodoItem({
         }
       >
         <div className="todo-detail">
+          {outsideFilter && <p className="todo-hint">{t("此项不在当前筛选结果内")}</p>}
           <div className="todo-meta">
             <span>{t("由 {0} 添加", { 0: todo.creatorName })}</span>
             <span>{t("负责人：{0}", { 0: todo.assigneeName ?? t("未指派") })}</span>
@@ -371,7 +528,7 @@ function TodoItem({
               </Button>
             )}
             {canManage && (canMoveUp || canMoveDown) && renderOrderControls()}
-            {canManage && (
+            {canManage && !editing && !assigning && (
               <IconButton
                 ref={menuButtonRef}
                 size="sm"
@@ -395,6 +552,9 @@ function TodoItem({
                               disabled: !agents.length,
                               ...(!agents.length ? { hint: t("没有可选的 Agent") } : {}),
                               onSelect: () => {
+                                onOpen();
+                                setError(undefined);
+                                setAgentId("");
                                 setAssigning(true);
                                 setEditing(false);
                               },
@@ -404,8 +564,10 @@ function TodoItem({
                       {
                         label: t("编辑待办"),
                         onSelect: () => {
+                          onOpen();
+                          setError(undefined);
                           setDraft(todo);
-                          setEditAgentId(undefined);
+                          setAgentId("");
                           setEditing(true);
                           setAssigning(false);
                         },
@@ -421,34 +583,19 @@ function TodoItem({
             )}
           </div>
           {todo.notes && !editing && !assigning && <p className="todo-notes">{todo.notes}</p>}
-          {canManage && editing && (
+          {editing && (
             <form
               className="todo-edit"
               onSubmit={(event) => {
                 event.preventDefault();
-                void run(
-                  async () => {
-                    await actions.update(todo.id, {
-                      title: draft.title,
-                      notes: draft.notes,
-                      assigneeId:
-                        editAgentId && !todo.completed ? todo.assigneeId : draft.assigneeId,
-                    });
-                    if (editAgentId && !todo.completed)
-                      await actions.handoff(todo.id, editAgentId, handoffId);
-                  },
-                  () => {
-                    closeForm();
-                    setEditAgentId(undefined);
-                    setHandoffId(createClientMessageId());
-                  },
-                );
+                submit();
               }}
             >
               <label>
                 {t("待办标题")}
                 <Input
                   autoFocus
+                  readOnly={locked}
                   value={draft.title}
                   required
                   maxLength={LIMITS.maxTodoTitleLength}
@@ -458,86 +605,105 @@ function TodoItem({
               <label>
                 {t("待办备注")}
                 <TextArea
+                  readOnly={locked}
                   value={draft.notes}
                   maxLength={LIMITS.maxTodoNoteLength}
                   rows={3}
                   onChange={(event) => setDraft({ ...draft, notes: event.target.value })}
                 />
               </label>
-              <div className="todo-field" role="group" aria-labelledby={`${fieldId}-assignee`}>
-                <span id={`${fieldId}-assignee`}>{t("负责人")}</span>
-                <Select
-                  aria-labelledby={`${fieldId}-assignee`}
-                  value={draft.assigneeId ?? ""}
-                  options={[
-                    { value: "", label: t("未指派") },
-                    ...members.map(memberOption),
-                    // 负责人已经不在成员列表里（离开了房间）：照样列出名字，不显示成一串 id
-                    ...(todo.assigneeId && !members.some((member) => member.id === todo.assigneeId)
-                      ? [{ value: todo.assigneeId, label: todo.assigneeName ?? todo.assigneeId }]
-                      : []),
-                  ]}
-                  onChange={(value) => {
-                    setDraft({ ...draft, assigneeId: value || null });
-                    setEditAgentId(agents.find((agent) => agent.id === value)?.id);
-                    setHandoffId(createClientMessageId());
-                  }}
-                />
-              </div>
-              {editAgentId && !todo.completed && (
+              <Tooltip content={lockHint}>
+                <div className="todo-field" role="group" aria-labelledby={`${fieldId}-assignee`}>
+                  <span id={`${fieldId}-assignee`}>{t("负责人")}</span>
+                  <Select
+                    aria-labelledby={`${fieldId}-assignee`}
+                    disabled={locked}
+                    value={draft.assigneeId ?? ""}
+                    options={[
+                      { value: "", label: t("未指派") },
+                      ...members.map(memberOption),
+                      // 负责人已经不在成员列表里（离开了房间）：照样列出名字，不显示成一串 id
+                      ...(todo.assigneeId &&
+                      !members.some((member) => member.id === todo.assigneeId)
+                        ? [{ value: todo.assigneeId, label: todo.assigneeName ?? todo.assigneeId }]
+                        : []),
+                    ]}
+                    onChange={(value) => {
+                      setDraft({ ...draft, assigneeId: value || null });
+                      setAgentId(agents.find((agent) => agent.id === value)?.id ?? "");
+                    }}
+                  />
+                </div>
+              </Tooltip>
+              {!delivery && agentId && !todo.completed && (
                 <p className="todo-hint">
                   {t("以你的名义发送一条 @ 消息；离线的 Agent 上线后接活。")}
                 </p>
               )}
+              {feedback}
               <div className="todo-actions">
-                <Button size="sm" onClick={closeForm} disabled={busy}>
+                <Button size="sm" onClick={() => closeForm()} disabled={busy}>
                   {t("取消")}
                 </Button>
-                <Button type="submit" size="sm" loading={busy}>
-                  {editAgentId && !todo.completed ? t("保存并派给 Agent") : t("保存")}
-                </Button>
+                <Tooltip content={unavailable}>
+                  <Button
+                    ref={retry}
+                    type="submit"
+                    size="sm"
+                    loading={busy}
+                    disabled={!!unavailable}
+                  >
+                    {delivery && !busy
+                      ? t("重试派发")
+                      : agentId && !todo.completed
+                        ? t("保存并派给 Agent")
+                        : t("保存")}
+                  </Button>
+                </Tooltip>
               </div>
             </form>
           )}
-          {canManage && !todo.completed && assigning && (
+          {assigning && (
             <form
               ref={handoffRef}
               className="todo-handoff"
               onSubmit={(event) => {
                 event.preventDefault();
-                if (agentId)
-                  void run(
-                    () => actions.handoff(todo.id, agentId, handoffId),
-                    () => {
-                      closeForm();
-                      setHandoffId(createClientMessageId());
-                    },
-                  );
+                if (agentId && !todo.completed) submit();
               }}
             >
-              <div className="todo-field" role="group" aria-labelledby={`${fieldId}-agent`}>
-                <span id={`${fieldId}-agent`}>{t("选择 Agent")}</span>
-                <Select
-                  aria-labelledby={`${fieldId}-agent`}
-                  value={agentId}
-                  placeholder={t("选择 Agent")}
-                  options={agents.map(memberOption)}
-                  onChange={(value) => {
-                    setAgentId(value);
-                    setHandoffId(createClientMessageId());
-                  }}
-                />
-              </div>
-              <p className="todo-hint">
-                {t("以你的名义发送一条 @ 消息；离线的 Agent 上线后接活。")}
-              </p>
+              <Tooltip content={lockHint}>
+                <div className="todo-field" role="group" aria-labelledby={`${fieldId}-agent`}>
+                  <span id={`${fieldId}-agent`}>{t("选择 Agent")}</span>
+                  <Select
+                    aria-labelledby={`${fieldId}-agent`}
+                    disabled={locked}
+                    value={agentId}
+                    placeholder={t("选择 Agent")}
+                    options={agents.map(memberOption)}
+                    onChange={setAgentId}
+                  />
+                </div>
+              </Tooltip>
+              {!delivery && (
+                <p className="todo-hint">
+                  {t("以你的名义发送一条 @ 消息；离线的 Agent 上线后接活。")}
+                </p>
+              )}
+              {feedback}
               <div className="todo-actions">
-                <Tooltip content={!agentId ? t("请先选择 Agent") : undefined}>
-                  <Button type="submit" size="sm" loading={busy} disabled={!agentId}>
-                    {t("发送任务")}
+                <Tooltip content={unavailable ?? (!agentId ? t("请先选择 Agent") : undefined)}>
+                  <Button
+                    ref={retry}
+                    type="submit"
+                    size="sm"
+                    loading={busy}
+                    disabled={!agentId || !!unavailable || todo.completed}
+                  >
+                    {delivery && !busy ? t("重试派发") : t("发送任务")}
                   </Button>
                 </Tooltip>
-                <Button size="sm" variant="ghost" disabled={busy} onClick={closeForm}>
+                <Button size="sm" variant="ghost" disabled={busy} onClick={() => closeForm()}>
                   {t("取消")}
                 </Button>
               </div>
@@ -573,11 +739,7 @@ function TodoItem({
           {canManage && menu && <ContextMenu menu={menu} onClose={() => setMenu(undefined)} />}
         </div>
       </Disclosure>
-      {error && (
-        <p className="todo-error" role="alert">
-          {error}
-        </p>
-      )}
+      {!editing && !assigning && feedback}
     </li>
   );
 

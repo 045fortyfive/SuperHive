@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { describe, expect, it, vi, afterEach } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   todoInputSchema,
@@ -65,6 +65,32 @@ function openAction(label: string) {
   fireEvent.click(screen.getByRole("menuitem", { name: label }));
 }
 
+function filteredEdit(api: ReturnType<typeof actions>) {
+  const view = (item: Todo, canManage = true) => (
+    <TodoPanel
+      todos={[item]}
+      members={[agent]}
+      canManage={canManage}
+      actions={api}
+      onLocate={vi.fn()}
+    />
+  );
+  const { rerender } = render(view(todo));
+  const search = screen.getByRole<HTMLInputElement>("searchbox");
+  fireEvent.change(search, { target: { value: "Write tests" } });
+  openAction("编辑待办");
+  const saved = { ...todo, title: "New title", notes: "New notes" };
+  fireEvent.change(screen.getByLabelText("待办标题"), { target: { value: saved.title } });
+  fireEvent.change(screen.getByLabelText("待办备注"), { target: { value: saved.notes } });
+  choose("负责人", "worker 在线");
+  fireEvent.click(screen.getByText("保存并派给 Agent"));
+  return {
+    saved,
+    search,
+    push: (item = saved, canManage = true) => rerender(view(item, canManage)),
+  };
+}
+
 describe("to-do panel", () => {
   it("uses persisted order and keeps keyboard focus when a row moves", async () => {
     const user = userEvent.setup();
@@ -107,14 +133,15 @@ describe("to-do panel", () => {
     openAction("编辑待办");
     choose("负责人", "worker 在线");
     fireEvent.click(screen.getByText("保存并派给 Agent"));
-    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("network"));
+    expect((await screen.findByRole("alert")).textContent).toBe("待办已保存。派发失败。network");
     const identity = api.handoff.mock.calls[0]?.[2];
     rerender(
       <TodoPanel {...props} todos={[{ ...todo, assigneeId: "agent", assigneeName: "worker" }]} />,
     );
-    fireEvent.click(screen.getByText("保存并派给 Agent"));
+    fireEvent.click(screen.getByText("重试派发"));
     await waitFor(() => expect(api.handoff).toHaveBeenCalledTimes(2));
     expect(api.handoff.mock.calls[1]?.[2]).toBe(identity);
+    expect(api.update).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(screen.queryByText("保存并派给 Agent")).toBeNull());
     openAction("编辑待办");
     fireEvent.change(screen.getByLabelText("待办标题", { selector: ".todo-edit input" }), {
@@ -123,6 +150,119 @@ describe("to-do panel", () => {
     fireEvent.click(screen.getByText("保存"));
     await waitFor(() => expect(screen.queryByText("保存")).toBeNull());
     expect(api.handoff).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["push-first", "save-first", "push-after-delivery"])(
+    "keeps the filtered form until delivery succeeds (%s)",
+    async (order) => {
+      const api = actions();
+      let saved!: () => void;
+      let sent!: () => void;
+      api.update.mockReturnValue(
+        new Promise<void>((resolve) => {
+          saved = resolve;
+        }),
+      );
+      api.handoff.mockReturnValue(
+        new Promise<void>((resolve) => {
+          sent = resolve;
+        }),
+      );
+      const { search, push } = filteredEdit(api);
+      if (order === "push-first") push();
+      expect(screen.getByRole("status").textContent).toBe("正在保存…");
+      expect(api.handoff).not.toHaveBeenCalled();
+      await act(async () => saved());
+      if (order === "save-first") push();
+      expect(screen.getByRole("status").textContent).toBe("待办已保存，正在派发…");
+      if (order !== "push-after-delivery")
+        expect(screen.getByText("此项不在当前筛选结果内")).toBeTruthy();
+      fireEvent.keyDown(screen.getByLabelText("待办标题"), { key: "Escape" });
+      expect(screen.getByLabelText("待办标题")).toBeTruthy();
+      await act(async () => sent());
+      expect(screen.getByText("已派给 worker")).toBeTruthy();
+      if (order === "push-after-delivery") {
+        expect(document.activeElement).toBe(screen.getByRole("button", { name: /待办操作/ }));
+        push();
+      }
+      expect(screen.queryByRole("listitem")).toBeNull();
+      expect(document.activeElement).toBe(search);
+      expect(search.value).toBe(todo.title);
+      expect(api.update).toHaveBeenCalledTimes(1);
+      expect(api.handoff).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("keeps a saved draft across filters, a lost response, reconnect and later edits", async () => {
+    const api = actions();
+    api.handoff.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    const { saved, search, push } = filteredEdit(api);
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe("待办已保存。派发结果未确认。");
+    push();
+    fireEvent.click(screen.getByRole("button", { name: /已完成/ }));
+    push({ ...saved, title: "Later edit", notes: "Do not overwrite", assigneeId: "other" }, false);
+    expect(screen.getByRole("alert")).toBe(alert);
+    expect(screen.getByLabelText<HTMLInputElement>("待办标题").value).toBe(saved.title);
+    expect(screen.getByLabelText<HTMLTextAreaElement>("待办备注").value).toBe(saved.notes);
+    expect(screen.getByRole("combobox").textContent).toContain("worker");
+    const retry = screen.getByRole<HTMLButtonElement>("button", { name: "重试派发" });
+    expect(retry.disabled).toBe(true);
+    fireEvent.click(retry);
+    push({ ...saved, title: "Later edit", assigneeId: "other" });
+    expect(api.handoff).toHaveBeenCalledTimes(1);
+    expect(retry.disabled).toBe(false);
+    fireEvent.click(retry);
+    await screen.findByText("已派给 worker");
+    expect(api.update).toHaveBeenCalledExactlyOnceWith("a", {
+      title: saved.title,
+      notes: saved.notes,
+    });
+    expect(api.handoff).toHaveBeenCalledTimes(2);
+    expect(api.handoff.mock.calls[1]).toEqual(api.handoff.mock.calls[0]);
+    expect(api.handoff.mock.calls[1]).toEqual(["a", "agent", expect.any(String), null]);
+    expect(search.value).toBe(todo.title);
+    expect(screen.getByRole("button", { name: /已完成/ }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+  });
+
+  it("does not start delivery when management becomes unavailable before save returns", async () => {
+    const api = actions();
+    let finish!: () => void;
+    api.update.mockReturnValue(
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const { saved, push } = filteredEdit(api);
+    push(saved, false);
+    await act(async () => finish());
+    expect(screen.getByRole("alert").textContent).toBe("待办已保存，尚未派发。");
+    push();
+    expect(api.handoff).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("重试派发"));
+    await screen.findByText("已派给 worker");
+    expect(api.handoff).toHaveBeenCalledTimes(1);
+    expect(api.update).toHaveBeenCalledTimes(1);
+  });
+
+  it("distinguishes a failed save from a failed delivery and releases a cancelled draft", async () => {
+    const api = actions();
+    api.update.mockRejectedValueOnce(new Error("Cannot save"));
+    api.handoff.mockRejectedValueOnce(new Error("503"));
+    const { search, push } = filteredEdit(api);
+    expect((await screen.findByRole("alert")).textContent).toBe("Cannot save");
+    expect(api.handoff).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("保存并派给 Agent"));
+    push();
+    expect((await screen.findByRole("alert")).textContent).toBe("待办已保存。派发失败。503");
+    fireEvent.click(screen.getByText("取消"));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("listitem")).toBeNull();
+    expect(search.value).toBe(todo.title);
+    await waitFor(() => expect(document.activeElement).toBe(search));
+    expect(api.handoff).toHaveBeenCalledTimes(1);
   });
 
   it("负责人已经离开房间：编辑时下拉照样写名字，不显示成一串 id", () => {
@@ -180,10 +320,11 @@ describe("to-do panel", () => {
       expect(api.update).toHaveBeenCalledWith("a", {
         title: "Updated",
         notes: "Check all paths",
-        assigneeId: null,
       }),
     );
-    await waitFor(() => expect(api.handoff).toHaveBeenCalledWith("a", "agent", expect.any(String)));
+    await waitFor(() =>
+      expect(api.handoff).toHaveBeenCalledWith("a", "agent", expect.any(String), null),
+    );
     await waitFor(() => expect(screen.queryByText("保存并派给 Agent")).toBeNull());
     openAction("删除");
     expect(api.remove).not.toHaveBeenCalled();
@@ -274,11 +415,17 @@ describe("to-do panel", () => {
       onLocate: vi.fn(),
     };
     const { rerender } = render(<TodoPanel {...props} recordTodoEpoch={0} />);
+    const panel = screen.getByRole("region", { name: "待办清单" });
+    const list = panel.querySelector<HTMLElement>(".todo-scroll")!;
     for (const epoch of [1, 2]) {
       await user.click(screen.getByRole("button", { name: /已完成/ }));
       await user.type(screen.getByRole("searchbox"), "none");
       expect(screen.queryByText(todo.title)).toBeNull();
+      panel.scrollTop = 320;
+      list.scrollTop = 120;
       rerender(<TodoPanel {...props} recordTodoEpoch={epoch} />);
+      expect(panel.scrollTop).toBe(0);
+      expect(list.scrollTop).toBe(0);
       expect(screen.getByText(todo.title)).toBeTruthy();
       expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("");
     }
@@ -293,8 +440,8 @@ describe("to-do panel", () => {
     openAction("交给 Agent");
     choose("选择 Agent", "worker 在线");
     fireEvent.click(screen.getByText("发送任务"));
-    await screen.findByText("network");
-    fireEvent.click(screen.getByText("发送任务"));
+    await screen.findByText("派发失败。network");
+    fireEvent.click(screen.getByText("重试派发"));
     await waitFor(() => expect(api.handoff).toHaveBeenCalledTimes(2));
     expect(api.handoff.mock.calls[0]).toEqual(api.handoff.mock.calls[1]);
   });
@@ -400,7 +547,7 @@ describe("to-do API", () => {
     const fetcher = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
     vi.stubGlobal("fetch", fetcher);
     const api = todoApi("http://localhost", "token", "some room", "owner");
-    await api.handoff("todo", "worker", "stable-id");
+    await api.handoff("todo", "worker", "stable-id", null);
     expect(fetcher.mock.calls[0]?.[0]).toBe(
       "http://localhost/api/rooms/some%20room/todos/todo/handoff",
     );
@@ -408,6 +555,7 @@ describe("to-do API", () => {
       username: "owner",
       agentId: "worker",
       clientMessageId: "stable-id",
+      expectedAssigneeId: null,
     });
     await api.remove("todo");
     expect(fetcher.mock.calls[1]?.[1].headers["Content-Type"]).toBeUndefined();

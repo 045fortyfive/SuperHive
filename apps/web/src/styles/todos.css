@@ -123,6 +123,7 @@
 .todo-empty,
 .todo-meta {
   margin: 0;
+  overflow-wrap: anywhere;
   color: var(--chat-meta);
   font-size: var(--text-xs);
 }
@@ -171,11 +172,30 @@
 
 .todo-error {
   grid-column: 1 / -1;
+  margin: 0;
   overflow-wrap: anywhere;
   color: var(--chat-danger);
   font-size: var(--text-xs);
 }
 
-.todos > .todo-error {
-  margin: 4px 12px 8px;
+/* 短面板只固定返回栏，让添加、错误提示和列表共用一个滚动区。 */
+@container progress (max-height: 270px) {
+  .todos {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+  }
+
+  .todo-tools {
+    flex: none;
+    gap: 4px;
+    padding-block: 2px;
+  }
+
+  .todos .todo-scroll {
+    flex: none;
+    overflow: visible;
+    overscroll-behavior: auto;
+    scrollbar-gutter: auto;
+  }
 }
