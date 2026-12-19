@@ -115,7 +115,9 @@ function init(root: HTMLElement) {
       { threshold: [0, 0.25] },
     );
     root
-      .querySelectorAll(".hl-h2, .hl-apiary, .hl-tier, .hl-ask, .hl-channels, .hl-step, .hl-links")
+      .querySelectorAll(
+        ".hl-title, .hl-streams, .hl-h2, .hl-apiary, .hl-tier, .hl-ask, .hl-channels, .hl-step, .hl-links",
+      )
       .forEach((item) => entrance.observe(item));
     apiary?.classList.add("hl-observed");
     setupRail(root);

@@ -1,6 +1,25 @@
 /* 文档站首页（Landing.astro）。所有选择器都挂在 .hl 下，或用 :root:has(.hl) 只作用于首页。 */
 
 :root:has(.hl) {
+  --sl-color-bg: #0d0f13;
+  --sl-color-bg-sidebar: #16181d;
+  --sl-color-gray-6: #1e2026;
+  --sl-color-gray-5: #2c2e33;
+  --sl-color-gray-3: #a7a8af;
+  --sl-color-gray-2: #ccced3;
+  --docs-button-bg: #ffca65;
+  --docs-button-text: #271906;
+  --docs-button-hover: #ffda91;
+  --hl-amber: #ee8719;
+  --hl-gold: #ffe0a1;
+  --hl-sheen-edge: #ffb94d;
+  --hl-sheen-core: #fffef2;
+  --hl-sky: #6882bb;
+  --hl-halo: #c55c1838;
+  --hl-rim: #ffb54794;
+  --hl-frame: #1e202666;
+  --hl-cool: color-mix(in srgb, var(--hl-sky) 14%, transparent);
+  --hl-warm: color-mix(in srgb, var(--hl-amber) 12%, transparent);
   --hl-bg: var(--sl-color-bg);
   --hl-bg-2: var(--sl-color-bg-sidebar);
   --hl-surface: var(--sl-color-gray-6);
@@ -15,7 +34,7 @@
   --hl-warn: var(--hl-c1);
   --hl-btn-bg: var(--docs-button-bg);
   --hl-btn-text: var(--docs-button-text);
-  --hl-shadow: 0 18px 55px -30px rgb(0 0 0 / 0.45);
+  --hl-shadow: 0 32px 84px -22px rgb(0 0 0 / 0.6), 0 8px 20px -4px rgb(0 0 0 / 0.28);
   --hl-hive-grid: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='98'%3E%3Cpath d='M28 66 0 50V16L28 0l28 16v34L28 66Zm0 0v32' fill='none' stroke='%23ffffff' stroke-opacity='.05'/%3E%3C/svg%3E");
   --hl-mono: var(--sl-font-mono);
   --hl-display:
@@ -31,6 +50,21 @@
 }
 
 :root[data-theme="light"]:has(.hl) {
+  --sl-color-bg: #fcfcfb;
+  --sl-color-bg-sidebar: #f6f6f7;
+  --sl-color-gray-6: #f0f0f2;
+  --sl-color-gray-5: #e5e6ea;
+  --sl-color-gray-3: #61626a;
+  --sl-color-gray-2: #474951;
+  --hl-amber: #ee9c29;
+  --hl-gold: #8a5211;
+  --hl-sheen-edge: #aa620a;
+  --hl-sheen-core: #412400;
+  --hl-sky: #91abe0;
+  --hl-halo: #ee9c2936;
+  --hl-rim: #f2b94770;
+  --hl-frame: #ffffff87;
+  --hl-shadow: 0 30px 76px -24px rgb(44 40 34 / 0.2), 0 6px 20px -8px rgb(36 30 17 / 0.12);
   --hl-surface: #ffffff;
   --hl-raised: var(--sl-color-gray-6);
   --hl-ok: #22704a;
@@ -43,6 +77,10 @@
 :root:has(.hl) .header {
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
+}
+
+:root:has(.hl) .site-title svg {
+  color: var(--hl-c1);
 }
 
 :root:has(.hl) main {
@@ -222,19 +260,26 @@
   text-align: center;
 }
 
-/* 和协作演示的画布用同一层点阵，向窗口和页边渐隐。 */
+/* 顶部漫射光。蜂巢和流光共用窗口两侧的网格。 */
 .hl-hero::before {
   content: "";
   position: absolute;
   z-index: -1;
-  inset: 0 0 32%;
-  background: radial-gradient(circle, var(--hl-line-strong) 0.8px, transparent 1.1px) center / 24px
-    24px;
-  mask-image: radial-gradient(ellipse 63% 66% at 50% 23%, #000, transparent);
+  inset: 0 0 auto;
+  height: min(100%, 64rem);
   pointer-events: none;
+  background:
+    radial-gradient(ellipse 40% 30% at 50% -14%, #ffc17c36, transparent),
+    radial-gradient(ellipse 68% 58% at 53% 3%, var(--hl-cool), transparent);
+}
+
+:root[data-theme="light"] .hl-hero::before {
+  opacity: 0.62;
 }
 
 .hl-hero-copy {
+  position: relative;
+  z-index: 1;
   max-width: 64rem;
   margin-inline: auto;
 }
@@ -245,20 +290,22 @@
   gap: 0.65rem;
   color: var(--hl-muted);
   font: 500 0.78rem/1.4 var(--hl-mono);
+  text-wrap: balance;
 }
 
 .hl-eyebrow-dot {
+  flex-shrink: 0;
   width: 0.46rem;
   height: 0.46rem;
   border-radius: 50%;
-  background: var(--hl-ok);
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--hl-ok) 14%, transparent);
+  background: var(--hl-c1);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--hl-c1) 14%, transparent);
 }
 
 .hl-hero h1 {
   margin-top: 1.4rem;
   font: 750 clamp(2rem, 6.25vw, 5.15rem) / 1.08 var(--hl-display);
-  letter-spacing: -0.045em;
+  letter-spacing: -0.035em;
   text-wrap: balance;
 }
 
@@ -269,9 +316,9 @@
 
 .hl-hero .hl-lead {
   display: block;
-  font-weight: 400;
+  font-weight: 440;
   font-size: 0.89em;
-  color: color-mix(in srgb, var(--hl-text) 74%, var(--hl-bg));
+  color: color-mix(in srgb, var(--hl-text) 84%, var(--hl-bg));
 }
 
 .hl-title {
@@ -280,17 +327,27 @@
   padding-block: 0.04em;
 }
 
-/* 只在能裁剪文字时使用明暗变化。浅色模式下高光依然是深灰色。 */
+/* 浅色主题用深琥珀色，系统强制配色时保留纯文字。 */
 @supports (background-clip: text) {
   @media (forced-colors: none) {
     .hl-title {
-      background: linear-gradient(
-          108deg,
-          var(--hl-text) 32%,
-          color-mix(in srgb, var(--hl-text) 72%, var(--hl-bg)) 48%,
-          var(--hl-text) 65%
-        )
-        54% 0 / 190% 100%;
+      background:
+        linear-gradient(
+            108deg,
+            transparent 43%,
+            var(--hl-sheen-edge) 47%,
+            var(--hl-sheen-core) 50%,
+            var(--hl-sheen-edge) 53%,
+            transparent 57%
+          )
+          100% 0 / 260% 100% no-repeat,
+        linear-gradient(
+            108deg,
+            var(--hl-text) 31%,
+            color-mix(in srgb, var(--hl-text) 72%, var(--hl-gold)) 49%,
+            var(--hl-gold) 75%
+          )
+          54% 0 / 190% 100%;
       background-clip: text;
       color: transparent;
     }
@@ -304,7 +361,8 @@
   height: 0.8em;
   width: 0.055em;
   border-radius: 0.02em;
-  background: var(--hl-ok);
+  background: var(--hl-c1);
+  box-shadow: 0 0 0.25em color-mix(in srgb, var(--hl-amber) 60%, transparent);
 }
 
 /* 全角句号占一格，利用后半格放光标，不改变标题的换行位置。 */
@@ -358,6 +416,9 @@
 .hl-btn-primary {
   background: var(--hl-btn-bg);
   color: var(--hl-btn-text) !important;
+  box-shadow:
+    inset 0 1px 1px #fff8,
+    0 4px 24px color-mix(in srgb, var(--hl-amber) 22%, transparent);
 }
 
 .hl-btn-primary:hover {
@@ -366,7 +427,7 @@
 
 .hl-actions .hl-btn-ghost {
   border: 1px solid var(--hl-line-strong);
-  background: var(--hl-bg);
+  background: color-mix(in srgb, var(--hl-surface) 65%, transparent);
 }
 
 .hl-actions .hl-btn-ghost:hover {
@@ -395,8 +456,16 @@
   font-size: 0.875rem;
 }
 
+/* 两侧蜂巢之间留出文字区。浏览器放大最小字号时，安装链接可换到下一行。 */
+@media (width > 44rem) {
+  .hl-platforms {
+    max-width: min(72vw, 37rem);
+    margin-inline: auto;
+  }
+}
+
 .hl-platforms a {
-  color: var(--hl-c1);
+  color: var(--sl-color-accent-high);
   font-weight: 600;
   text-decoration: none;
 }
@@ -456,9 +525,50 @@
 
 /* 实景窗口 */
 .hl-window-wrap {
+  position: relative;
+  isolation: isolate;
   max-width: 72rem;
-  margin: clamp(2rem, 5svh, 3rem) auto 0;
+  margin: clamp(3rem, 6svh, 4rem) auto 0;
   perspective: 1800px;
+}
+
+/* 蜂巢背景随窗口定位，文案换行时仍留在两侧。 */
+.hl-window-wrap::before,
+.hl-streams {
+  position: absolute;
+  z-index: -1;
+  top: 0;
+  left: 50%;
+  width: 100vw;
+  pointer-events: none;
+}
+
+.hl-window-wrap::before {
+  content: "";
+  height: clamp(34rem, 80vw, 80rem);
+  translate: -50% -48%;
+  background:
+    radial-gradient(ellipse 32% 28% at 9% 39%, var(--hl-halo), transparent),
+    radial-gradient(ellipse 32% 28% at 91% 41%, var(--hl-halo), transparent),
+    radial-gradient(ellipse 72% 45% at 50% 64%, var(--hl-cool), transparent);
+}
+
+.hl-streams {
+  --reach: clamp(13vw, 50vw - 19rem, 35vw);
+  height: clamp(26rem, 50vw, 60rem);
+  translate: -50% -72%;
+  mask-image:
+    radial-gradient(ellipse var(--reach) 51% at 0 52%, black 40%, transparent),
+    radial-gradient(ellipse var(--reach) 51% at 100% 52%, black 40%, transparent);
+}
+
+.hl-signal {
+  stroke: var(--hl-gold);
+  stroke-opacity: 1;
+  stroke-width: 2;
+  stroke-dasharray: 0.1 1.2 1 0.9 5 120;
+  stroke-dashoffset: -46;
+  filter: drop-shadow(0 0 4px var(--hl-amber));
 }
 
 .hl-window {
@@ -468,9 +578,22 @@
   background: var(--hl-surface);
   box-shadow:
     0 0 0 1px var(--hl-line-strong),
+    0 0 0 6px var(--hl-frame),
+    0 0 0 7px var(--hl-line),
     var(--hl-shadow);
   text-align: left;
   transform-origin: 50% 0;
+}
+
+@media print, (forced-colors: active) {
+  .hl-streams,
+  .hl-hero::before,
+  .hl-window-wrap::before,
+  .hl-hive,
+  .hl-apiary::before,
+  .hl-section:where(#install)::before {
+    display: none;
+  }
 }
 
 .hl-window-bar {
@@ -579,15 +702,17 @@
   }
 }
 
-/* ---------- 一句话：粘住、逐字上色、背景流动竖线 ---------- */
+/* ---------- 一句话：逐字上色、蜂巢底纹 ---------- */
 
 /* 只有一句话：上下留白收窄，不在首屏和第一段之间空出一大片 */
 .hl-statement {
   position: relative;
   padding-block: clamp(3rem, 9vh, 5.5rem);
+  background: radial-gradient(ellipse 39% 50% at 80% 50%, var(--hl-warm), transparent);
 }
 
 .hl-statement-inner {
+  position: relative;
   max-width: var(--hl-max);
   margin-inline: auto;
   padding-inline: var(--hl-pad);
@@ -622,16 +747,14 @@
   transition: color 0.3s ease calc(var(--i) * var(--step, 20ms));
 }
 
-/* 一句话背后的蜂巢底纹 */
-.hl-hive {
+/* 蜂巢底纹只在右侧光照范围里出现。 */
+.hl-hive,
+.hl-section:where(#install)::before {
+  content: "";
   position: absolute;
   inset: 0;
-  overflow: hidden;
-  background-image: var(--hl-hive-grid);
-  background-size: 56px 98px;
-  background-position: center;
-  mask-image: radial-gradient(70% 70% at 50% 50%, #000 30%, transparent 80%);
-  -webkit-mask-image: radial-gradient(70% 70% at 50% 50%, #000 30%, transparent 80%);
+  background: var(--hl-hive-grid) center / 56px 98px;
+  mask-image: radial-gradient(ellipse 45% 50% at 81% 50%, black 18%, transparent);
   pointer-events: none;
 }
 
@@ -643,12 +766,35 @@
   scroll-margin-top: var(--sl-nav-height);
 }
 
+/* 演示与截图背后用偏冷的反光，审批、下载等需要人操作的区域用暖色。 */
+.hl-section:where(#solo, #im) {
+  background: radial-gradient(ellipse 55% 48% at 78% 52%, var(--hl-cool), transparent);
+}
+
+.hl-section:where(#team, #permissions) {
+  background: radial-gradient(ellipse 45% 41% at 73% 59%, var(--hl-warm), transparent);
+}
+
+.hl-section:where(#progress),
+.hl-community {
+  background: radial-gradient(ellipse 60% 46% at 20% 50%, var(--hl-cool), transparent);
+}
+
+.hl-section:where(#install) {
+  background: radial-gradient(ellipse 54% 39% at 76% 39%, var(--hl-warm), transparent);
+}
+
+.hl-section:where(#install)::before {
+  background-size: 96px 168px;
+  mask-image: radial-gradient(ellipse 38% 38% at 79% 39%, black 16%, transparent);
+}
+
 /* 段落眉题：一个小六边形加段落名，取自 SuperHive 的蜂巢标识 */
 .hl-kicker {
   display: flex;
   gap: 0.55rem;
   align-items: center;
-  color: var(--hl-muted);
+  color: var(--hl-c1);
   font-size: 0.9rem;
   font-weight: 600;
   letter-spacing: 0.01em;
@@ -722,6 +868,7 @@
 }
 
 .hl-more span {
+  color: var(--hl-c1);
   transition: transform 0.2s ease;
 }
 
@@ -755,7 +902,8 @@ html .hl .cm.cm.cm {
 /* ---------- 03 运行时蜂巢 ---------- */
 
 .hl-agents {
-  background: var(--hl-bg-2);
+  background: radial-gradient(ellipse 48% 44% at 20% 44%, var(--hl-cool), transparent);
+  overflow: clip;
   display: grid;
   align-items: center;
   min-height: min(calc(100svh - var(--sl-nav-height)), 60rem);
@@ -780,9 +928,23 @@ html .hl .cm.cm.cm {
 
 .hl-apiary {
   position: relative;
+  isolation: isolate;
   width: 100%;
   max-width: 40rem;
   justify-self: center;
+}
+
+/* 底纹延伸自实际的蜂巢。每行 5 格、每两行一个周期，中心和巢心对齐。 */
+.hl-apiary::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: -25%;
+  background:
+    var(--hl-hive-grid) center 55.56% / calc(100% / 7.5) 25%,
+    radial-gradient(ellipse, var(--hl-rim) 5%, var(--hl-halo) 32%, transparent 58%);
+  mask-image: radial-gradient(ellipse 50% 50%, black 67%, transparent);
+  pointer-events: none;
 }
 
 .hl-logo {
@@ -876,7 +1038,8 @@ html .hl .cm.cm.cm {
 
 .hl-core .hl-hex {
   fill: var(--docs-honey);
-  stroke: var(--docs-honey);
+  stroke: #ffda83;
+  filter: drop-shadow(0 0 2cqw var(--hl-rim));
 }
 
 .hl-core .hl-logo {
@@ -965,6 +1128,7 @@ html .hl .cm.cm.cm {
 
 .hl-tier.is-default {
   border-color: color-mix(in srgb, var(--hl-c1) 50%, var(--hl-line));
+  background: linear-gradient(145deg, var(--hl-warm), transparent 60%), var(--hl-surface);
 }
 
 .hl-tier-meter {
@@ -1028,6 +1192,7 @@ html .hl .cm.cm.cm {
   border: 1px solid color-mix(in srgb, var(--hl-c1) 45%, var(--hl-line));
   border-radius: 1rem;
   background: var(--hl-surface);
+  box-shadow: var(--hl-shadow);
 }
 
 .hl-ask-head {
@@ -1477,9 +1642,18 @@ html .hl .cm.cm.cm {
     animation-delay: 140ms;
   }
 
-  .hl-hero h1 > .hl-title {
-    animation-name: hl-line-in, hl-sheen;
-    animation-duration: 680ms, 2.2s;
+  @media (forced-colors: none) {
+    .hl-hero h1 > .hl-title.hl-in-view {
+      animation-name: hl-line-in, hl-sheen;
+      animation-duration: 680ms, 6s;
+      animation-delay: 140ms, 480ms;
+      animation-timing-function: cubic-bezier(0.18, 0.8, 0.24, 1), ease-in-out;
+      animation-iteration-count: 1, infinite;
+    }
+
+    .hl-streams.hl-in-view .hl-signal {
+      animation: hl-travel 4.8s var(--hl-delay) linear infinite;
+    }
   }
 
   .hl-caret {
@@ -1544,8 +1718,26 @@ html .hl .cm.cm.cm {
 }
 
 @keyframes hl-sheen {
+  0% {
+    background-position:
+      100% 0,
+      54% 0;
+  }
+  38%,
+  100% {
+    background-position:
+      0 0,
+      54% 0;
+  }
+}
+
+/* 路径归一为 100，尾光完全出界后再从另一端开始。 */
+@keyframes hl-travel {
   from {
-    background-position: 120% 0;
+    stroke-dashoffset: 8;
+  }
+  to {
+    stroke-dashoffset: -101;
   }
 }
 
@@ -1659,6 +1851,29 @@ html .hl .cm.cm.cm {
   .hl-hero {
     padding-top: 2rem;
     text-align: left;
+  }
+
+  @media screen and (forced-colors: none) {
+    .hl-hero::after {
+      content: "";
+      position: absolute;
+      z-index: -1;
+      inset: 0 0 auto auto;
+      width: 74%;
+      height: 20rem;
+      background: var(--hl-hive-grid) right top;
+      mask-image: radial-gradient(ellipse at right top, black, transparent 70%);
+      pointer-events: none;
+    }
+  }
+
+  /* 窄屏下安装链接可能恰好排到右边缘。把流光限定在窗沿上方的留白内。 */
+  .hl-streams {
+    height: 14rem;
+    translate: -50% -61%;
+    mask-image:
+      radial-gradient(ellipse 40% 18% at 0 63%, black, transparent),
+      radial-gradient(ellipse 56% 24% at 100% 65%, black 36%, transparent);
   }
 
   .hl-hero h1 {
@@ -1812,7 +2027,8 @@ html .hl .cm.cm.cm {
   padding: 1.5rem 1.75rem;
   border: 1px solid var(--hl-line-strong);
   border-radius: 1rem;
-  background: var(--hl-surface);
+  background: linear-gradient(120deg, transparent 42%, var(--hl-warm)), var(--hl-surface);
+  box-shadow: var(--hl-shadow);
 }
 
 .hl-desktop p {

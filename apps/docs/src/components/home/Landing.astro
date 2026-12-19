@@ -7,6 +7,7 @@ import { collabScenes } from "../collab-scenes";
 import { localePath, pageLang } from "../i18n";
 import { getSiteConfig, withBase } from "../../../scripts/site-config.mjs";
 import { projectLinks, repoUrl } from "../../../scripts/project-links.mjs";
+import HeroStreams from "./HeroStreams.astro";
 import { landingText } from "./landing-text";
 import { runtimes } from "./runtime-logos";
 import "./landing.css";
@@ -126,6 +127,7 @@ let wordIndex = 0;
       大屏上页面空闲后再加载 hero-demo.ts，在截图上盖一层可以点的演示；演示的结构和文案都在脚本里，不占页面体积。
     -->
     <div class="hl-window-wrap">
+      <HeroStreams />
       <div class="hl-window" data-hl-window>
         <div class="hl-window-bar">
           <span class="hl-lights" aria-hidden="true"><i></i><i></i><i></i></span>
