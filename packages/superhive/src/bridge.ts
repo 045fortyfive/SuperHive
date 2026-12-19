@@ -15,6 +15,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import {
   isMentioned,
   NEW_SESSION_FEATURE,
+  QUOTA_POOLS_FEATURE,
   QUOTA_REFRESH_FEATURE,
   type AgentUsage,
   type ChatMessage,
@@ -511,7 +512,10 @@ export class AgentBridge {
         features: [
           ...(options.remote ? REMOTE_CONTROL_FEATURES : []),
           NEW_SESSION_FEATURE,
-          ...(canRefreshQuota ? [QUOTA_REFRESH_FEATURE] : []),
+          // 旧 Server 会拒绝不同池的同名周期，不向它声明这项查询。
+          ...(canRefreshQuota
+            ? [options.provider === "agy" ? QUOTA_POOLS_FEATURE : QUOTA_REFRESH_FEATURE]
+            : []),
         ],
       },
       {

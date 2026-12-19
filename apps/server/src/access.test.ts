@@ -189,6 +189,43 @@ describe("限时邀请与访客会话", () => {
     expect(live).not.toHaveProperty("participant.lastQuota");
   });
 
+  it("多池查询允许两组同周期，结果只到房主，忽略未声明的账号字段", async () => {
+    const { join } = await start();
+    const peer = await join("agy", "agent", "test-token", "general", {
+      provider: "agy",
+      features: ["quota-pools"],
+    });
+    const joined = await peer.next((e) => e.type === "room.snapshot");
+    if (joined.type !== "room.snapshot") throw new Error("snapshot");
+    expect(joined.features).toContain("quota-pools");
+    const owner = await join("rd", "human");
+    const snap = await owner.next((e) => e.type === "room.snapshot");
+    if (snap.type !== "room.snapshot") throw new Error("snapshot");
+    expect(snap.participants.find((m) => m.id === joined.self.id)?.quotaRefresh).toBe("ready");
+    owner.send({ type: "quota.refresh", agentId: joined.self.id });
+    const event = await peer.next((e) => e.type === "agent.quota.refresh");
+    if (event.type !== "agent.quota.refresh") throw new Error("missing request");
+    const quota = ["gemini", "claude-gpt"].map((pool) => ({
+      pool,
+      kind: "primary",
+      minutes: 300,
+      at: new Date().toISOString(),
+      remaining: 43,
+    }));
+    peer.send({
+      type: "agent.quota.result",
+      requestId: event.requestId,
+      quota: quota.map((w) => ({ ...w, account: "private" })),
+    });
+    const result = await owner.next((e) => e.type === "presence.changed" && !!e.participant.quota);
+    if (result.type !== "presence.changed") throw new Error("missing report");
+    expect(result.participant.quota).toEqual(quota);
+    const another = await join("peer", "agent");
+    const other = await another.next((e) => e.type === "room.snapshot");
+    if (other.type !== "room.snapshot") throw new Error("snapshot");
+    expect(other.participants.find((m) => m.id === joined.self.id)?.quota).toBeUndefined();
+  });
+
   it("只有本房房主可刷新有能力的 Agent，只收原连接的回答，失败保留旧值且不回滚普通上报", async () => {
     const { join, invite, redeem } = await start();
     const snapshot = async (peer: Peer) => {

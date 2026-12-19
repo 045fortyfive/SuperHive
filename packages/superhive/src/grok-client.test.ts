@@ -127,6 +127,48 @@ describe("grok ACP profile", () => {
     _meta: { agentVersion: "0.1.219" },
   };
 
+  it("reads only the Grok billing extension when asked, without creating a session or falling back to a prompt", async () => {
+    const methods: string[] = [];
+    let emit!: (line: string) => void;
+    let supported = true;
+    const responder = createGrokResponder(
+      { command: "grok", cwd: "/workspace", hive },
+      {
+        requestTimeoutMs: 500,
+        createTransport: () => ({
+          onLine: (receive) => {
+            emit = receive;
+          },
+          onExit: () => undefined,
+          kill: () => undefined,
+          write(line) {
+            const { id, method } = JSON.parse(line);
+            methods.push(method);
+            const result =
+              method === "initialize"
+                ? grok1
+                : { config: { creditUsagePercent: 67, prepaidBalance: { val: 25 } } };
+            emit(
+              JSON.stringify(
+                supported
+                  ? { id, result }
+                  : { id, error: { code: -32601, message: "unsupported" } },
+              ),
+            );
+          },
+        }),
+      },
+    );
+    expect(methods).toEqual([]);
+    expect(await responder.refreshQuota?.()).toEqual([
+      { kind: "primary", remaining: 33, at: expect.any(String) },
+    ]);
+    supported = false;
+    await expect(responder.refreshQuota?.()).rejects.toThrow("unsupported");
+    expect(methods).toEqual(["initialize", "_x.ai/billing", "_x.ai/billing"]);
+    await responder.close();
+  });
+
   it("needs a version whose pre_tool_use hook can deny", () => {
     expect(grokSupportsPreToolHook(grok1)).toBe(true);
     expect(grokSupportsPreToolHook(grok0)).toBe(false);

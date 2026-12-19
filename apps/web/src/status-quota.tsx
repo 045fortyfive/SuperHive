@@ -1,25 +1,24 @@
 import { Fragment, useRef, useState, type KeyboardEvent } from "react";
-import type { Participant, QuotaWindow } from "@superhive/protocol";
+import type { QuotaWindow } from "@superhive/protocol";
 import { agentProviderLabel, participantStatusLabel } from "./agent-setup";
 import { Icon } from "./app-icons";
 import { IconButton } from "./button";
+import { Disclosure } from "./disclosure";
+import {
+  latestReport,
+  reportsDiffer,
+  reset,
+  stale,
+  urgency,
+  type QuotaRow as Row,
+  type QuotaService,
+} from "./quota-services";
 import { getLocale, t } from "./i18n";
 import { Input } from "./input";
 import { RuntimeLogo } from "./provider-logos";
 import { Tooltip } from "./tooltip";
 import { formatRelativeTime } from "./whiteboard";
 import "./styles/status-quota.css";
-
-const STALE_MS = 15 * 60_000;
-const reset = (window: QuotaWindow, now: number) =>
-  window.resetsAt !== undefined && Date.parse(window.resetsAt) <= now;
-const stale = (window: QuotaWindow, now: number) => now - Date.parse(window.at) >= STALE_MS;
-
-function urgency(window: QuotaWindow) {
-  if (window.status === "rejected") return -1;
-  if (window.status === "warning") return Math.min(window.remaining ?? 10, 10);
-  return window.remaining ?? 101;
-}
 
 function value(window: QuotaWindow) {
   if (window.status === "rejected") return t("已限额");
@@ -31,7 +30,13 @@ function value(window: QuotaWindow) {
   return window.status === "unlimited" ? t("不限量") : t("可用");
 }
 
-function period({ kind, minutes }: QuotaWindow) {
+function period(window: QuotaWindow) {
+  const { kind, minutes, pool } = window;
+  const label = cycle(kind, minutes);
+  return pool ? (pool === "gemini" ? "Gemini " : "Claude/GPT ") + label : label;
+}
+
+function cycle(kind: QuotaWindow["kind"], minutes: number | undefined) {
   if (kind === "premium") return t("高级请求");
   if (kind === "completions") return t("代码补全");
   if (kind === "chat") return t("聊天");
@@ -59,79 +64,36 @@ function tone(window: QuotaWindow) {
   return urgency(window) <= 0 ? "danger" : urgency(window) <= 10 ? "warning" : "";
 }
 
-const providers = ["codex", "claude", "copilot", "bee", "picli"];
-const order = (provider: string) =>
-  providers.includes(provider) ? providers.indexOf(provider) : providers.length;
-type Row = {
-  agent: Participant;
-  windows: QuotaWindow[];
-  historical: boolean;
-  at: number;
-  lowest: QuotaWindow | undefined;
-};
-
-/** 服务和成员的位置不随上下线、读数、上报顺序改变。各 Agent 的窗口始终分开。 */
-export function quotaRows(participants: readonly Participant[], now: number) {
-  const groups = new Map<string, Row[]>();
-  for (const agent of participants) {
-    const provider = agent.provider;
-    if (agent.type !== "agent" || !provider || provider === "echo" || agent.hidden || agent.access)
-      continue;
-    const historical = agent.status === "offline" || !agent.quota?.length;
-    const windows = agent.quota ?? agent.lastQuota ?? [];
-    const lowest = historical
-      ? undefined
-      : windows
-          .filter((w) => !reset(w, now) && !stale(w, now))
-          .sort((a, b) => urgency(a) - urgency(b))[0];
-    const rows = groups.get(provider) ?? [];
-    rows.push({
-      agent,
-      windows,
-      historical,
-      at: Math.max(0, ...windows.map((w) => Date.parse(w.at))),
-      lowest,
-    });
-    groups.set(provider, rows);
-  }
-  return [...groups]
-    .sort(([a], [b]) => order(a) - order(b) || a.localeCompare(b))
-    .map(([provider, agents]) => ({
-      provider,
-      agents: agents.sort((a, b) => a.agent.username.localeCompare(b.agent.username)),
-    }));
-}
-
-type Rows = ReturnType<typeof quotaRows>;
+type Rows = QuotaService[];
 type Refresh = ((agentId: string) => void) | undefined;
 
 export function quotaSummary(rows: Rows) {
   // 摘要仍限两个服务。为 Codex 保留位置；只用未过期的在线读数，不能拿历史值报余量。
   const visible = rows
-    .map(({ provider, agents }) => {
-      const latest = agents.filter((row) => row.lowest).sort((a, b) => b.at - a.at)[0];
-      return { provider, lowest: latest?.lowest };
+    .map(({ key, label, logo, agents }) => {
+      const latest = latestReport(agents);
+      return { key, label, logo, lowest: latest?.lowest, source: latest?.agent.username };
     })
-    .filter(({ provider, lowest }) => provider === "codex" || lowest)
+    .filter(({ key, lowest }) => key === "codex" || lowest)
     .slice(0, 2);
   const count = t("{0} 个服务", { 0: rows.length });
   const hasValue = visible.some((row) => row.lowest);
   const tooltip = [
     t("剩余额度"),
     count,
-    ...visible.map(({ provider, lowest }) =>
+    ...visible.map(({ label, lowest, source }) =>
       [
-        agentProviderLabel(provider),
-        ...(lowest ? [period(lowest), value(lowest)] : [t("待更新")]),
+        label,
+        ...(lowest ? [period(lowest), value(lowest), t("来自 {0}", { 0: source })] : [t("待更新")]),
       ].join(" "),
     ),
   ].join(" · ");
   const label = (
     <>
       <span>{t("剩余额度")}</span>
-      {visible.map(({ provider, lowest }) => (
-        <span className={`quota-summary ${lowest ? tone(lowest) : "quota-count"}`} key={provider}>
-          <RuntimeLogo provider={provider} />
+      {visible.map(({ key, logo, lowest }) => (
+        <span className={`quota-summary ${lowest ? tone(lowest) : "quota-count"}`} key={key}>
+          <RuntimeLogo provider={logo} />
           {lowest ? value(lowest) : "—"}
         </span>
       ))}
@@ -155,7 +117,10 @@ function WindowLine({
   const exhausted = !expired && (window.status === "rejected" || window.remaining === 0);
   const left = expired || exhausted ? undefined : window.remaining;
   return (
-    <div className={`quota-window ${old || expired ? "old" : tone(window)}`}>
+    <span
+      className={`quota-window ${old || expired ? "old" : tone(window)}`}
+      data-pool={window.pool}
+    >
       <span>{period(window)}</span>
       <span
         className={`quota-track${exhausted ? " exhausted" : left === undefined ? " unknown" : ""}`}
@@ -185,7 +150,7 @@ function WindowLine({
           </time>
         </Tooltip>
       )}
-    </div>
+    </span>
   );
 }
 
@@ -193,33 +158,60 @@ function WindowLine({
 function WindowList({ row, now }: { row: Row; now: number }) {
   const { agent, windows, historical } = row;
   if (!windows.length) return null;
-  const order = ["primary", "secondary", "opus", "sonnet"];
-  const sorted = [...windows].sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
+  const order = ["primary", "secondary", "opus", "sonnet", "premium", "chat", "completions"];
+  const sorted = [...windows].sort(
+    (a, b) =>
+      Number(a.pool === "claude-gpt") - Number(b.pool === "claude-gpt") ||
+      order.indexOf(a.kind) - order.indexOf(b.kind),
+  );
   const missingWeek =
-    (agent.provider === "claude" || agent.provider === "codex") &&
+    (agent.provider === "claude" || agent.provider === "codex" || !!windows[0]?.source) &&
     sorted.some((w) => w.kind === "primary" && w.minutes === 300) &&
     !sorted.some((w) => w.kind === "secondary");
   return sorted.map((window) => (
-    <Fragment key={window.kind}>
+    <Fragment key={(window.pool ?? "") + window.kind}>
       <WindowLine window={window} now={now} historical={historical} />
       {missingWeek && window.kind === "primary" && (
-        <div className="quota-window old">
+        <span className="quota-window old">
           <span>{t("每周")}</span>
           <span className="quota-track unknown" aria-hidden="true" />
           <strong>{t("尚未上报")}</strong>
-        </div>
+        </span>
       )}
     </Fragment>
   ));
 }
 
-function AgentRow({ row, now, refreshQuota }: { row: Row; now: number; refreshQuota: Refresh }) {
+function Updated({ at, now }: { at: number; now: number }) {
+  const updated = new Date(at).toISOString();
+  return (
+    <Tooltip content={new Date(at).toLocaleString(getLocale())}>
+      <time dateTime={updated}>{t("{0}更新", { 0: formatRelativeTime(updated, now) })}</time>
+    </Tooltip>
+  );
+}
+
+function unavailable(row: Row) {
+  if (!row.supported) return t("暂不支持");
+  if (row.agent.quotaRefresh === "loading") return t("正在刷新额度");
+  if (row.agent.quotaRefresh === "failed") return t("未返回额度");
+  if (row.agent.provider === "agy" || row.agent.provider === "grok") return t("尚未查询");
+  return row.agent.lastModel || row.agent.context ? t("未返回额度") : t("尚未上报");
+}
+
+type DetailsProps = { now: number; refreshQuota: Refresh };
+
+function AgentRow({
+  row,
+  now,
+  refreshQuota,
+  service,
+}: DetailsProps & { row: Row; service: QuotaService }) {
   const { agent, at } = row;
   const busy = agent.status === "busy";
-  const supported = providers.includes(agent.provider ?? "");
   const loading = agent.quotaRefresh === "loading";
   const failed = agent.quotaRefresh === "failed";
-  const updated = at ? new Date(at).toISOString() : undefined;
+
   return (
     <div className="quota-entry">
       <div className="quota-heading">
@@ -229,14 +221,10 @@ function AgentRow({ row, now, refreshQuota }: { row: Row; now: number; refreshQu
         <span className={busy ? "quota-busy" : "quota-state"}>
           {busy ? t("忙碌") : participantStatusLabel(agent.status)}
         </span>
-        {updated ? (
-          <Tooltip content={new Date(at).toLocaleString(getLocale())}>
-            <time dateTime={updated}>{t("{0}更新", { 0: formatRelativeTime(updated, now) })}</time>
-          </Tooltip>
+        {at ? (
+          <Updated at={at} now={now} />
         ) : (
-          <span className="quota-unavailable">
-            {!supported ? t("暂不支持") : agent.lastModel ? t("未返回额度") : t("尚未上报")}
-          </span>
+          <span className="quota-unavailable">{unavailable(row)}</span>
         )}
         {agent.quotaRefresh && agent.status !== "offline" && refreshQuota && (
           <IconButton
@@ -258,6 +246,21 @@ function AgentRow({ row, now, refreshQuota }: { row: Row; now: number; refreshQu
           </IconButton>
         )}
       </div>
+      {(agent.provider !== service.key || (!at && (row.model || agent.context))) && (
+        <div className="quota-model">
+          {agent.provider !== service.key && <span>{agentProviderLabel(agent.provider)}</span>}
+          {!at && (agent.context || agent.lastModel) && <span>{t("已有用量记录")}</span>}
+          {!at && row.model && (
+            <Tooltip content={row.model} overflowOnly>
+              <span>
+                {agent.lastModel
+                  ? t("上次模型 {0}", { 0: row.model })
+                  : t("已选模型 {0}", { 0: row.model })}
+              </span>
+            </Tooltip>
+          )}
+        </div>
+      )}
       {failed && (
         <span className="quota-error" role="status">
           {t("刷新失败，请稍后重试")}
@@ -265,6 +268,86 @@ function AgentRow({ row, now, refreshQuota }: { row: Row; now: number; refreshQu
       )}
       <WindowList row={row} now={now} />
     </div>
+  );
+}
+
+function Service({
+  service,
+  now,
+  refreshQuota,
+  searching,
+}: DetailsProps & { service: QuotaService; searching: boolean }) {
+  const { agents, logo, label } = service;
+  const [open, setOpen] = useState(searching);
+  const report = latestReport(agents);
+  const different = reportsDiffer(agents);
+  const refreshing = agents.some((row) => row.agent.quotaRefresh === "loading");
+  const failed = agents.some((row) => row.agent.quotaRefresh === "failed");
+  const entries = () =>
+    agents.map((row) => (
+      <AgentRow
+        key={row.agent.id}
+        service={service}
+        row={row}
+        now={now}
+        refreshQuota={refreshQuota}
+      />
+    ));
+  const heading = (
+    <span className="quota-heading">
+      <RuntimeLogo provider={logo} />
+      <Tooltip content={label} overflowOnly>
+        <strong>{label}</strong>
+      </Tooltip>
+      {agents.length > 1 && (
+        <span className="quota-members">{t("{0} 个 Agent", { 0: agents.length })}</span>
+      )}
+    </span>
+  );
+  const summary = (
+    <>
+      {heading}
+      {!open &&
+        (report ? (
+          <>
+            <WindowList row={report} now={now} />
+            <span className="quota-source">
+              <Tooltip content={report.agent.username} overflowOnly>
+                <span>{t("来自 {0}", { 0: report.agent.username })}</span>
+              </Tooltip>
+              <Updated at={report.at} now={now} />
+              {different && <span className="quota-diff">{t("读数不同")}</span>}
+            </span>
+          </>
+        ) : (
+          <span className="quota-source">{[...new Set(agents.map(unavailable))].join(" / ")}</span>
+        ))}
+      {!open && (failed || (report && refreshing)) && (
+        <span role="status" className={failed ? "quota-error" : "quota-state"}>
+          {failed ? t("刷新失败") : t("正在刷新额度")}
+        </span>
+      )}
+    </>
+  );
+  return (
+    <section className="quota-service" aria-label={label}>
+      {agents.length === 1 ? (
+        <>
+          {heading}
+          {entries()}
+        </>
+      ) : (
+        <Disclosure
+          className="quota-fold"
+          summaryClassName="quota-toggle"
+          summary={summary}
+          open={open}
+          onToggle={(event) => setOpen(event.currentTarget.open)}
+        >
+          {open && entries()}
+        </Disclosure>
+      )}
+    </section>
   );
 }
 
@@ -283,16 +366,24 @@ export function QuotaPopover({
   const list = useRef<HTMLDivElement>(null);
   const filterable = rows.reduce((count, group) => count + group.agents.length, 0) > 8;
   const term = filterable ? query.trim().toLowerCase() : "";
-  const shown = rows
-    .map(({ provider, agents }) => ({
-      provider,
-      agents: agents.filter(({ agent }) =>
-        [provider, agentProviderLabel(provider), agent.username].some((text) =>
-          text.toLowerCase().includes(term),
-        ),
-      ),
-    }))
-    .filter((group) => group.agents.length);
+  const shown = term
+    ? rows
+        .map((service) => ({
+          ...service,
+          agents: service.agents.filter(({ agent, model, windows }) =>
+            [
+              service.key,
+              service.label,
+              agent.provider,
+              agentProviderLabel(agent.provider),
+              agent.username,
+              model,
+              ...windows.map((w) => w.pool && period(w)),
+            ].some((text) => text?.toLowerCase().includes(term)),
+          ),
+        }))
+        .filter((group) => group.agents.length)
+    : rows;
   function scroll(event: KeyboardEvent) {
     const box = list.current;
     if (!box) return;
@@ -317,7 +408,7 @@ export function QuotaPopover({
     <div className="quota-panel" onKeyDown={scroll}>
       <div className="quota-header">
         <strong>{t("剩余额度")}</strong>
-        <span className="quota-count">{t("{0} 个服务", { 0: rows.length })}</span>
+        <span className="quota-count">{t("{0} 个服务", { 0: shown.length })}</span>
         <IconButton size="sm" label={t("关闭")} onClick={close}>
           <Icon name="close" size={14} />
         </IconButton>
@@ -335,24 +426,22 @@ export function QuotaPopover({
         />
       )}
       <div className="quota-list" ref={list} key={term}>
-        {shown.map(({ provider, agents }) => (
-          <section
-            className="quota-service"
-            key={provider}
-            aria-label={agentProviderLabel(provider)}
-          >
-            <div className="quota-heading">
-              <RuntimeLogo provider={provider} />
-              <strong>{agentProviderLabel(provider)}</strong>
-            </div>
-            {agents.map((row) => (
-              <AgentRow key={row.agent.id} row={row} now={now} refreshQuota={refreshQuota} />
-            ))}
-          </section>
+        {shown.map((service) => (
+          <Service
+            service={service}
+            key={service.key}
+            now={now}
+            refreshQuota={refreshQuota}
+            searching={!!term}
+          />
         ))}
         {shown.length === 0 && <p>{t("没有匹配结果")}</p>}
       </div>
-      <p className="quota-foot">{t("随 Agent 运行更新")}</p>
+      <p className="quota-foot">
+        {shown.some((s) => s.agents.length > 1)
+          ? t("按服务显示最近读数，账号可能不同")
+          : t("只显示服务返回的额度")}
+      </p>
     </div>
   );
 }

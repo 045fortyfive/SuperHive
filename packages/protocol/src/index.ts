@@ -210,6 +210,10 @@ export type AgentContextStatus = z.infer<typeof agentContextStatusSchema>;
 export const quotaWindowSchema = z
   .object({
     kind: z.enum(["primary", "secondary", "opus", "sonnet", "premium", "chat", "completions"]),
+    /** Bee / pi 收到的订阅响应头所属服务。仅限已识别的类别。 */
+    source: z.enum(["codex", "claude"]).optional(),
+    /** Antigravity 明确区分的模型额度池。同一周期可以在不同池各出现一次。 */
+    pool: z.enum(["gemini", "claude-gpt"]).optional(),
     minutes: z.number().int().positive().max(525600).optional(),
     remaining: z.number().min(0).max(100).optional(),
     status: z.enum(["allowed", "warning", "rejected", "unlimited"]).optional(),
@@ -222,7 +226,15 @@ const agentQuotaSchema = z
   .array(quotaWindowSchema)
   .min(1)
   .max(7)
-  .refine((windows) => new Set(windows.map((w) => w.kind)).size === windows.length);
+  .refine(
+    (windows) =>
+      windows.every(
+        (w) =>
+          w.source === windows[0]?.source &&
+          Boolean(w.pool) === Boolean(windows[0]?.pool) &&
+          (!w.pool || (!w.source && (w.kind === "primary" || w.kind === "secondary"))),
+      ) && new Set(windows.map((w) => `${w.pool ?? ""}/${w.kind}`)).size === windows.length,
+  );
 
 export const participantSchema = z.object({
   id: z.string().uuid(),
@@ -519,6 +531,7 @@ export const AGENT_FEATURES = {
   models: "models",
   newSession: "new-session",
   quotaRefresh: "quota-refresh",
+  quotaPools: "quota-pools",
 } as const;
 
 /**

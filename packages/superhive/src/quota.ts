@@ -13,6 +13,9 @@ export function quotaReporter(report?: Report, windows = new Map<Reading["kind"]
     if (!report) return;
     const now = Date.now();
     let changed = false;
+    // 同一轮内换了上游，旧周期不能拼进新服务的读数。
+    if (readings.length && readings[0]?.source !== windows.values().next().value?.source)
+      windows.clear();
     remove?.forEach((kind) => {
       if (windows.delete(kind)) changed = true;
     });
@@ -185,7 +188,7 @@ export function copilotQuota(snapshots: unknown): Reading[] {
     const value = record(data?.[key]);
     if (!value) continue;
     const kind = key === "premium_interactions" ? "premium" : key;
-    if (value.isUnlimitedEntitlement === true) {
+    if (value.isUnlimitedEntitlement === true || value.entitlementRequests === -1) {
       result.push({ kind, status: "unlimited" });
     } else if (percent(value.remainingPercentage)) {
       const date = typeof value.resetDate === "string" ? Date.parse(value.resetDate) : NaN;
@@ -212,12 +215,71 @@ export function headerQuota(data: unknown): Reading[] {
     primary: codexWindow("primary"),
     secondary: codexWindow("secondary"),
   });
-  if (codex.length) return codex;
-  return ["5h", "7d"].flatMap((key) =>
+  const claude = ["5h", "7d"].flatMap((key) =>
     claudeQuota({
       rateLimitType: key === "5h" ? "five_hour" : "seven_day",
       utilization: number(`anthropic-ratelimit-unified-${key}-utilization`),
       resetsAt: number(`anthropic-ratelimit-unified-${key}-reset`),
     }),
   );
+  // 同时带了两套头的网关没有明确的归属。
+  if (codex.length && claude.length) return [];
+  if (codex.length) return codex.map((r) => ({ ...r, source: "codex" }));
+  return claude.map((r) => ({ ...r, source: "claude" }));
+}
+
+/** Grok Build ACP 的 _x.ai/billing。只有明确的订阅使用百分比才算，跳过预付余额和按量计费。 */
+export function grokQuota(result: unknown): Reading[] {
+  const config = record(record(result)?.config);
+  if (!config || !percent(config.creditUsagePercent)) return [];
+  const period = record(config.currentPeriod);
+  const end = period?.end ?? config.billingPeriodEnd;
+  return [
+    {
+      kind: "primary",
+      remaining: 100 - config.creditUsagePercent,
+      ...(period?.type === "USAGE_PERIOD_TYPE_WEEKLY" ? { minutes: 10080 } : {}),
+      ...reset(typeof end === "string" ? Date.parse(end) / 1000 : undefined),
+    },
+  ];
+}
+
+/** agy usage --json 的模型组。仅认明确的池和窗口，未知组、次数额度、关闭的桶都不推断。 */
+export function agyQuota(result: unknown): Reading[] {
+  const body = record(result);
+  if (!body || (body.status !== undefined && body.status !== "SUCCESS")) return [];
+  const command = record(body.command);
+  if (body.command !== undefined && command?.name !== "usage") return [];
+  const groups = (command ? record(command.data) : body)?.groups;
+  if (!Array.isArray(groups)) return [];
+  const readings: Reading[] = [];
+  const seen = new Set<string>();
+  for (const group of groups) {
+    const buckets = record(group)?.buckets;
+    if (!Array.isArray(buckets) || record(group)?.disabled) continue;
+    for (const item of buckets) {
+      const bucket = record(item);
+      if (!bucket || bucket.disabled || typeof bucket.id !== "string") continue;
+      const id = /^(gemini|3p)-(5h|weekly)$/.exec(bucket.id);
+      const left = bucket.remaining_fraction ?? bucket.remainingFraction;
+      if (
+        !id ||
+        (bucket.window !== undefined && bucket.window !== id[2]) ||
+        typeof left !== "number" ||
+        !(left >= 0 && left <= 1)
+      )
+        continue;
+      if (seen.has(bucket.id)) return [];
+      seen.add(bucket.id);
+      const end = bucket.reset_time ?? bucket.resetTime;
+      readings.push({
+        pool: id[1] === "gemini" ? "gemini" : "claude-gpt",
+        kind: id[2] === "5h" ? "primary" : "secondary",
+        minutes: id[2] === "5h" ? 300 : 10080,
+        remaining: left * 100,
+        ...reset(typeof end === "string" ? Date.parse(end) / 1000 : undefined),
+      });
+    }
+  }
+  return readings;
 }

@@ -759,7 +759,7 @@ describe("PiCliResponder", () => {
     });
     await responder.reply(input({ onQuota }));
     expect(onQuota).toHaveBeenCalledWith([
-      { kind: "primary", remaining: 25, at: expect.any(String) },
+      { kind: "primary", remaining: 25, source: "codex", at: expect.any(String) },
     ]);
   });
 

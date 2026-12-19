@@ -106,6 +106,20 @@ describe("remote agent settings wire compatibility", () => {
     expect(parse({ ...window, remaining: 101 }).success).toBe(false);
     expect(parse({ ...window, kind: "unknown" }).success).toBe(false);
     expect(parse(window, window).success).toBe(false);
+    expect(parse({ ...window, source: "codex" }).success).toBe(true);
+    expect(parse({ ...window, source: "private" }).success).toBe(false);
+    expect(parse({ ...window, pool: "account" }).success).toBe(false);
+    const google = { ...window, pool: "gemini" };
+    const partners = { ...window, pool: "claude-gpt" };
+    expect(parse(google, partners).success).toBe(true);
+    expect(parse(google, google).success).toBe(false);
+    expect(parse(window, { ...google, kind: "secondary" }).success).toBe(false);
+    expect(parse({ ...google, source: "claude" }).success).toBe(false);
+    expect(parse({ ...google, kind: "opus" }).success).toBe(false);
+    expect(
+      parse({ ...window, source: "codex" }, { ...window, kind: "secondary", source: "claude" })
+        .success,
+    ).toBe(false);
   });
 
   it("网页改设置：只带要改的，null 恢复成启动命令里的；什么都不带不行", () => {

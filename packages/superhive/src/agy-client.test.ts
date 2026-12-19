@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { CommandRunner } from "./command-runner.js";
 import { acpHiveMcpServer } from "./hive-mcp-config.js";
 import {
   agyAccessArgs,
@@ -116,6 +117,61 @@ function setupAgy(
 }
 
 describe("agy ACP profile", () => {
+  it("only offers manual usage on supported CLI versions without API-key mode, never opens an ACP session", async () => {
+    vi.stubEnv("GEMINI_CLI_HOME", import.meta.dirname);
+    vi.stubEnv("GEMINI_API_KEY", "");
+    try {
+      const createTransport = vi.fn();
+      const data = { groups: [{ buckets: [{ id: "3p-weekly", remaining_fraction: 0.5 }] }] };
+      const usageRunner = vi
+        .fn<CommandRunner>()
+        .mockResolvedValueOnce({ stdout: "1.5.22", stderr: "" })
+        .mockResolvedValueOnce({ stdout: JSON.stringify(data), stderr: "" })
+        .mockResolvedValueOnce({ stdout: "1.5.21", stderr: "Available 1.5.25" })
+        .mockResolvedValueOnce({ stdout: "1.5.23", stderr: "" })
+        .mockResolvedValueOnce({ stdout: "unexpected", stderr: "" });
+      const make = (startupVersion: string) =>
+        createAgyResponder(
+          { command: "agy", cwd: "/workspace", hive, startupVersion },
+          { createTransport, usageRunner },
+        );
+      for (const version of ["unknown", "Node 23.1.2", "1.5.21", "1.5.22-rc1"])
+        expect(make(version).refreshQuota).toBeUndefined();
+      const ready = make("Antigravity CLI v1.5.22");
+      expect(usageRunner).not.toHaveBeenCalled();
+      expect(await ready.refreshQuota?.()).toEqual([
+        {
+          kind: "secondary",
+          pool: "claude-gpt",
+          minutes: 10080,
+          remaining: 50,
+          at: expect.any(String),
+        },
+      ]);
+      expect(usageRunner.mock.calls.map(([, args]) => args)).toEqual([
+        ["--version"],
+        ["usage", "--json"],
+      ]);
+      const [, , opts] = usageRunner.mock.calls[1]!;
+      expect(opts.env).toMatchObject({
+        NO_BROWSER: "1",
+        CI: "1",
+        AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+      });
+      expect(opts.cwd).not.toBe("/workspace");
+      expect(opts.input).toBeUndefined();
+      expect(opts.signal).toBeDefined();
+      expect(await ready.refreshQuota?.()).toBeUndefined();
+      expect(usageRunner).toHaveBeenCalledTimes(3);
+      expect(await ready.refreshQuota?.()).toBeUndefined();
+      expect(usageRunner).toHaveBeenCalledTimes(5);
+      vi.stubEnv("GEMINI_API_KEY", "mock");
+      expect(make("1.5.30").refreshQuota).toBeUndefined();
+      expect(createTransport).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
   it("rejects an executor warning even when agy reports end_turn", async () => {
     const warning =
       "⚠ agent executor error: generating and executing: serializing trajectory: maxMessageTokens must be positive, got 0";
