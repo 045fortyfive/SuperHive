@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type {
   ChatMessage,
   Invocation,
@@ -18,6 +18,18 @@ import type { GlobalEvents } from "./use-room-connection";
 import { useSchedules } from "./use-schedules";
 import { useWhiteboardOverview } from "./use-whiteboard-overview";
 import { setModelCatalogLoader } from "./model-catalog";
+
+function olderThan(incoming: Invocation, existing: Invocation | undefined) {
+  if (!existing) return false;
+  return incoming.attempts !== existing.attempts
+    ? incoming.attempts < existing.attempts
+    : incoming.updatedAt < existing.updatedAt;
+}
+
+function applyTask(tasks: Map<string, Invocation>, invocation: Invocation) {
+  if (isInFlight(invocation) || needsAttention(invocation)) tasks.set(invocation.id, invocation);
+  else tasks.delete(invocation.id);
+}
 
 /** 跨房间的数据：提及我的消息、各房间的 Agent 任务、搜索与用量；随全局事件更新 */
 export function useActivityData({
@@ -73,7 +85,7 @@ export function useActivityData({
       if (!response.ok) throw new Error(t("请求失败 ({0})", { 0: response.status }));
       return localizeServerPayload((await response.json()) as T);
     },
-    [base, meta],
+    [authToken, base, meta],
   );
 
   // models.dev 资料库（参考价、上下文窗口）按同一份凭证向 Server 查
@@ -103,18 +115,37 @@ export function useActivityData({
     setMentionMessages(payload.messages);
   }, [authorizedJson, username]);
 
+  // 只接收最后一次请求的快照。请求期间的推送按调用保留最新一条，包括已结束、已忽略的，
+  // 否则旧快照会让已处理的提醒重现，或清掉新一轮的关闭记录。
+  const pendingChanges = useRef<Map<string, Invocation> | undefined>(undefined);
+  useEffect(
+    () => () => {
+      pendingChanges.current = undefined;
+    },
+    [authToken, base, username],
+  );
+
   const refreshTasks = useCallback(async () => {
-    const payload = await authorizedJson<{
-      invocations: Invocation[];
-      messages: ChatMessage[];
-      onlineInvocationIds?: string[];
-    }>("/api/invocations");
-    setOnlineInvocationIds(new Set(payload.onlineInvocationIds ?? []));
-    attentionRef.current?.seed(payload.invocations);
-    setActiveInvocations(
-      new Map(payload.invocations.map((invocation) => [invocation.id, invocation])),
-    );
-    setInvocationMessages(new Map(payload.messages.map((message) => [message.id, message])));
+    const changes = new Map<string, Invocation>();
+    pendingChanges.current = changes;
+    try {
+      const payload = await authorizedJson<{
+        invocations: Invocation[];
+        messages: ChatMessage[];
+        onlineInvocationIds?: string[];
+      }>("/api/invocations");
+      if (pendingChanges.current !== changes) return;
+      const tasks = new Map(payload.invocations.map((item) => [item.id, item]));
+      for (const item of changes.values()) {
+        if (!olderThan(item, tasks.get(item.id))) applyTask(tasks, item);
+      }
+      attentionRef.current?.seed(tasks.values());
+      setActiveInvocations(tasks);
+      setOnlineInvocationIds(new Set(payload.onlineInvocationIds?.filter((id) => tasks.has(id))));
+      setInvocationMessages(new Map(payload.messages.map((message) => [message.id, message])));
+    } finally {
+      if (pendingChanges.current === changes) pendingChanges.current = undefined;
+    }
   }, [authorizedJson]);
 
   const searchMessages = useCallback<SearchFn>(
@@ -141,12 +172,15 @@ export function useActivityData({
 
   /** 合并一条调用的最新状态：结束了、不用再管的拿掉；比手上的旧的推送不覆盖新的 */
   const mergeInvocation = useCallback((invocation: Invocation) => {
+    const changes = pendingChanges.current;
+    if (changes && !olderThan(invocation, changes.get(invocation.id))) {
+      changes.set(invocation.id, invocation);
+    }
     setActiveInvocations((current) => {
       const existing = current.get(invocation.id);
-      if (existing && existing.updatedAt > invocation.updatedAt) return current;
+      if (olderThan(invocation, existing)) return current;
       const next = new Map(current);
-      if (isInFlight(invocation) || needsAttention(invocation)) next.set(invocation.id, invocation);
-      else next.delete(invocation.id);
+      applyTask(next, invocation);
       return next;
     });
   }, []);

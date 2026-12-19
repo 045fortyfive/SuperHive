@@ -296,7 +296,6 @@
 }
 
 .corner-dock-anchor > .corner-dock:not(.beside-remote):has(.attention-toast.decide) {
-  container: attention-dock / inline-size;
   position: static;
   z-index: auto;
   flex: none;
@@ -309,28 +308,8 @@
     width: min(360px, calc(100vw - 16px));
   }
 
-  /* 有独立右栏时照常叠放，留在成员栏内（最窄 268px），避开下方的邀请按钮。 */
-  @media (min-width: 1101px) and (min-height: 641px) {
-    .app-shell:has(> .workspace:not(.members-collapsed)) & {
-      position: fixed;
-      z-index: 60;
-      right: 10px;
-      width: 248px;
-      padding: 0;
-    }
-  }
-
-  .attention-toasts-bar > span:not(:empty) {
-    border-radius: var(--radius-pill);
-    padding: 4px 8px;
-    color: var(--text-secondary);
-    background: var(--bg-elevated);
-  }
-}
-
-/* 没有独立右栏或窗口很矮时使用底栏上方的整行，多条左右滑动。 */
-@container attention-dock (min-width: 260px) {
-  .attention-toasts:has(.attention-toast.decide) {
+  /* 即使右栏展开也要占用实际高度，成员列表滚到底时，末行仍能看到、点到。 */
+  > .attention-toasts:has(.attention-toast.decide) {
     flex-direction: row;
     align-items: center;
     justify-content: flex-end;
@@ -368,6 +347,74 @@
 
     .attention-toast-open {
       padding-block: 5px;
+    }
+  }
+}
+
+/* 矮窗里，把回到底部、新消息和任务放在同一行，避免浮在「继续 / 忽略 / 停止」之上。 */
+@media (max-height: 480px) {
+  .app-shell:has(.corner-dock:not(.beside-remote) .attention-toast.decide) .composer {
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr);
+    align-items: center;
+    padding-bottom: 8px;
+
+    > :is(.jump-to-bottom, .jump-pill) {
+      position: static;
+      grid-row: 1;
+      margin: 0 6px 4px 0;
+      transform: none;
+      animation: none;
+    }
+
+    > .typing {
+      grid-area: 1 / 3;
+      margin-bottom: 4px;
+    }
+
+    .typing-agents.wrap {
+      flex-wrap: nowrap;
+      overflow-x: auto;
+    }
+
+    .typing-agents.wrap > li {
+      flex: none;
+    }
+
+    > :is(.composer-answering, .composer-box, .readonly-note) {
+      grid-column: 1 / -1;
+    }
+
+    /* 让多行草稿在输入框内滚动。附件队列、长文展开等保留纵向排版，
+       离开编辑区去处理提醒时也要给对话留出高度。 */
+    .composer-box:not(:focus-within) {
+      max-height: max(56px, 20dvh);
+      overflow-y: auto;
+      overscroll-behavior-y: contain;
+    }
+
+    .composer-box:not(
+      :has(.composer-expand.active, .composer-attachments, .composer-notice, .char-count)
+    ) {
+      flex-direction: row;
+      align-items: center;
+
+      .composer-input {
+        flex: 1;
+        min-width: 0;
+      }
+
+      :is(.rich-composer, textarea, .composer-preview) {
+        max-height: max(56px, 20dvh);
+      }
+
+      .composer-footer {
+        padding: 4px 8px;
+      }
+
+      .composer-hint {
+        display: none;
+      }
     }
   }
 }
