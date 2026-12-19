@@ -1,96 +1,104 @@
 ---
-// 两侧各有一束主光和一束反光。每条边由起点高度和两段三次贝塞尔曲线组成，
-// 在两条边之间插值，靠近高光的线更密。构建时合成路径，不在页面上逐帧计算。
-const streams = [
+// 每格宽 90、高 104，相邻两列错开 78。装饰与流光路径共用格点，右侧单独布线后镜像。
+const wings = [
   {
-    main: [190, 185, 243, 221, 403, 408, 428, 547, 447, 655, 495, 817, 482],
-    outer: [95, 183, 372, 265, 275, 395, 373, 506, 457, 594, 518, 816, 462],
-    reflection: [450, 118, 352, 231, 332, 404, 425, 511, 482, 693, 444, 830, 486],
-    inner: [512, 159, 352, 258, 370, 431, 446, 546, 496, 606, 440, 830, 472],
+    hub: "180 234",
+    cells: ["45 156", "90 234", "225 156", "135 312", "270 390", "45 468"],
+    joints: ["45 260", "135 416", "225 312", "360 390"],
+    routes: [
+      "M-45 156 0 182 0 234 45 260 90 234 135 260 180 234 225 260 225 312 270 338 270 390 315 416 360 390 405 416 405 468 450 494",
+      "M-45 468 0 494 45 468 45 416 90 390 135 416 180 390 180 338 225 312",
+    ],
   },
   {
-    main: [312, 163, 221, 258, 413, 434, 433, 566, 448, 653, 470, 807, 480],
-    outer: [125, 158, 378, 191, 222, 418, 407, 533, 501, 683, 477, 813, 484],
-    reflection: [199, 107, 389, 230, 411, 389, 420, 621, 434, 646, 516, 834, 478],
-    inner: [260, 152, 451, 240, 260, 439, 428, 554, 527, 723, 491, 834, 486],
+    hub: "135 312",
+    cells: ["90 78", "180 234", "45 312", "90 390", "225 312", "270 390"],
+    joints: ["90 234", "90 390", "180 338", "315 416"],
+    routes: [
+      "M-45 156 0 182 45 156 90 182 90 234 135 260 135 312 180 338 180 390 225 416 270 390 315 416 315 468 360 494 360 546",
+      "M-45 312 0 338 45 312 90 338 90 390 135 416 180 390",
+    ],
   },
 ];
-
-const curve = ([y, ...points]: number[]) => `M0 ${y}C${points.join(" ")}`;
-function strands(from: number[], to: number[], count: number) {
-  return Array.from({ length: count }, (_, i) => {
-    const t = (i / count) ** 2;
-    return curve(from.map((v, k) => Math.round(v + (to[k] - v) * t)));
-  }).join("");
-}
-
-// 固定分布，切换语言时光点不跳动。
-const sparks = Array.from({ length: 120 }, (_, i) => {
-  const x = (i * 239) % 499;
-  const y = 80 + ((i * 151) % 373) + Math.floor(x / 6);
-  return `M${i % 2 ? 1600 - x : x} ${y}h.01`;
-}).join("");
 ---
 
-<svg
-  class="hl-streams"
-  aria-hidden="true"
-  focusable="false"
-  viewBox="0 0 1600 600"
-  preserveAspectRatio="none"
-  fill="none"
->
+<svg class="hl-streams" aria-hidden="true" focusable="false" fill="none">
   <defs>
-    <filter id="hl-haze" x="-20%" y="-60%" width="140%" height="220%">
-      <feGaussianBlur stdDeviation="35"></feGaussianBlur>
-    </filter>
-    <filter id="hl-soft" x="-10%" y="-25%" width="120%" height="150%">
-      <feGaussianBlur stdDeviation="9"></feGaussianBlur>
-    </filter>
-    <linearGradient id="hl-fiber">
-      <stop stop-color="#cc5c19" stop-opacity=".45"></stop>
-      <stop offset=".11" stop-color="#f88826"></stop>
-      <stop offset=".32" stop-color="var(--hl-gold)"></stop>
-      <stop offset=".55" stop-color="#ff962a"></stop>
-      <stop offset=".85" stop-color="#ff8e14" stop-opacity="0"></stop>
+    <pattern id="hl-lattice" width="90" height="156" patternUnits="userSpaceOnUse">
+      <path
+        d="M0 26 45 0 90 26V78L45 104 0 78ZM45 104V156"
+        stroke="var(--hl-text)"
+        stroke-opacity=".09"></path>
+    </pattern>
+    <path id="hl-facet" d="M0 0 45 26V78L0 104 -45 78V26Z"></path>
+    <linearGradient id="hl-wax" x1="0" y1="0" x2=".6" y2="1">
+      <stop stop-color="var(--hl-amber)" stop-opacity=".02"></stop>
+      <stop offset="1" stop-color="var(--hl-amber)" stop-opacity=".19"></stop>
     </linearGradient>
-    <radialGradient id="hl-flare">
-      <stop stop-color="#ffdf92"></stop>
-      <stop offset=".15" stop-color="#ffb439" stop-opacity=".6"></stop>
-      <stop offset=".43" stop-color="#ff8528" stop-opacity=".17"></stop>
-      <stop offset="1" stop-color="#ff9c25" stop-opacity="0"></stop>
+    <radialGradient id="hl-ember">
+      <stop stop-color="#ffc563" stop-opacity=".7"></stop>
+      <stop offset=".2" stop-color="#ffab34" stop-opacity=".3"></stop>
+      <stop offset="1" stop-color="#fb7c10" stop-opacity="0"></stop>
     </radialGradient>
   </defs>
-  <path d={sparks} stroke-linecap="round" stroke-width="1.8" stroke="#ffcc75" opacity=".45"></path>
-  <g fill="url(#hl-flare)">
-    <circle cx="133" cy="171" r="13"></circle>
-    <circle cx="384" cy="314" r="10"></circle>
-    <circle cx="1465" cy="178" r="14"></circle>
-    <circle cx="1512" cy="430" r="11"></circle>
-  </g>
   {
-    streams.map(({ main, outer, reflection, inner }, index) => (
-      <g transform={index ? "translate(1600) scale(-1 1)" : undefined} stroke="url(#hl-fiber)">
-        <path d={strands(main, outer, 24)} stroke-width=".65" opacity=".34" />
-        <path d={strands(reflection, inner, 11)} stroke-width=".65" opacity=".29" />
-        <path
-          d={curve(main)}
-          stroke="#ff8216"
-          stroke-width="38"
-          opacity=".58"
-          filter="url(#hl-haze)"
-        />
-        <path
-          d={curve(main)}
-          stroke="#ffb627"
-          stroke-width="11"
-          opacity=".8"
-          filter="url(#hl-soft)"
-        />
-        <path d={curve(main)} stroke-width="1.5" />
-        <path d={curve(reflection)} opacity=".68" />
-        <path d={curve(outer)} stroke-width=".7" opacity=".5" />
-      </g>
+    wings.map(({ hub, cells, joints, routes }, i) => (
+      <svg
+        x={i ? "50%" : "0"}
+        width="50%"
+        height="100%"
+        viewBox="0 0 720 720"
+        preserveAspectRatio={i ? "xMaxYMid slice" : "xMinYMid slice"}
+      >
+        <g transform={i ? "translate(720) scale(-1 1)" : undefined} stroke-linejoin="round">
+          <rect width="720" height="720" fill="url(#hl-lattice)" />
+          {cells.map((pos, j) => (
+            <use
+              href="#hl-facet"
+              transform={`translate(${pos})`}
+              fill="url(#hl-wax)"
+              opacity={j % 2 ? ".85" : ".42"}
+              stroke="var(--hl-amber)"
+              stroke-opacity=".24"
+            />
+          ))}
+          <g transform={`translate(${hub})`}>
+            <circle cy="52" r="150" fill="url(#hl-ember)" opacity=".28" />
+            <use
+              href="#hl-facet"
+              fill="url(#hl-wax)"
+              stroke="var(--hl-amber)"
+              stroke-opacity=".55"
+            />
+            <use
+              href="#hl-facet"
+              transform="translate(0 26) scale(.5)"
+              stroke="var(--hl-c1)"
+              stroke-opacity=".6"
+              stroke-width="2"
+            />
+            <circle cy="52" r="22" fill="url(#hl-ember)" />
+            <circle cy="52" r="4" fill="var(--hl-gold)" />
+          </g>
+          {routes.map((path, j) => (
+            <g
+              style={`--hl-delay: -${i * 2 + j * 1.2}s`}
+              stroke-linecap="round"
+              stroke="var(--hl-amber)"
+              stroke-opacity={j ? ".36" : ".57"}
+            >
+              <path id={`hl-track-${i}-${j}`} d={path} pathLength="100" />
+              <use class="hl-signal" href={`#hl-track-${i}-${j}`} />
+            </g>
+          ))}
+          {joints.map((pos) => (
+            <g transform={`translate(${pos})`}>
+              <circle r="18" fill="url(#hl-ember)" />
+              <circle r="2.25" fill="var(--hl-gold)" />
+            </g>
+          ))}
+        </g>
+      </svg>
     ))
   }
 </svg>

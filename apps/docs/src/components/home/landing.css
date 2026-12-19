@@ -12,6 +12,8 @@
   --docs-button-hover: #ffda91;
   --hl-amber: #ee8719;
   --hl-gold: #ffe0a1;
+  --hl-sheen-edge: #ffb94d;
+  --hl-sheen-core: #fffef2;
   --hl-sky: #6882bb;
   --hl-halo: #c55c1838;
   --hl-rim: #ffb54794;
@@ -56,6 +58,8 @@
   --sl-color-gray-2: #474951;
   --hl-amber: #ee9c29;
   --hl-gold: #8a5211;
+  --hl-sheen-edge: #aa620a;
+  --hl-sheen-core: #412400;
   --hl-sky: #91abe0;
   --hl-halo: #ee9c2936;
   --hl-rim: #f2b94770;
@@ -256,18 +260,14 @@
   text-align: center;
 }
 
-/* 顶部漫射光，两侧保留一小片蜂巢纹理，文字下方留白。 */
-.hl-hero::before,
-.hl-hero::after {
+/* 顶部漫射光。蜂巢和流光共用窗口两侧的网格。 */
+.hl-hero::before {
   content: "";
   position: absolute;
   z-index: -1;
   inset: 0 0 auto;
   height: min(100%, 64rem);
   pointer-events: none;
-}
-
-.hl-hero::before {
   background:
     radial-gradient(ellipse 40% 30% at 50% -14%, #ffc17c36, transparent),
     radial-gradient(ellipse 68% 58% at 53% 3%, var(--hl-cool), transparent);
@@ -275,13 +275,6 @@
 
 :root[data-theme="light"] .hl-hero::before {
   opacity: 0.62;
-}
-
-.hl-hero::after {
-  background: var(--hl-hive-grid) center / 80px 140px;
-  mask-image:
-    radial-gradient(ellipse 32% 43% at 0 32%, black, transparent),
-    radial-gradient(ellipse 32% 43% at 100% 32%, black, transparent);
 }
 
 .hl-hero-copy {
@@ -338,13 +331,23 @@
 @supports (background-clip: text) {
   @media (forced-colors: none) {
     .hl-title {
-      background: linear-gradient(
-          108deg,
-          var(--hl-text) 31%,
-          color-mix(in srgb, var(--hl-text) 72%, var(--hl-gold)) 49%,
-          var(--hl-gold) 75%
-        )
-        54% 0 / 190% 100%;
+      background:
+        linear-gradient(
+            108deg,
+            transparent 43%,
+            var(--hl-sheen-edge) 47%,
+            var(--hl-sheen-core) 50%,
+            var(--hl-sheen-edge) 53%,
+            transparent 57%
+          )
+          100% 0 / 260% 100% no-repeat,
+        linear-gradient(
+            108deg,
+            var(--hl-text) 31%,
+            color-mix(in srgb, var(--hl-text) 72%, var(--hl-gold)) 49%,
+            var(--hl-gold) 75%
+          )
+          54% 0 / 190% 100%;
       background-clip: text;
       color: transparent;
     }
@@ -537,26 +540,37 @@
   height: clamp(34rem, 80vw, 80rem);
   translate: -50% -48%;
   background:
-    radial-gradient(ellipse 30% 6% at 33% 50%, var(--hl-rim), transparent),
-    radial-gradient(ellipse 30% 6% at 69% 50%, var(--hl-rim), transparent),
-    radial-gradient(ellipse 41% 24% at 17% 47%, var(--hl-halo), transparent),
-    radial-gradient(ellipse 41% 24% at 84% 46%, var(--hl-halo), transparent),
+    radial-gradient(
+      ellipse min(29vw, 31rem) min(6vw, 4rem) at max(33%, 50% - 16rem) 49%,
+      var(--hl-rim),
+      transparent
+    ),
+    radial-gradient(
+      ellipse min(29vw, 31rem) min(6vw, 4rem) at min(67%, 50% + 16rem) 49%,
+      var(--hl-rim),
+      transparent
+    ),
+    radial-gradient(ellipse 32% 28% at 9% 39%, var(--hl-halo), transparent),
+    radial-gradient(ellipse 32% 28% at 91% 41%, var(--hl-halo), transparent),
     radial-gradient(ellipse 72% 45% at 50% 64%, var(--hl-cool), transparent);
 }
 
 .hl-streams {
-  /* 居中说明占约 32rem。径向渐变的半径不能混算百分比和长度，统一使用长度。 */
-  --reach: clamp(12vw, 50vw - 16rem, 36vw);
-  height: clamp(17rem, 40vw, 40rem);
-  translate: -50% -77%;
+  --reach: clamp(13vw, 50vw - 19rem, 35vw);
+  height: clamp(26rem, 50vw, 60rem);
+  translate: -50% -72%;
   mask-image:
-    radial-gradient(ellipse var(--reach) 93% at 0 56%, black 45%, transparent),
-    radial-gradient(ellipse var(--reach) 93% at 100% 55%, black 45%, transparent);
-  mix-blend-mode: screen;
+    radial-gradient(ellipse var(--reach) 51% at 0 52%, black 40%, transparent),
+    radial-gradient(ellipse var(--reach) 51% at 100% 52%, black 40%, transparent);
 }
 
-:root[data-theme="light"] .hl-streams {
-  mix-blend-mode: multiply;
+.hl-signal {
+  stroke: var(--hl-gold);
+  stroke-opacity: 1;
+  stroke-width: 2;
+  stroke-dasharray: 0.1 1.2 1 0.9 5 120;
+  stroke-dashoffset: -46;
+  filter: drop-shadow(0 0 4px var(--hl-amber));
 }
 
 .hl-window {
@@ -589,7 +603,6 @@
 @media print, (forced-colors: active) {
   .hl-streams,
   .hl-hero::before,
-  .hl-hero::after,
   .hl-window-wrap::before,
   .hl-window::before,
   .hl-hive,
@@ -1645,9 +1658,18 @@ html .hl .cm.cm.cm {
     animation-delay: 140ms;
   }
 
-  .hl-hero h1 > .hl-title {
-    animation-name: hl-line-in, hl-sheen;
-    animation-duration: 680ms, 2.2s;
+  @media (forced-colors: none) {
+    .hl-hero h1 > .hl-title.hl-in-view {
+      animation-name: hl-line-in, hl-sheen;
+      animation-duration: 680ms, 6s;
+      animation-delay: 140ms, 480ms;
+      animation-timing-function: cubic-bezier(0.18, 0.8, 0.24, 1), ease-in-out;
+      animation-iteration-count: 1, infinite;
+    }
+
+    .hl-streams.hl-in-view .hl-signal {
+      animation: hl-travel 4.8s var(--hl-delay) linear infinite;
+    }
   }
 
   .hl-caret {
@@ -1712,8 +1734,26 @@ html .hl .cm.cm.cm {
 }
 
 @keyframes hl-sheen {
+  0% {
+    background-position:
+      100% 0,
+      54% 0;
+  }
+  38%,
+  100% {
+    background-position:
+      0 0,
+      54% 0;
+  }
+}
+
+/* 路径归一为 100，尾光完全出界后再从另一端开始。 */
+@keyframes hl-travel {
   from {
-    background-position: 120% 0;
+    stroke-dashoffset: 8;
+  }
+  to {
+    stroke-dashoffset: -101;
   }
 }
 
@@ -1829,19 +1869,27 @@ html .hl .cm.cm.cm {
     text-align: left;
   }
 
-  .hl-hero::after {
-    background-size: 56px 98px;
-    mask-image: radial-gradient(ellipse 62% 43% at 100% 12%, black, transparent);
+  @media screen and (forced-colors: none) {
+    .hl-hero::after {
+      content: "";
+      position: absolute;
+      z-index: -1;
+      inset: 0 0 auto auto;
+      width: 74%;
+      height: 20rem;
+      background: var(--hl-hive-grid) right top;
+      mask-image: radial-gradient(ellipse at right top, black, transparent 70%);
+      pointer-events: none;
+    }
   }
 
-  /* 窄屏说明文字靠左，左侧只保留紧挨窗口的一段。 */
+  /* 窄屏下安装链接可能恰好排到右边缘。把流光限定在窗沿上方的留白内。 */
   .hl-streams {
-    height: 13rem;
-    width: 110vw;
-    translate: -50% -72%;
+    height: 14rem;
+    translate: -50% -61%;
     mask-image:
-      radial-gradient(ellipse 44% 21% at 0 70%, black, transparent),
-      radial-gradient(ellipse 48% 51% at 100% 67%, black 30%, transparent);
+      radial-gradient(ellipse 40% 18% at 0 63%, black, transparent),
+      radial-gradient(ellipse 56% 24% at 100% 65%, black 36%, transparent);
   }
 
   .hl-hero h1 {
