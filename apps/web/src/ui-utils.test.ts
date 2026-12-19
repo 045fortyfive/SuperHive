@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { animateLayout } from "./ui-utils";
+import { animateLayout, fitSideTabs } from "./ui-utils";
 
 /**
  * animateLayout：三栏的 view-transition-name 只在动画期间挂（根元素带 data-layout-transition），
@@ -37,6 +37,42 @@ function fakeTransitions() {
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+describe("fitSideTabs", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("侧栏宽度不变，插件标签加载和移除时也要重新对齐选中背景", async () => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const tabs = document.createElement("div");
+    const members = document.createElement("button");
+    members.setAttribute("role", "tab");
+    members.setAttribute("aria-selected", "true");
+    tabs.append(members, document.createElement("button"));
+    const plugin = document.createElement("button");
+    Object.defineProperty(members, "offsetWidth", { get: () => (tabs.contains(plugin) ? 35 : 51) });
+    const width = () => tabs.style.getPropertyValue("--tab-indicator-width");
+    const disconnect = fitSideTabs(tabs);
+    try {
+      expect(width()).toBe("51px");
+      tabs.append(plugin);
+      await settle();
+      expect(width()).toBe("35px");
+      plugin.remove();
+      await settle();
+      expect(width()).toBe("51px");
+    } finally {
+      disconnect?.();
+    }
+  });
+});
 
 describe("animateLayout", () => {
   const matchMedia = window.matchMedia;

@@ -1559,6 +1559,7 @@
 }
 
 .side-panel-heading {
+  container: side-panel-heading / inline-size;
   border-bottom: 1px solid var(--chat-line);
   height: var(--header-height);
   display: flex;
@@ -1630,7 +1631,7 @@
 }
 
 /* 放不下时（见 fitSideTabs）：未选中的标签只显示图标与计数，选中的照常带文字 */
-.side-tabs.compact button:not(.active) {
+.side-tabs.compact button:where(:not(.active)) {
   flex: 0 0 auto;
 }
 
@@ -1676,7 +1677,6 @@
 }
 
 .side-tabs button.active .side-tab-count:not(.warning) {
-  background: var(--bg-hover);
   color: var(--text);
 }
 
@@ -1695,6 +1695,46 @@
 .side-tab-count.warning {
   background: var(--warning-soft);
   color: var(--warning);
+}
+
+/* 窗口按钮或抽屉关闭键占去大半行时，图标和计数上下排，避免数字挤进相邻标签。
+   高度只跟可用宽度变化，fitSideTabs 测量时切换 compact 不会再次触发 ResizeObserver。 */
+@container side-panel-heading (max-width: 232px) {
+  .side-tabs {
+    border-radius: var(--radius-xl);
+  }
+
+  .side-tabs::before,
+  .side-tabs button {
+    border-radius: var(--radius-lg);
+  }
+
+  .side-tabs button {
+    height: 40px;
+  }
+
+  .side-tabs.compact button {
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 1px;
+    padding-inline: 2px;
+  }
+
+  .side-tabs.compact button.active .side-tab-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+
+  .side-tabs.compact .side-tab-count {
+    padding-inline: 2px;
+    line-height: 14px;
+  }
+
+  .side-tabs.compact .side-tab-count:not(.warning) {
+    background: transparent;
+  }
 }
 
 .member-list,

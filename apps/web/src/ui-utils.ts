@@ -22,9 +22,9 @@ export function fitSideTabs(element: HTMLDivElement | null) {
   if (typeof ResizeObserver === "undefined" || typeof MutationObserver === "undefined") return;
   const resize = new ResizeObserver(fit);
   resize.observe(element);
-  // 切换标签、计数变化都会改变所需宽度
+  // 忽略标签栏自身的 class 变化，避免 fit 循环。插件标签增删时栏宽不变，也需要重新测量。
   const mutation = new MutationObserver((records) => {
-    if (records.some((record) => record.target !== element)) fit();
+    if (records.some((record) => record.target !== element || record.type === "childList")) fit();
   });
   mutation.observe(element, {
     subtree: true,
