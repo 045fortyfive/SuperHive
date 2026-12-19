@@ -18,7 +18,9 @@ Use to-dos for future work that has not started; keep work in progress, delivera
 
 ## Task state is not the same as agent online status
 
-A member being online only means a connection exists. It does not mean a task has started or succeeded. Every task dispatched by a mention shows its state under the message; click "Details" to see when it was received, its queue position, recent events, and reasons.
+Online means the agent is connected. To check a task, select **Details** below the message. The panel shows the original task, recent activity and anything waiting for you. Select **View question**, **View request** or **View reply** to go to the corresponding message.
+
+If the agent has sent only a heartbeat, the panel shows **Progress unknown**. Expand **Technical details** to see the invocation ID and the last update time.
 
 | State on the page     | What it means                                                                      | What you can do                                                                  |
 | --------------------- | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
