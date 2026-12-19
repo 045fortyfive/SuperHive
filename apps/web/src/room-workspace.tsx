@@ -32,7 +32,7 @@ import { WorkspacePanel, workspaceApi, type WorkspaceFocus } from "./workspace-p
 import { RefResolver, type RefTarget } from "./workspace-refs";
 import { reportTelemetryFeature } from "./telemetry";
 import { useMessageJump, useMessageWindow } from "./use-message-timeline";
-import { buildProgress } from "./progress";
+import { buildProgress, type ProgressPage } from "./progress";
 import { useMessageScroll } from "./use-message-scroll";
 import { useEarlierMessages } from "./use-earlier-messages";
 import {
@@ -185,7 +185,15 @@ export function useRoomWorkspace({
   );
   /* 右侧栏按房间记住：当前标签页、停靠的文件预览，切回来照旧（见 room-side-state） */
   const roomSide = useRoomSide(username, sourceRoomKey);
-  const setSidePanelTab = roomSide.setTab;
+  const [progressPage, setProgressPage] = useState<ProgressPage>("summary");
+  const setTab = roomSide.setTab;
+  const setSidePanelTab = useCallback(
+    (tab: SetStateAction<SidePanelTab>) => {
+      setProgressPage("summary");
+      setTab(tab);
+    },
+    [setTab],
+  );
   const setDockedPreview = roomSide.setPreview;
   /** 有新附件或撤回时加一，产物面板和入口角标据此刷新 */
   const [artifactsEpoch, setArtifactsEpoch] = useState(0);
@@ -573,6 +581,7 @@ export function useRoomWorkspace({
     () => todoApi(base, authToken, currentRoomId, username),
     [base, authToken, currentRoomId, username],
   );
+  const [recordTodoEpoch, setRecordTodoEpoch] = useState(0);
   const recordingTodoRef = useRef(new Set<string>());
   async function recordMessageTodo(message: ChatMessage) {
     if (recordingTodoRef.current.has(message.id)) return;
@@ -581,6 +590,9 @@ export function useRoomWorkspace({
       await todosApi.add(todoFromMessage(message));
       if (currentRoomIdRef.current === message.roomId) {
         setSidePanelTab("whiteboard");
+        setRecordTodoEpoch((epoch) => epoch + 1);
+        setProgressPage("todos");
+        setMembersCollapsed(false);
         setMobilePanel("members");
       }
     } catch (reason) {
@@ -723,6 +735,7 @@ export function useRoomWorkspace({
         nextSourceId,
       );
       scroll.restoreRoomScroll(cachedScroll);
+      setProgressPage("summary");
       setHighlightedMessageId(undefined);
       setPendingJumpId(undefined);
       setPendingNewMessages(0);
@@ -804,6 +817,8 @@ export function useRoomWorkspace({
     isLeadAgent,
     messageWindow,
     progressGroups,
+    progressPage,
+    setProgressPage,
     scroll,
     earlierMessages,
     plugins,
@@ -818,6 +833,7 @@ export function useRoomWorkspace({
     locateMessage,
     locateMessageFromMarkdown,
     todosApi,
+    recordTodoEpoch,
     recordMessageTodo,
     actions,
     agentTaskSummary,
@@ -1039,6 +1055,8 @@ export function RoomWorkspace({
     isLeadAgent,
     messageWindow,
     progressGroups,
+    progressPage,
+    setProgressPage,
     scroll,
     earlierMessages,
     plugins,
@@ -1052,6 +1070,7 @@ export function RoomWorkspace({
     locateMessage,
     locateMessageFromMarkdown,
     todosApi,
+    recordTodoEpoch,
     recordMessageTodo,
     actions,
     agentTaskSummary,
@@ -1321,7 +1340,13 @@ export function RoomWorkspace({
             key={currentRoomId}
             todos={[...room.todos.values()]}
             members={participants}
-            canManage={isOwner && connectionState === "online"}
+            recordTodoEpoch={recordTodoEpoch}
+            viewerId={
+              participants.find(
+                (member) => member.username.toLocaleLowerCase() === username.toLocaleLowerCase(),
+              )?.id
+            }
+            canManage={isOwner && !readOnly && connectionState === "online"}
             actions={todosApi}
             onLocate={(todo) => {
               if (todo.sourceMessageId && todo.sourceMessageSeq)
@@ -1367,6 +1392,8 @@ export function RoomWorkspace({
         panelWidths={panelWidths}
         previewDocked={previewDocked}
         progressGroups={progressGroups}
+        progressPage={progressPage}
+        setProgressPage={setProgressPage}
         removeWhiteboardEntry={removeWhiteboardEntry}
         resizePanel={resizePanel}
         collapsePanel={collapsePanel}

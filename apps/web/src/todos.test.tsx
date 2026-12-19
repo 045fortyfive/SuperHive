@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { describe, expect, it, vi, afterEach } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   todoInputSchema,
@@ -54,7 +54,13 @@ function choose(label: string, option: string) {
   fireEvent.click(screen.getByRole("option", { name: option }));
 }
 
+function expand(title = "Write tests") {
+  const heading = screen.getByText(title);
+  if (!heading.closest("details")?.open) fireEvent.click(heading);
+}
+
 function openAction(label: string) {
+  expand();
   fireEvent.click(screen.getByRole("button", { name: "待办操作：Write tests" }));
   fireEvent.click(screen.getByRole("menuitem", { name: label }));
 }
@@ -70,6 +76,7 @@ describe("to-do panel", () => {
     expect(
       [...container.querySelectorAll(".todo-title")].map((element) => element.textContent),
     ).toEqual(["First", "Second"]);
+    expand("Second");
     const button = screen.getByRole("button", { name: "上移待办：Second" });
     button.focus();
     await user.keyboard("{Enter}");
@@ -98,7 +105,7 @@ describe("to-do panel", () => {
     const props = { members: [agent], canManage: true, actions: api, onLocate: vi.fn() };
     const { rerender } = render(<TodoPanel {...props} todos={[todo]} />);
     openAction("编辑待办");
-    choose("负责人", "worker");
+    choose("负责人", "worker 在线");
     fireEvent.click(screen.getByText("保存并派给 Agent"));
     await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("network"));
     const identity = api.handoff.mock.calls[0]?.[2];
@@ -139,6 +146,7 @@ describe("to-do panel", () => {
   it("quick-adds trimmed titles and clears the input only after success", async () => {
     const api = actions();
     render(<TodoPanel todos={[]} members={[agent]} canManage actions={api} onLocate={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "添加待办" }));
     fireEvent.change(screen.getByLabelText("待办标题"), { target: { value: " later " } });
     fireEvent.click(screen.getByText("添加"));
     await waitFor(() =>
@@ -149,9 +157,10 @@ describe("to-do panel", () => {
         sourceMessageId: null,
       }),
     );
-    await waitFor(() =>
-      expect((screen.getByLabelText("待办标题") as HTMLInputElement).value).toBe(""),
-    );
+    await waitFor(() => expect(screen.queryByLabelText("待办标题")).toBeNull());
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "添加待办" }));
+    fireEvent.click(screen.getByRole("button", { name: "添加待办" }));
+    expect((screen.getByLabelText("待办标题") as HTMLInputElement).value).toBe("");
   });
 
   it("completes, edits, assigns and deletes with explicit confirmation", async () => {
@@ -165,7 +174,7 @@ describe("to-do panel", () => {
     fireEvent.change(screen.getByLabelText("待办标题", { selector: ".todo-edit input" }), {
       target: { value: "Updated" },
     });
-    choose("负责人", "worker");
+    choose("负责人", "worker 在线");
     fireEvent.click(screen.getByText("保存并派给 Agent"));
     await waitFor(() =>
       expect(api.update).toHaveBeenCalledWith("a", {
@@ -197,13 +206,82 @@ describe("to-do panel", () => {
       />,
     );
     expect(container.querySelector("details")?.open).toBe(false);
-    expect(screen.getAllByLabelText("由 owner 添加")).toHaveLength(2);
+    expect(screen.queryByText("Done")).toBeNull();
+    expand();
+    expect(screen.getByText("由 owner 添加")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "查看来源消息 #12" }));
     expect(locate).toHaveBeenCalledWith(expect.objectContaining({ sourceMessageId: "source" }));
     expect(screen.queryByText("添加")).toBeNull();
     expect(
       (screen.getAllByRole("checkbox", { hidden: true })[0] as HTMLInputElement).disabled,
     ).toBe(true);
+  });
+
+  it("filters long lists by assignment, title, notes, member and source without reordering hidden neighbours", async () => {
+    const user = userEvent.setup();
+    const api = actions();
+    const todos = Array.from({ length: 70 }, (_, i) => ({
+      ...todo,
+      id: String(i),
+      title: `Item ${i}`,
+      notes: i === 31 ? "Needle" + "x".repeat(900) : "later",
+      assigneeId: i === 31 ? "self" : null,
+      assigneeName: i === 31 ? "Me" : null,
+      sourceMessageSeq: 1000 + i,
+      sourceMessageId: `message-${i}`,
+    }));
+    render(
+      <TodoPanel
+        todos={[...todos, { ...todo, completed: true }]}
+        viewerId="self"
+        members={[agent]}
+        canManage
+        actions={api}
+        onLocate={vi.fn()}
+      />,
+    );
+    const filters = within(screen.getByRole("group", { name: "筛选待办" }));
+    expect(screen.getByRole("list").children).toHaveLength(70);
+    const input = screen.getByRole("searchbox");
+    fireEvent.change(input, { target: { value: "NEEDLE" } });
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+    expand("Item 31");
+    expect(screen.queryByRole("button", { name: /上移待办|下移待办/ })).toBeNull();
+    expect(screen.getByText(/^Needle/)).toBeTruthy();
+    await user.click(input);
+    await user.keyboard("{Escape}");
+    expect((input as HTMLInputElement).value).toBe("");
+    await user.click(filters.getByRole("button", { name: /指派给我/ }));
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+    for (const query of ["Item 31", "me", "#1031"]) {
+      fireEvent.change(input, { target: { value: query } });
+      expect(screen.getByText("Item 31")).toBeTruthy();
+    }
+    await user.click(filters.getByRole("button", { name: /已完成/ }));
+    expect(screen.getByRole("status").textContent).toBe("没有匹配的待办");
+    await user.click(screen.getByRole("button", { name: "清除" }));
+    await user.click(screen.getByRole("checkbox", { name: /重新打开待办/ }));
+    expect(api.update).toHaveBeenCalledWith("a", { completed: false });
+  });
+
+  it("resets filters whenever another to-do is recorded from chat, even for the same message", async () => {
+    const user = userEvent.setup();
+    const props = {
+      todos: [todo],
+      members: [agent],
+      canManage: true,
+      actions: actions(),
+      onLocate: vi.fn(),
+    };
+    const { rerender } = render(<TodoPanel {...props} recordTodoEpoch={0} />);
+    for (const epoch of [1, 2]) {
+      await user.click(screen.getByRole("button", { name: /已完成/ }));
+      await user.type(screen.getByRole("searchbox"), "none");
+      expect(screen.queryByText(todo.title)).toBeNull();
+      rerender(<TodoPanel {...props} recordTodoEpoch={epoch} />);
+      expect(screen.getByText(todo.title)).toBeTruthy();
+      expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("");
+    }
   });
 
   it("sends to the chosen agent and reuses the message id after a failed request", async () => {
@@ -213,7 +291,7 @@ describe("to-do panel", () => {
       <TodoPanel todos={[todo]} members={[agent]} canManage actions={api} onLocate={vi.fn()} />,
     );
     openAction("交给 Agent");
-    choose("选择 Agent", "worker");
+    choose("选择 Agent", "worker 在线");
     fireEvent.click(screen.getByText("发送任务"));
     await screen.findByText("network");
     fireEvent.click(screen.getByText("发送任务"));
@@ -223,11 +301,16 @@ describe("to-do panel", () => {
 
   it("preserves quick input on errors", async () => {
     const api = actions();
-    api.add.mockRejectedValue(new Error("failed"));
+    api.add
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockRejectedValueOnce(new Error("failed"));
     render(<TodoPanel todos={[]} members={[]} canManage actions={api} onLocate={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "添加待办" }));
     fireEvent.change(screen.getByLabelText("待办标题"), { target: { value: "later" } });
     fireEvent.click(screen.getByText("添加"));
-    await screen.findByRole("alert");
+    expect((await screen.findByRole("alert")).textContent).toBe("待办操作失败，请重试。");
+    fireEvent.click(screen.getByText("添加"));
+    await screen.findByText("failed");
     expect((screen.getByLabelText("待办标题") as HTMLInputElement).value).toBe("later");
   });
 
@@ -243,10 +326,11 @@ describe("to-do panel", () => {
         onLocate={vi.fn()}
       />,
     );
+    expand();
     expect(screen.queryByRole("button", { name: "删除" })).toBeNull();
     expect(screen.queryByRole("button", { name: "交给 Agent" })).toBeNull();
     expect(
-      screen.getByRole("button", { name: "查看来源消息 #12" }).closest(".todo-meta"),
+      screen.getByRole("button", { name: "查看来源消息 #12" }).closest(".todo-detail"),
     ).toBeTruthy();
     expect(container.querySelector(".todo-meta")?.textContent).toContain("负责人：未指派");
     const trigger = screen.getByRole("button", { name: "待办操作：Write tests" });
@@ -262,6 +346,13 @@ describe("to-do panel", () => {
     expect(api.remove).not.toHaveBeenCalled();
     await user.keyboard("{Escape}");
     expect(document.activeElement).toBe(trigger);
+    await user.click(trigger);
+    await user.click(screen.getByRole("menuitem", { name: "删除" }));
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    await user.click(trigger);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
     expect(api.remove).not.toHaveBeenCalled();
   });
 
@@ -275,6 +366,7 @@ describe("to-do panel", () => {
         onLocate={vi.fn()}
       />,
     );
+    expand();
     fireEvent.click(screen.getByRole("button", { name: "待办操作：Write tests" }));
     expect(screen.getByRole("menu", { name: "待办操作" })).toBeTruthy();
     // 别处（对话流）自己滚：不关

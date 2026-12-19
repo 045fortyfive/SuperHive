@@ -128,7 +128,7 @@ async function openAgentBoard(
   user: ReturnType<typeof userEvent.setup>,
   panel: HTMLElement,
 ): Promise<HTMLElement> {
-  await user.click(within(panel).getByText("Agent 白板（原文）"));
+  await user.click(within(panel).getByRole("button", { name: "Agent 白板（原文）" }));
   return panel.querySelector<HTMLElement>(".progress-board-body")!;
 }
 
@@ -816,11 +816,12 @@ describe("App mention autocomplete", () => {
     ).toEqual(["side-tab-members", "side-tab-whiteboard", "side-tab-plugins"]);
     const progressTab = within(sideTabs).getByRole("tab", { name: /进展/ });
     await user.click(progressTab);
-    expect(screen.getByText(todo.title)).toBeTruthy();
+    expect(screen.queryByText(todo.title)).toBeNull();
     await user.keyboard("{ArrowRight}");
     expect(tab.getAttribute("aria-selected")).toBe("true");
     await user.keyboard("{ArrowLeft}");
     expect(progressTab.getAttribute("aria-selected")).toBe("true");
+    await user.click(screen.getByRole("button", { name: /待办清单/ }));
     expect(screen.getByText(todo.title)).toBeTruthy();
     act(() =>
       socket.serverEvent({
@@ -853,7 +854,9 @@ describe("App mention autocomplete", () => {
     expect(document.querySelector("iframe.plugin-frame")).toBeNull();
     expect(screen.getByRole("tab", { name: /成员/ }).getAttribute("aria-selected")).toBe("true");
     await user.click(progressTab);
+    await user.click(screen.getByRole("button", { name: /待办清单/ }));
     expect(screen.getByText("Updated while plugins are enabled")).toBeTruthy();
+    progressTab.focus();
     await user.keyboard("{ArrowRight}");
     expect(screen.getByRole("tab", { name: /成员/ }).getAttribute("aria-selected")).toBe("true");
   });
@@ -5706,10 +5709,11 @@ describe("App mention autocomplete", () => {
     );
     const tab = screen.getByRole("tab", { name: /进展/ });
     expect(document.querySelector("#side-tab-todos")).toBeNull();
-    expect(within(tab).getByLabelText("未完成待办 1 件 · 需要你处理 1 件")).toBeTruthy();
-    expect(tab.textContent).toBe("进展2");
+    expect(within(tab).getByLabelText("需要你处理 1 件")).toBeTruthy();
+    expect(tab.textContent).toBe("进展1");
     await user.click(tab);
-    expect(screen.getByText("Do later")).toBeTruthy();
+    expect(screen.queryByText("Do later")).toBeNull();
+    expect(screen.getByRole("button", { name: /待办清单/ }).textContent).toContain("1");
     await user.keyboard("{ArrowLeft}");
     expect(screen.getByRole("tab", { name: /成员/ }).getAttribute("aria-selected")).toBe("true");
     await user.keyboard("{ArrowRight}");
@@ -5721,7 +5725,9 @@ describe("App mention autocomplete", () => {
       }),
     );
     expect(tab.textContent).toBe("进展1");
-    expect(screen.getByText("已完成 (1)")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /待办清单/ }).textContent).toContain("0");
+    await user.click(screen.getByRole("button", { name: /待办清单/ }));
+    expect(screen.getByRole("button", { name: /已完成/ }).textContent).toContain("1");
     act(() =>
       socket.serverEvent({
         type: "invocation.updated",
@@ -5825,14 +5831,14 @@ describe("App mention autocomplete", () => {
     expect(
       within(progress)
         .getAllByRole("heading")
-        .slice(0, 5)
         .map((heading) => heading.textContent),
-    ).toEqual(["需要你处理", "待办", "进行中1", "已就绪1", "里程碑"]);
-    expect(within(progress).getByText("做完待验收")).toBeTruthy();
-    expect(within(progress).getByText("卡住了")).toBeTruthy();
+    ).toEqual(["最近进展", "受阻1", "最新结果1"]);
+    expect(within(progress).getByText("已就绪")).toBeTruthy();
+    expect(within(progress).getByText("受阻")).toBeTruthy();
     // 任务目录登记只在原文里
-    expect(within(progress).getAllByText("Directory reservation")).toHaveLength(1);
+    expect(within(progress).queryByText("Directory reservation")).toBeNull();
     const board = await openAgentBoard(user, panel);
+    expect(within(board).getAllByText("Directory reservation")).toHaveLength(1);
     const headings = within(board)
       .getAllByRole("heading")
       .map((heading) => heading.textContent);
@@ -5913,7 +5919,8 @@ describe("App mention autocomplete", () => {
     });
     expect(within(board).getByText("白板还是空的")).toBeTruthy();
     expect(within(board).getByText("hive_board_update")).toBeTruthy();
-    expect(within(progress).getByText("没有要你处理的事")).toBeTruthy();
+    await user.click(within(progress).getByRole("button", { name: "返回进展" }));
+    expect(within(progress).getByText("这个房间还没有进展")).toBeTruthy();
   });
 
   it("does not let a stale history response resurrect deleted items or overwrite a restore", async () => {

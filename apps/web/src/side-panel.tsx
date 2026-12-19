@@ -9,6 +9,7 @@ import { Tooltip } from "./tooltip";
 import { customPersona } from "./persona";
 import {
   ProgressPanel,
+  type ProgressPage,
   type ProgressGroup,
   type ProgressItem,
   type ProgressTarget,
@@ -76,6 +77,8 @@ export function SidePanel({
   panelWidths,
   previewDocked,
   progressGroups,
+  progressPage,
+  setProgressPage,
   removeWhiteboardEntry,
   resizePanel,
   collapsePanel,
@@ -147,6 +150,8 @@ export function SidePanel({
   panelWidths: { rooms: number; members: number; preview: number };
   previewDocked: boolean;
   progressGroups: Record<ProgressGroup, ProgressItem[]>;
+  progressPage: ProgressPage;
+  setProgressPage: (page: ProgressPage) => void;
   removeWhiteboardEntry: (entry: WhiteboardEntry) => void;
   resizePanel: (panel: ResizablePanel, width: number) => void;
   /** 分隔线拖过头松手：收起成员栏（同顶栏「隐藏成员与白板」），宽度放回拖动前的。停靠的预览栏不收 */
@@ -179,11 +184,8 @@ export function SidePanel({
   );
   // 每种运行时的模型列表：成员副标题把模型 id 换成名称，设置是「运行时默认」时找出默认的那个
   const runtimeModels = useRuntimeModels(local.canManage ? local.agents : [], local.models);
-  const progressCount = todoCount + progressGroups.attention.length;
-  const progressHint = t("未完成待办 {0} 件 · 需要你处理 {1} 件", {
-    0: todoCount,
-    1: progressGroups.attention.length,
-  });
+  const progressCount = progressGroups.attention.length;
+  const progressHint = progressCount ? t("需要你处理 {0} 件", { 0: progressCount }) : t("进展");
   const reconnectHint = (participant: Participant) =>
     offlineReconnectHint(participant, { isOwner, local, localAgentNames, isRemovedMember });
   // 只按状态分组，组内沿用成员顺序，不随计时和进度更新重排。
@@ -293,10 +295,7 @@ export function SidePanel({
                   <Icon name="board" size={15} />
                   <span className="side-tab-label">{t("进展")}</span>
                   {progressCount > 0 && (
-                    <span
-                      className={`side-tab-count${progressGroups.attention.length ? " warning" : ""}`}
-                      aria-label={progressHint}
-                    >
+                    <span className="side-tab-count warning" aria-label={progressHint}>
                       {progressCount}
                     </span>
                   )}
@@ -339,22 +338,24 @@ export function SidePanel({
             </div>
           ) : sidePanelTab === "whiteboard" ? (
             <div
-              className="whiteboard-scroll"
+              className="progress-panel"
               role="tabpanel"
               id="side-panel-whiteboard"
               aria-labelledby="side-tab-whiteboard"
-              tabIndex={0}
             >
               <ProgressPanel
                 key={currentRoomId}
                 groups={progressGroups}
+                page={progressPage}
+                onPageChange={setProgressPage}
+                todoCount={todoCount}
                 onLocate={locateProgress}
                 {...(openProgressOverview ? { onOpenOverview: openProgressOverview } : {})}
                 todos={todoPanel}
                 board={
                   <WhiteboardPanel
                     entries={whiteboard}
-                    canManage={isOwner}
+                    canManage={isOwner && !readOnly}
                     onRemove={removeWhiteboardEntry}
                     onArchive={changeWhiteboardArchive}
                     loadHistory={loadWhiteboardHistory}

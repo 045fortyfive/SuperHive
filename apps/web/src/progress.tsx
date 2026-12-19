@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   isTaskDirectoryEntry,
   type ChatMessage,
@@ -18,18 +18,17 @@ import {
   type AttentionKind,
 } from "./attention";
 import { t } from "./i18n";
+import { plainPreview } from "./activity";
 import { formatRelativeTime } from "./whiteboard";
 import { Tooltip } from "./tooltip";
-import { Button } from "./button";
+import { Button, IconButton } from "./button";
+import { Input } from "./input";
 import { Pressable } from "./pressable";
-import { Disclosure } from "./disclosure";
+import { Icon, type IconName } from "./app-icons";
 
-/**
- * 「进展」：右侧栏给人看的那一面。白板原文是 Agent 之间的协作记录（提交号、测试数、目录），
- * 这里只挑人关心的三件事，每条一句话：等你处理、在做、最近完成；点一条跳回聊天里对应的那段。
- */
-
-export type ProgressGroup = "attention" | "doing" | "ready" | "done";
+/** 「进展」里优先展示能采取行动的事项、受阻的原因和最近变化。待办和白板原文在页内打开。 */
+export type ProgressPage = "summary" | "todos" | "board";
+export type ProgressGroup = "attention" | "blocked" | "doing" | "results";
 
 /** 跳回聊天的位置：有消息 ID 按 ID 找，只知道序号（摘要里写的 #1234）按序号找 */
 export type ProgressTarget = { messageId?: string; messageSeq?: number; invocation?: Invocation };
@@ -45,7 +44,7 @@ export type ProgressItem = {
   at: string;
   badge?: { label: string; tone: "warning" | "accent" | "success" | "muted" };
   target?: ProgressTarget;
-  /** 「在做」里超过 1 天没更新：多半已经没人在做，标灰、排最后、不计数 */
+  /** 超过一天没更新的工作降级展示，仍保留原始状态和来源。 */
   stale?: boolean;
 };
 
@@ -99,7 +98,7 @@ function questionText(question: ChatMessage): string {
 
 const humanKinds: AttentionKind[] = ["question", "approval", "decide"];
 
-/** mine：这件事等的是我（房主，或 concernsMe）；不是我的放在「在做」里，说法也不写「等你」 */
+/** 其他人的待答问题仍可从进行中跳回来源，写明在等谁。 */
 function attentionTitle(
   kind: AttentionKind,
   invocation: Invocation,
@@ -144,19 +143,51 @@ export function buildProgress({
   entries: Iterable<WhiteboardEntry>;
   invocations: Iterable<Invocation>;
   messages: readonly ChatMessage[];
-  /**
-   * 谁在看：访客、成员看到别人的待处理（等别人回答、等房主放行）时放进「在做」、写明在等谁，
-   * 「需要你处理」只留和自己有关的；不传按房主算（全放「需要你处理」、说「等你」）
-   */
+  /** 只统计需要本人处理的调用。旧调用没有传入查看人时保留全部待处理。 */
   viewer?: { username: string; isOwner: boolean };
   now?: number;
 }): Record<ProgressGroup, ProgressItem[]> {
   const groups: Record<ProgressGroup, ProgressItem[]> = {
     attention: [],
     doing: [],
-    ready: [],
-    done: [],
+    blocked: [],
+    results: [],
   };
+  // 一条白板事项可多次更新。同一触发消息可能分给多个 Agent，只按明确的成员和消息 ID 关联。
+  const latest = new Map<string, WhiteboardEntry>();
+  for (const entry of entries) {
+    if (entry.roomId !== roomId || isTaskDirectoryEntry(entry)) continue;
+    const previous = latest.get(entry.key);
+    if (!previous || entry.updatedAt >= previous.updatedAt) latest.set(entry.key, entry);
+  }
+  const reported = new Set<string>();
+  for (const entry of latest.values()) {
+    if (entry.archivedAt) continue;
+    const stale = entry.slot !== "milestone" && now - Date.parse(entry.updatedAt) > STALE_AFTER_MS;
+    const group =
+      entry.slot === "blocked" ? "blocked" : entry.slot === "in_progress" ? "doing" : "results";
+    if (entry.messageId && !stale && group !== "results")
+      reported.add(`${entry.authorId}:${entry.messageId}`);
+    groups[group].push({
+      id: entry.id,
+      group,
+      title: progressHeadline(entry.summary),
+      detail: entry.summary,
+      who: entry.authorName,
+      at: entry.updatedAt,
+      target: entryTarget(entry, messages),
+      ...(stale ? { stale } : {}),
+      ...(group === "results"
+        ? {
+            badge: {
+              label:
+                entry.slot === "ready" ? t("已就绪") : entry.mergedAt ? t("已合入") : t("里程碑"),
+              tone: "success" as const,
+            },
+          }
+        : {}),
+    });
+  }
   for (const invocation of invocations) {
     if (invocation.roomId !== roomId) continue;
     const kind = attentionKind(invocation);
@@ -165,18 +196,37 @@ export function buildProgress({
         !invocation.messageRecalled &&
         ["queued", "running", "cancelling"].includes(invocation.status)
       ) {
+        // 已有具体进展时省掉重复的「正在处理」，排队、停止、等待回答仍保留自己的操作和定位。
+        if (
+          invocation.status === "running" &&
+          reported.has(`${invocation.agentId}:${invocation.messageId}`)
+        )
+          continue;
+        const trigger = messages.find(
+          (message) => message.id === invocation.messageId && !message.deletedAt,
+        );
+        const task = trigger && plainPreview(trigger.content).trim();
+        const state =
+          invocation.status === "queued"
+            ? t("排队中")
+            : invocation.status === "cancelling"
+              ? t("停止中")
+              : t("处理中");
         groups.doing.push({
           id: `invocation:${invocation.id}`,
           group: "doing",
-          title: t(
-            invocation.status === "queued"
-              ? "{0} 的任务正在排队"
-              : invocation.status === "cancelling"
-                ? "{0} 的任务正在停止"
-                : "{0} 正在处理",
-            { 0: invocation.agentName },
-          ),
-          detail: invocation.detail ?? "",
+          ...(task ? { badge: { label: state, tone: "accent" as const } } : {}),
+          title: task
+            ? progressHeadline(task)
+            : t(
+                invocation.status === "queued"
+                  ? "{0} 的任务正在排队"
+                  : invocation.status === "cancelling"
+                    ? "{0} 的任务正在停止"
+                    : "{0} 正在处理",
+                { 0: invocation.agentName },
+              ),
+          detail: task || invocation.detail || "",
           who: invocation.agentName,
           at: invocation.updatedAt,
           target: { messageId: invocation.messageId, invocation },
@@ -185,11 +235,11 @@ export function buildProgress({
       continue;
     }
     const question = kind === "question" ? questionOf(invocation, messages) : undefined;
-    const awaits: AnswerAwaits = viewer ? answerAwaits(invocation, viewer) : { me: true };
-    // 「需要你处理」和侧栏同一个口径：房主是整个房间的；访客、成员只放和自己有关的（concernsMe），
-    // 别人的照样列出来，放在「在做」里、写明在等谁，不算进右侧栏标签上的数
-    const mine = !viewer || viewer.isOwner || concernsMe(invocation, viewer, kind);
-    // 标签按在等谁说，和对话流里那一行一致
+    // 访客的放行和中断决定仍归房主。指定其他成员回答的问题保留入口，不计入本人的角标。
+    const mine = !viewer || concernsMe(invocation, viewer, kind);
+    const awaits: AnswerAwaits = mine
+      ? { me: true }
+      : answerAwaits(invocation, { username: viewer.username });
     const label = attentionBadge(kind, awaits, mine);
     const target = attentionTarget(invocation, messages, kind);
     // 等你回答：标上提问序号，点了直接跳到那条提问（没载入也按记下的 seq 补拉）
@@ -211,59 +261,16 @@ export function buildProgress({
       target,
     });
   }
-  for (const entry of entries) {
-    if (entry.archivedAt || isTaskDirectoryEntry(entry)) continue;
-    const base = {
-      id: entry.id,
-      title: progressHeadline(entry.summary),
-      detail: entry.summary,
-      who: entry.authorName,
-      at: entry.updatedAt,
-      target: entryTarget(entry, messages),
-    };
-    const stale = now - Date.parse(entry.updatedAt) > STALE_AFTER_MS;
-    switch (entry.slot) {
-      // 白板阻塞多半卡在外部或别的 Agent，不一定在等人：留在「在做」里标出来，真要人拍板的 Agent 会提问
-      case "blocked":
-        groups.doing.push({
-          ...base,
-          group: "doing",
-          badge: { label: t("卡住了"), tone: "warning" },
-          ...(stale ? { stale } : {}),
-        });
-        break;
-      case "in_progress":
-        groups.doing.push({ ...base, group: "doing", ...(stale ? { stale } : {}) });
-        break;
-      case "ready":
-        groups.ready.push({
-          ...base,
-          group: "ready",
-          badge: { label: t("做完待验收"), tone: "success" },
-          ...(stale ? { stale } : {}),
-        });
-        break;
-      case "milestone":
-        groups.done.push({
-          ...base,
-          group: "done",
-          ...(entry.mergedAt ? { badge: { label: t("已合入"), tone: "muted" as const } } : {}),
-        });
-        break;
-    }
-  }
-  // 等你处理：等得最久的在前；在做、最近完成：最近有动静的在前，在做里过期的统一排最后
+  // 待处理先看等得最久的。其余先看最近的，长时间没更新的工作排在最后。
   groups.attention.sort((a, b) => a.at.localeCompare(b.at));
-  groups.doing.sort((a, b) => Number(!!a.stale) - Number(!!b.stale) || b.at.localeCompare(a.at));
-  groups.ready.sort(
-    (first, second) =>
-      Number(!!first.stale) - Number(!!second.stale) || second.at.localeCompare(first.at),
-  );
-  groups.done.sort((a, b) => b.at.localeCompare(a.at));
+  for (const items of [groups.blocked, groups.doing]) {
+    items.sort((a, b) => Number(!!a.stale) - Number(!!b.stale) || b.at.localeCompare(a.at));
+  }
+  groups.results.sort((a, b) => b.at.localeCompare(a.at));
   return groups;
 }
 
-const DONE_PREVIEW = 8;
+type Locate = (target: ProgressTarget) => void;
 
 function ProgressRow({
   item,
@@ -272,171 +279,317 @@ function ProgressRow({
 }: {
   item: ProgressItem;
   now: number;
-  onLocate: (target: ProgressTarget) => void;
+  onLocate: Locate;
 }) {
-  const staleHint = item.stale ? t("超过 1 天没有更新，可能已经没人在做") : "";
-  const detail = [item.detail, staleHint].filter(Boolean).join("\n\n");
+  const { target, badge } = item;
+  const detail = [
+    item.detail,
+    item.stale && t("超过 1 天没有更新"),
+    target && t("点击跳到聊天里的这段"),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
   const body = (
     <>
       <span className="progress-title">{item.title}</span>
       <span className="progress-meta">
-        {item.badge && (
-          <span className={`progress-badge ${item.badge.tone}`}>{item.badge.label}</span>
-        )}
-        <span className="progress-who">{item.who}</span>
+        {badge && <span className={`progress-badge ${badge.tone}`}>{badge.label}</span>}
+        <Tooltip content={item.who} overflowOnly>
+          <span className="progress-who">{item.who}</span>
+        </Tooltip>
         <Tooltip content={new Date(item.at).toLocaleString()}>
           <time dateTime={item.at}>
             {item.stale
               ? t("{0} 天没更新", {
-                  0: Math.max(1, Math.floor((now - Date.parse(item.at)) / 86_400_000)),
+                  0: Math.max(1, Math.floor((now - Date.parse(item.at)) / STALE_AFTER_MS)),
                 })
               : formatRelativeTime(item.at, now)}
           </time>
         </Tooltip>
+        {target && (
+          <span className="progress-source">
+            {item.group === "attention"
+              ? target.invocation?.status === "waiting_human"
+                ? t("去回答")
+                : t("去处理")
+              : target.messageSeq
+                ? `#${target.messageSeq}`
+                : t("查看消息")}
+            <Icon name="external" size={12} />
+          </span>
+        )}
       </span>
     </>
   );
-  const target = item.target;
   return (
-    <li className={`progress-item ${item.group}`} data-stale={item.stale || undefined}>
-      {target ? (
-        <Tooltip content={detail ? `${detail}\n\n${t("点击跳到聊天里的这段")}` : undefined}>
+    <li className="progress-item" data-stale={item.stale || undefined}>
+      <Tooltip content={detail || undefined}>
+        {target ? (
           <Pressable className="progress-row" onClick={() => onLocate(target)}>
             {body}
           </Pressable>
-        </Tooltip>
-      ) : (
-        <Tooltip content={detail || undefined}>
+        ) : (
           <div className="progress-row">{body}</div>
-        </Tooltip>
-      )}
+        )}
+      </Tooltip>
     </li>
+  );
+}
+
+function ProgressSection({
+  group,
+  label,
+  icon,
+  items,
+  limit,
+  now,
+  onLocate,
+}: {
+  group: ProgressGroup;
+  label: string;
+  icon: IconName;
+  items: ProgressItem[];
+  limit: number;
+  now: number;
+  onLocate: Locate;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [query, setQuery] = useState("");
+  const section = useRef<HTMLElement>(null);
+  if (!items.length) return null;
+  function search(value: string) {
+    setQuery(value);
+    // 在长分组中途筛选时把首条匹配项带回吸顶搜索框下方，只滚动进展列表。
+    const group = section.current;
+    const feed = group?.parentElement;
+    if (group && feed) {
+      const offset = group.getBoundingClientRect().top - feed.getBoundingClientRect().top;
+      if (offset < 0) feed.scrollTop += offset;
+    }
+  }
+  const count = group === "doing" ? activeCount(items) : items.length;
+  const preview = Math.min(limit, count || 1);
+  const headingId = `progress-${group}`;
+  const searchable = expanded && items.length > 8;
+  const needle = searchable ? query.trim().toLocaleLowerCase() : "";
+  const visible = !expanded
+    ? items.slice(0, preview)
+    : !needle
+      ? items
+      : items.filter((item) =>
+          [
+            item.title,
+            item.detail,
+            item.who,
+            item.badge?.label,
+            item.target?.messageSeq && `#${item.target.messageSeq}`,
+          ].some((part) => part && part.toLocaleLowerCase().includes(needle)),
+        );
+  return (
+    <section ref={section} className={`progress-section ${group}`} aria-labelledby={headingId}>
+      <div className="progress-section-tools">
+        <div className="progress-heading">
+          <h3 id={headingId}>
+            <Icon name={icon} size={15} />
+            {label}
+            {count > 0 && <span className="progress-count">{count}</span>}
+          </h3>
+          {items.length > preview && (
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-label={expanded ? t("收起") : t("显示全部 {0} 条", { 0: items.length })}
+              aria-expanded={expanded}
+              aria-controls={`${headingId}-list`}
+              onClick={() => {
+                setExpanded(!expanded);
+                search("");
+              }}
+            >
+              {expanded ? t("收起") : t("展开")}
+            </Button>
+          )}
+        </div>
+        {searchable && (
+          <Input
+            size="sm"
+            type="search"
+            aria-label={t("搜索{0}", { 0: label })}
+            placeholder={t("搜索{0}", { 0: label })}
+            value={query}
+            onClear={() => search("")}
+            onChange={(event) => search(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape" || !query || event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              event.stopPropagation();
+              search("");
+            }}
+            prefix={<Icon name="search" size={14} />}
+          />
+        )}
+      </div>
+      {!visible.length && (
+        <p role="status" className="progress-empty">
+          {t("没有匹配的进展")}
+        </p>
+      )}
+      <ul id={`${headingId}-list`}>
+        {visible.map((item) => (
+          <ProgressRow key={item.id} item={item} now={now} onLocate={onLocate} />
+        ))}
+      </ul>
+    </section>
   );
 }
 
 export function ProgressPanel({
   groups,
+  page,
+  onPageChange,
   onLocate,
   onOpenOverview,
   board,
   todos,
+  todoCount,
 }: {
   groups: Record<ProgressGroup, ProgressItem[]>;
-  onLocate: (target: ProgressTarget) => void;
-  /** 顶上的「所有房间」：打开所有房间的「进展」看板大面板（预选当前房间） */
+  page: ProgressPage;
+  onPageChange: (page: ProgressPage) => void;
+  onLocate: Locate;
   onOpenOverview?: (trigger: HTMLElement) => void;
-  /** 折叠在最下面的 Agent 白板原文 */
   board: ReactNode;
-  todos?: ReactNode;
+  todos: ReactNode;
+  todoCount: number;
 }) {
   const [now, setNow] = useState(() => Date.now());
-  const [showAllDone, setShowAllDone] = useState(false);
+  const todoButton = useRef<HTMLButtonElement>(null);
+  const boardButton = useRef<HTMLButtonElement>(null);
+  const back = useRef<HTMLButtonElement>(null);
+  const previous = useRef<ProgressPage>("summary");
+  useLayoutEffect(() => {
+    const from = previous.current;
+    previous.current = page;
+    if (from === page) return;
+    const focus = page !== "summary" ? back : from === "todos" ? todoButton : boardButton;
+    focus.current?.focus({ preventScroll: true });
+  }, [page]);
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 30_000);
     return () => window.clearInterval(timer);
   }, []);
-  const sections: Array<{ group: ProgressGroup; label: string; empty: string }> = [
-    { group: "attention", label: t("需要你处理"), empty: t("没有要你处理的事") },
-    { group: "doing", label: t("进行中"), empty: t("现在没有进行中的工作") },
-    { group: "ready", label: t("已就绪"), empty: t("还没有待验收的工作") },
-    { group: "done", label: t("里程碑"), empty: t("最近几天没有完成的事") },
+  // 短窗口给三组各留一个位置，避免小屏在多个受阻事项之后完全看不到结果。
+  const [short, setShort] = useState(false);
+  useLayoutEffect(() => {
+    const media = window.matchMedia?.("(max-height: 740px)");
+    if (!media) return;
+    const sync = () => setShort(media.matches);
+    sync();
+    media.addEventListener?.("change", sync);
+    return () => media.removeEventListener?.("change", sync);
+  }, []);
+  const sections: Array<{ group: ProgressGroup; label: string; icon: IconName; limit: number }> = [
+    { group: "attention", label: t("需要你处理"), icon: "message", limit: 1 },
+    { group: "blocked", label: t("受阻"), icon: "alert", limit: short ? 1 : 2 },
+    {
+      group: "doing",
+      label: t("进行中"),
+      icon: "activity",
+      limit: short ? (groups.attention.length ? 1 : 2) : 3,
+    },
+    { group: "results", label: t("最新结果"), icon: "check", limit: 3 },
   ];
   return (
-    <div className="progress">
-      {onOpenOverview && (
+    <>
+      {/* 保留摘要列表的展开状态和滚动位置。只有进入子页时才挂载待办或白板原文。 */}
+      <div className="progress" hidden={page !== "summary"}>
         <div className="progress-toolbar">
-          <Tooltip content={t("看所有房间的阻塞、进行中和里程碑")}>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="progress-overview-link"
-              aria-haspopup="dialog"
-              onClick={(event) => onOpenOverview(event.currentTarget)}
-            >
-              <span>{t("所有房间")}</span>
-              <svg
-                width="12"
-                height="12"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
+          <h2>{t("最近进展")}</h2>
+          {onOpenOverview && (
+            <Tooltip content={t("看所有房间的阻塞、进行中和里程碑")}>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="progress-overview-link"
+                aria-haspopup="dialog"
+                onClick={(event) => onOpenOverview(event.currentTarget)}
               >
-                <path d="M7 17 17 7M9 7h8v8" />
-              </svg>
+                {t("所有房间")}
+                <Icon name="external" size={13} />
+              </Button>
+            </Tooltip>
+          )}
+        </div>
+        <div className="progress-feed">
+          {sections.map((section) => (
+            <ProgressSection
+              key={section.group}
+              {...section}
+              items={groups[section.group]}
+              now={now}
+              onLocate={onLocate}
+            />
+          ))}
+          {sections.every(({ group }) => !groups[group].length) && (
+            <p className="progress-empty">{t("这个房间还没有进展")}</p>
+          )}
+        </div>
+        <div className="progress-footer">
+          <Button ref={todoButton} variant="ghost" onClick={() => onPageChange("todos")}>
+            <Icon name="board" size={16} />
+            <strong>{t("待办清单")}</strong>
+            <span className="progress-count">{todoCount}</span>
+            <Icon name="arrow-right" size={14} />
+          </Button>
+          <Tooltip content={t("Agent 协作用的原始记录")}>
+            <Button
+              ref={boardButton}
+              variant="ghost"
+              size="md"
+              aria-label={t("Agent 白板（原文）")}
+              onClick={() => onPageChange("board")}
+            >
+              {t("Agent 白板")}
             </Button>
           </Tooltip>
         </div>
+      </div>
+      {page !== "summary" && (
+        <div
+          className="progress-subpage"
+          onMouseDown={(event) => {
+            // 触屏点空白处收起下拉后，浏览器补发的 mousedown 会再次移走刚还给按钮的焦点。
+            const trigger = event.currentTarget.querySelector<HTMLButtonElement>(
+              "button[aria-haspopup]:focus",
+            );
+            if (!trigger) return;
+            requestAnimationFrame(() => {
+              if (trigger.isConnected && document.activeElement === document.body)
+                trigger.focus({ preventScroll: true });
+            });
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing)
+              return;
+            event.preventDefault();
+            event.stopPropagation();
+            onPageChange("summary");
+          }}
+        >
+          <div className="progress-toolbar">
+            <IconButton ref={back} label={t("返回进展")} onClick={() => onPageChange("summary")}>
+              <Icon name="arrow-left" />
+            </IconButton>
+            <h2>{page === "todos" ? t("待办清单") : t("Agent 白板（原文）")}</h2>
+            {page === "todos" && <span className="progress-count">{todoCount}</span>}
+          </div>
+          {page === "todos" ? (
+            todos
+          ) : (
+            <div className="whiteboard-scroll progress-board-body">{board}</div>
+          )}
+        </div>
       )}
-      {sections.map(({ group, label, empty }) => {
-        const items = groups[group];
-        const visible = group === "done" && !showAllDone ? items.slice(0, DONE_PREVIEW) : items;
-        const count = activeCount(items);
-        const headingId = `progress-${group}`;
-        return (
-          <Fragment key={group}>
-            <section
-              className={`progress-section ${group}`}
-              aria-labelledby={headingId}
-              data-empty={items.length === 0 || undefined}
-            >
-              <h3 id={headingId}>
-                <span className="progress-dot" aria-hidden="true" />
-                {label}
-                {count > 0 && <span className="progress-count">{count}</span>}
-              </h3>
-              {items.length === 0 ? (
-                <p className="progress-empty">{empty}</p>
-              ) : (
-                <ul>
-                  {visible.map((item) => (
-                    <ProgressRow key={item.id} item={item} now={now} onLocate={onLocate} />
-                  ))}
-                </ul>
-              )}
-              {group === "done" && items.length > DONE_PREVIEW && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="progress-more"
-                  onClick={() => setShowAllDone((value) => !value)}
-                >
-                  {showAllDone ? t("收起") : t("显示全部 {0} 条", { 0: items.length })}
-                </Button>
-              )}
-            </section>
-            {group === "attention" && todos}
-          </Fragment>
-        );
-      })}
-      <Disclosure
-        className="progress-board"
-        chevron={false}
-        summary={
-          <>
-            <span>{t("Agent 白板（原文）")}</span>
-            <span className="progress-board-hint">{t("Agent 协作用的原始记录")}</span>
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.8"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="m7 10 5 5 5-5" />
-            </svg>
-          </>
-        }
-      >
-        <div className="progress-board-body">{board}</div>
-      </Disclosure>
-    </div>
+    </>
   );
 }

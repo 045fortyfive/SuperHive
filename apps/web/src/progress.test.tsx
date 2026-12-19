@@ -1,10 +1,29 @@
 // @vitest-environment jsdom
 
+import { useState, type ComponentProps } from "react";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage, Invocation, WhiteboardEntry } from "@superhive/protocol";
 import { ProgressPanel, activeCount, buildProgress, progressHeadline } from "./progress";
+
+function Panel(
+  props: Partial<ComponentProps<typeof ProgressPanel>> &
+    Pick<ComponentProps<typeof ProgressPanel>, "groups">,
+) {
+  const [page, setPage] = useState<ComponentProps<typeof ProgressPanel>["page"]>("summary");
+  return (
+    <ProgressPanel
+      board={null}
+      todos={null}
+      todoCount={0}
+      page={page}
+      onPageChange={setPage}
+      onLocate={vi.fn()}
+      {...props}
+    />
+  );
+}
 
 const agentId = "00000000-0000-4000-8000-000000000002";
 
@@ -145,12 +164,10 @@ describe("buildProgress", () => {
     expect(groups.doing.map((item) => [item.title, item.badge?.label])).toEqual([
       ["helper 正在处理", undefined],
       ["在做 A", undefined],
-      ["C 卡住了", "卡住了"],
     ]);
-    expect(groups.ready.map((item) => [item.title, item.badge?.label])).toEqual([
-      ["B 做完了", "做完待验收"],
-    ]);
-    expect(groups.done.map((item) => [item.title, item.badge?.label])).toEqual([
+    expect(groups.blocked.map((item) => item.title)).toEqual(["C 卡住了"]);
+    expect(groups.results.map((item) => [item.title, item.badge?.label])).toEqual([
+      ["B 做完了", "已就绪"],
       ["D 合入了", "已合入"],
     ]);
   });
@@ -181,7 +198,7 @@ describe("buildProgress", () => {
     ]);
   });
 
-  it("访客、成员看到别人的提问：标题和标签写明在等谁；自己的、房主看的照旧说「等你」", () => {
+  it("访客、成员和房主看到别人的提问时写明在等谁", () => {
     const others = invocation({ status: "waiting_human" });
     const build = (viewer?: { username: string; isOwner: boolean }) => {
       const groups = buildProgress({
@@ -198,12 +215,12 @@ describe("buildProgress", () => {
     ]);
     expect(build({ username: "rd", isOwner: false })).toEqual([["helper 在等你回答", "等你回答"]]);
     expect(build({ username: "Alice", isOwner: true })).toEqual([
-      ["helper 在等你回答", "等你回答"],
+      ["helper 在等 rd 回答", "等 rd 回答"],
     ]);
     expect(build()).toEqual([["helper 在等你回答", "等你回答"]]);
   });
 
-  it("访客、成员的「需要你处理」只放和自己有关的；别人的放进「在做」、写明在等谁，房主照旧全在「需要你处理」", () => {
+  it("本人角标只计自己的提问和有权限处理的放行，房主仍可查看其他成员的提问", () => {
     const at = (minutes: number) => new Date(Date.UTC(2026, 10, 20, 0, minutes)).toISOString();
     const mine = invocation({
       id: "00000000-0000-4000-8000-0000000000e1",
@@ -248,10 +265,9 @@ describe("buildProgress", () => {
     });
     expect(owner.attention.map((item) => [item.title, item.badge?.label])).toEqual([
       ["helper 在等你回答", "等你回答"],
-      ["helper 在等你回答", "等你回答"],
       ["helper 的任务被拦下，等你放行", "等你放行"],
     ]);
-    expect(owner.doing).toEqual([]);
+    expect(owner.doing.map((item) => item.badge?.label)).toEqual(["等 guozhijian 回答"]);
   });
 
   it("links entries to their source message, a #seq in the summary, or the author's last message", () => {
@@ -321,31 +337,35 @@ describe("stale doing items", () => {
     const groups = build();
     expect(groups.doing.map((item) => [item.title, !!item.stale])).toEqual([
       ["刚登记", false],
-      ["刚好一天", false],
       ["三天前的", true],
     ]);
-    expect(groups.done[0]!.stale).toBeUndefined();
-    expect(groups.ready[0]!.stale).toBe(true);
-    expect(activeCount(groups.doing)).toBe(2);
+    expect(groups.blocked[0]!.title).toBe("刚好一天");
+    expect(groups.blocked[0]!.stale).toBeUndefined();
+    expect(groups.results[1]!.stale).toBeUndefined();
+    expect(groups.results[0]!.stale).toBe(true);
+    expect(activeCount(groups.doing)).toBe(1);
   });
 
-  it("greys out stale rows with how long they have been quiet", () => {
+  it("keeps quiet work accessible and out of the active count", async () => {
+    const user = userEvent.setup();
     vi.useFakeTimers({ now, toFake: ["Date"] });
     try {
-      render(<ProgressPanel groups={build()} onLocate={() => undefined} board={null} />);
+      render(<Panel groups={build()} onLocate={() => undefined} board={null} />);
     } finally {
       vi.useRealTimers();
     }
     const doing = screen.getByRole("region", { name: /进行中/ });
-    expect(within(doing).getByText("2").className).toBe("progress-count");
+    expect(within(doing).getByText("1").className).toBe("progress-count");
+    expect(within(doing).queryByText("三天前的")).toBeNull();
+    await user.click(within(doing).getByRole("button", { name: "显示全部 2 条" }));
     const stale = within(doing).getByText("三天前的").closest("li")!;
     expect(stale.dataset.stale).toBe("true");
     expect(within(stale).getByText("3 天没更新")).toBeTruthy();
     expect(stale.querySelector(".progress-row")!.getAttribute("aria-description")).toContain(
-      "超过 1 天没有更新，可能已经没人在做",
+      "超过 1 天没有更新",
     );
     expect(
-      within(screen.getByRole("region", { name: /已就绪/ }))
+      within(screen.getByRole("region", { name: /最新结果/ }))
         .getByText("两天前做完")
         .closest("li")!.textContent,
     ).toContain("2 天没更新");
@@ -358,30 +378,53 @@ describe("stale doing items", () => {
 describe("ProgressPanel", () => {
   afterEach(cleanup);
 
-  it("places to-dos between attention and running work in the same panel", () => {
+  it("opens the to-do list inside progress and restores focus without loading it up front", async () => {
+    const user = userEvent.setup();
     const groups = buildProgress({ roomId: "build", entries: [], invocations: [], messages: [] });
     render(
-      <ProgressPanel
+      <Panel
         groups={groups}
-        onLocate={vi.fn()}
-        board={null}
+        todoCount={70}
         todos={<section aria-label="待办分区">future work</section>}
       />,
     );
-    expect(
-      screen
-        .getAllByRole("region")
-        .map(
-          (element) =>
-            element.getAttribute("aria-labelledby") ?? element.getAttribute("aria-label"),
-        ),
-    ).toEqual([
-      "progress-attention",
-      "待办分区",
-      "progress-doing",
-      "progress-ready",
-      "progress-done",
-    ]);
+    expect(screen.getByText("这个房间还没有进展")).toBeTruthy();
+    const trigger = screen.getByRole("button", { name: /待办清单/ });
+    expect(trigger.textContent).toContain("70");
+    expect(screen.queryByText("future work")).toBeNull();
+    await user.click(trigger);
+    expect(screen.getByRole("region", { name: "待办分区" })).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "返回进展" }));
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(trigger);
+    expect(screen.queryByText("future work")).toBeNull();
+  });
+
+  it("groups current status by key, preserves separate agents, and never infers a merge from prose", () => {
+    const trigger = message({ seq: 5, content: "请检查搜索。检查中英文结果" });
+    const groups = buildProgress({
+      roomId: "build",
+      messages: [trigger],
+      now: Date.parse(trigger.createdAt),
+      entries: [
+        entry({ slot: "in_progress", messageId: trigger.id, summary: "排查中" }),
+        entry({ slot: "blocked", summary: "更早的记录", updatedAt: "2026-11-19T00:00:00.000Z" }),
+        entry({ key: "elsewhere", roomId: "elsewhere", slot: "blocked" }),
+        entry({ slot: "ready", key: "ready", summary: "尚未合入" }),
+        entry({ slot: "milestone", key: "result", summary: "待复核" }),
+      ],
+      invocations: [
+        invocation({ messageId: trigger.id }),
+        invocation({ messageId: trigger.id, agentId: crypto.randomUUID(), agentName: "other" }),
+        invocation({ status: "cancelling", messageId: trigger.id }),
+        invocation({ status: "waiting_human", messageId: trigger.id }),
+      ],
+    });
+    expect(groups.blocked).toEqual([]);
+    expect(groups.doing.map((item) => item.title)).toEqual(["排查中", "请检查搜索", "请检查搜索"]);
+    expect(groups.doing.map((item) => item.badge?.label)).toEqual([undefined, "处理中", "停止中"]);
+    expect(groups.attention).toHaveLength(1);
+    expect(groups.results.map((item) => item.badge?.label)).toEqual(["已就绪", "里程碑"]);
   });
 
   it("jumps to the chat on click and keeps the raw board folded", async () => {
@@ -395,13 +438,16 @@ describe("ProgressPanel", () => {
       invocations: [],
       messages: [],
     });
-    render(<ProgressPanel groups={groups} onLocate={onLocate} board={<p>raw board</p>} />);
-    expect(screen.getByText("没有要你处理的事")).toBeTruthy();
+    render(<Panel groups={groups} onLocate={onLocate} board={<p>raw board</p>} />);
+    expect(screen.queryByText("需要你处理")).toBeNull();
     await user.click(screen.getByRole("button", { name: /做登录页/ }));
     expect(onLocate).toHaveBeenCalledWith(groups.doing[0]!.target);
-    const details = screen.getByText("Agent 白板（原文）").closest("details")!;
-    expect(details.open).toBe(false);
-    expect(within(details).getByText("raw board")).toBeTruthy();
+    expect(screen.queryByText("raw board")).toBeNull();
+    const board = screen.getByRole("button", { name: "Agent 白板（原文）" });
+    await user.click(board);
+    expect(screen.getByText("raw board")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "返回进展" }));
+    expect(document.activeElement).toBe(board);
   });
 
   it("shows only the latest completed items until expanded", async () => {
@@ -419,24 +465,34 @@ describe("ProgressPanel", () => {
       invocations: [],
       messages: [],
     });
-    render(<ProgressPanel groups={groups} onLocate={() => undefined} board={null} />);
-    const done = screen.getByRole("region", { name: /里程碑/ });
-    expect(within(done).getAllByRole("listitem")).toHaveLength(8);
+    render(<Panel groups={groups} onLocate={() => undefined} board={null} />);
+    const done = screen.getByRole("region", { name: /最新结果/ });
+    expect(within(done).getAllByRole("listitem")).toHaveLength(3);
     expect(within(done).queryByText("完成 0")).toBeNull();
     await user.click(within(done).getByRole("button", { name: "显示全部 10 条" }));
     expect(within(done).getAllByRole("listitem")).toHaveLength(10);
+    const search = within(done).getByRole("searchbox", { name: "搜索最新结果" });
+    await user.type(search, "完成 7");
+    expect(within(done).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(done).getByText("完成 7")).toBeTruthy();
+    await user.type(search, "8");
+    expect(within(done).getByRole("status").textContent).toBe("没有匹配的进展");
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(search);
+    expect(within(done).getAllByRole("listitem")).toHaveLength(10);
+    await user.click(within(done).getByRole("button", { name: "收起" }));
+    expect(within(done).queryByRole("searchbox")).toBeNull();
+    expect(within(done).getAllByRole("listitem")).toHaveLength(3);
   });
 
   it("「所有房间」只在给了 onOpenOverview 时出现，点它把自己交出去作焦点回落", async () => {
     const user = userEvent.setup();
     const groups = buildProgress({ roomId: "build", entries: [], invocations: [], messages: [] });
-    const { rerender } = render(
-      <ProgressPanel groups={groups} onLocate={() => undefined} board={null} />,
-    );
+    const { rerender } = render(<Panel groups={groups} onLocate={() => undefined} board={null} />);
     expect(screen.queryByRole("button", { name: /所有房间/ })).toBeNull();
     const onOpenOverview = vi.fn();
     rerender(
-      <ProgressPanel
+      <Panel
         groups={groups}
         onLocate={() => undefined}
         onOpenOverview={onOpenOverview}
