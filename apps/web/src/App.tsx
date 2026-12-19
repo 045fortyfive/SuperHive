@@ -3692,6 +3692,48 @@ export function App({
             }}
           />
         )}
+        {/* 常驻提醒与侧栏共用工作区的网格。右边放着别人的房间时盖到对方页面上面（见 corner-dock.tsx） */}
+        <CornerDock
+          over={remoteFrame && remoteDock ? reportDock : undefined}
+          besideWidth={remoteFrame && !roomsCollapsed ? panelWidths.rooms - 24 : undefined}
+        >
+          <AttentionToasts
+            toasts={attention.toasts}
+            roomName={roomNameOf}
+            onOpen={attention.open}
+            onDismiss={attention.dismissToast}
+            onDismissAll={attention.dismissAllToasts}
+          />
+          <RemoteMentionToasts
+            toasts={remoteMentions.toasts}
+            onOpen={remoteMentions.open}
+            onDismiss={remoteMentions.dismiss}
+            onDismissAll={remoteMentions.dismissAll}
+          />
+          <UpdateCorner
+            {...(local.enabled ? { openProxySettings } : {})}
+            whatsNew={{
+              base,
+              token: authToken,
+              role: guest ? "guest" : isOwner ? "owner" : undefined,
+              hiveVersion: meta?.version ?? meta?.feedback?.version,
+              ownerPending: meta?.whatsNew,
+              // 第一次用（首次引导还在）不出；沙箱不出；界面导览马上要出、正在看时先让位，看完再出
+              suppressed:
+                Boolean(meta?.sandbox) ||
+                showOnboarding ||
+                meta?.onboarding === "pending" ||
+                mainTour.upcoming ||
+                mainTour.active,
+            }}
+          />
+          <TelemetryNotice
+            local={local}
+            paused={settingsOpen}
+            sent={messageSent}
+            onOpenSettings={openTelemetrySettings}
+          />
+        </CornerDock>
       </section>
       {/* 右边放着别人的房间时（嵌页面或本机界面），底栏说的是本机当前房间的事，先藏起来 */}
       {statusBarVisible && !remoteFrame && !nativeRemote && (
@@ -4255,48 +4297,6 @@ export function App({
           username={username}
         />
       )}
-      {/* 右下角一列：任务提醒在上，更新的提示 / 进度卡片在下。右边放着别人的房间时盖到对方页面上面（见 corner-dock.tsx） */}
-      <CornerDock
-        over={remoteFrame && remoteDock ? reportDock : undefined}
-        besideWidth={remoteFrame && !roomsCollapsed ? panelWidths.rooms - 24 : undefined}
-      >
-        <AttentionToasts
-          toasts={attention.toasts}
-          roomName={roomNameOf}
-          onOpen={attention.open}
-          onDismiss={attention.dismissToast}
-          onDismissAll={attention.dismissAllToasts}
-        />
-        <RemoteMentionToasts
-          toasts={remoteMentions.toasts}
-          onOpen={remoteMentions.open}
-          onDismiss={remoteMentions.dismiss}
-          onDismissAll={remoteMentions.dismissAll}
-        />
-        <UpdateCorner
-          {...(local.enabled ? { openProxySettings } : {})}
-          whatsNew={{
-            base,
-            token: authToken,
-            role: guest ? "guest" : isOwner ? "owner" : undefined,
-            hiveVersion: meta?.version ?? meta?.feedback?.version,
-            ownerPending: meta?.whatsNew,
-            // 第一次用（首次引导还在）不出；沙箱不出；界面导览马上要出、正在看时先让位，看完再出
-            suppressed:
-              Boolean(meta?.sandbox) ||
-              showOnboarding ||
-              meta?.onboarding === "pending" ||
-              mainTour.upcoming ||
-              mainTour.active,
-          }}
-        />
-        <TelemetryNotice
-          local={local}
-          paused={settingsOpen}
-          sent={messageSent}
-          onOpenSettings={openTelemetrySettings}
-        />
-      </CornerDock>
       {showOnboarding && onboardingOpen && (
         <OnboardingGuide steps={onboardingSteps} onClose={closeOnboarding} />
       )}

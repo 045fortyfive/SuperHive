@@ -7523,6 +7523,50 @@ describe("App mention autocomplete", () => {
     });
   });
 
+  it("等你决定的提醒在工作区网格内，收起侧栏不重建提醒或清空草稿", async () => {
+    localStorage.setItem("superhive.username", "Alice");
+    localStorage.setItem("superhive.attention-delivery", "page");
+    const at = new Date().toISOString();
+    crossRoom.invocations = [
+      {
+        id: "00000000-0000-4000-8000-000000000301",
+        roomId: "frontend",
+        messageId: "00000000-0000-4000-8000-000000000201",
+        agentId: "00000000-0000-4000-8000-000000000105",
+        agentName: "helper",
+        requesterName: "Alice",
+        requesterType: "human",
+        status: "timed_out",
+        detailText: { key: "bridge.crashedMidTurn" },
+        attempts: 1,
+        createdAt: at,
+        updatedAt: at,
+      },
+    ];
+    render(<App />);
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const socket = FakeWebSocket.instances[0]!;
+    act(() => socket.open());
+    act(() =>
+      socket.serverEvent({
+        type: "room.snapshot",
+        self: participant("00000000-0000-4000-8000-000000000001", "Alice", "human"),
+        participants: [],
+        messages: [],
+        latestSeq: 0,
+      }),
+    );
+    const toast = await screen.findByRole("button", { name: /helper.*等你决定.*frontend/ });
+    // 挂在 app-shell 下会让所有栏一起向上挪。提醒要和侧栏共用网格，又不能藏进某个侧栏。
+    expect(toast.closest(".workspace > .corner-dock-anchor > .corner-dock")).toBeTruthy();
+    fireEvent.change(screen.getByRole("textbox", { name: "消息" }), { target: { value: "草稿" } });
+    for (const name of ["隐藏成员与白板", "隐藏房间列表"]) {
+      fireEvent.click(screen.getByRole("button", { name }));
+      expect(screen.getByRole("button", { name: /helper.*等你决定.*frontend/ })).toBe(toast);
+      expect(screen.getByDisplayValue("草稿")).toBeTruthy();
+    }
+  });
+
   it("reminds me across rooms when my task needs me or finishes, and jumps to it", async () => {
     const user = userEvent.setup();
     localStorage.setItem("superhive.attention-group", "true");
