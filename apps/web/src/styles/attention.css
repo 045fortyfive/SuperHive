@@ -351,13 +351,24 @@
   }
 }
 
-/* 矮窗里，把回到底部、新消息和任务放在同一行，避免浮在「继续 / 忽略 / 停止」之上。 */
-@media (max-height: 480px) {
-  .app-shell:has(.corner-dock:not(.beside-remote) .attention-toast.decide) .composer {
+/* 提醒、状态栏和桌面终端占掉的高度不固定。按对话面板实际剩余高度给任务留出
+   操作空间，让多行草稿在编辑器内滚动，避免新消息和返回按钮浮在操作上。 */
+.app-shell:has(.corner-dock:not(.beside-remote) .attention-toast.decide) {
+  .message-list {
+    min-height: min(144px, 32%);
+  }
+
+  .composer {
+    flex-shrink: 1;
+    min-height: 0;
     display: grid;
     grid-template-columns: auto auto minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
     align-items: center;
-    padding-bottom: 8px;
+
+    &:has(> .composer-answering) {
+      grid-template-rows: auto auto minmax(0, 1fr);
+    }
 
     > :is(.jump-to-bottom, .jump-pill) {
       position: static;
@@ -385,27 +396,45 @@
       grid-column: 1 / -1;
     }
 
-    /* 让多行草稿在输入框内滚动。附件队列、长文展开等保留纵向排版，
-       离开编辑区去处理提醒时也要给对话留出高度。 */
-    .composer-box:not(:focus-within) {
-      max-height: max(56px, 20dvh);
+    > :is(.composer-box, .readonly-note) {
+      grid-row: -2;
+      align-self: stretch;
       overflow-y: auto;
       overscroll-behavior-y: contain;
     }
 
-    .composer-box:not(
-      :has(.composer-expand.active, .composer-attachments, .composer-notice, .char-count)
-    ) {
+    .composer-input {
+      display: flex;
+      flex-direction: column;
+      min-height: 54px;
+    }
+
+    .rich-composer.expanded {
+      /* 沿用展开时的半屏高度，空间不足时可以跟随输入区缩小。 */
+      height: max(176px, 50vh);
+      min-height: 54px;
+    }
+  }
+
+  /* resizeComposer 的行内样式只考虑窗口高度，面板收缩后纯文本草稿仍须能滚动到末行。 */
+  .composer textarea {
+    overflow-y: auto !important;
+  }
+}
+
+/* 矮窗把发送按钮排在草稿旁，附件队列和提示保留纵向排版。 */
+@media (max-height: 480px) {
+  .app-shell:has(.corner-dock:not(.beside-remote) .attention-toast.decide) .composer {
+    padding-bottom: 8px;
+
+    .composer-box:not(:has(.composer-attachments, .composer-notice, .char-count)) {
       flex-direction: row;
       align-items: center;
 
       .composer-input {
         flex: 1;
         min-width: 0;
-      }
-
-      :is(.rich-composer, textarea, .composer-preview) {
-        max-height: max(56px, 20dvh);
+        align-self: stretch;
       }
 
       .composer-footer {
@@ -414,6 +443,12 @@
 
       .composer-hint {
         display: none;
+      }
+
+      @media (max-width: 480px) {
+        .composer-expand > span {
+          display: none;
+        }
       }
     }
   }

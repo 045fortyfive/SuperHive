@@ -58,26 +58,31 @@ function mount() {
   return {
     result,
     unmount,
+    removeRoom(roomId: string) {
+      // 移出房间时会补查任务和定时任务，两次查询都可能暂时失败。
+      requests.mockResolvedValueOnce(new Response(null, { status: 503 }));
+      requests.mockResolvedValueOnce(new Response(null, { status: 503 }));
+      act(() => globalEventsRef.current.onRoomDeleted(roomId));
+    },
     // 先发起请求，主动决定何时返回，与 WebSocket 推送交错。
     request(...invocations: Invocation[]) {
-      let release!: () => void;
+      let release!: (status: number) => void;
       requests.mockReturnValueOnce(
         new Promise<Response>((resolve) => {
-          release = () =>
-            resolve(
-              Response.json({
-                invocations,
-                messages: invocations.map((item) => ({ id: item.messageId })),
-                onlineInvocationIds: invocations.map((item) => item.id),
-              }),
-            );
+          const payload = {
+            invocations,
+            messages: invocations.map((item) => ({ id: item.messageId, roomId: item.roomId })),
+            onlineInvocationIds: invocations.map((item) => item.id),
+          };
+          release = (status) => resolve(Response.json(payload, { status }));
         }),
       );
       const pending = result.current.refreshTasks();
-      return () =>
+      return (status = 200) =>
         act(async () => {
-          release();
-          await pending;
+          release(status);
+          if (status === 200) await pending;
+          else await expect(pending).rejects.toThrow(String(status));
         });
     },
     push(invocation: Invocation) {
@@ -96,6 +101,66 @@ afterEach(() => {
 });
 
 describe("跨房间任务重连", () => {
+  it.each(["新中断", "已忽略"])("后发查询失败时仍应用重连成功的列表（%s）", async (kind) => {
+    const { request, result, push } = mount();
+    const added = kind === "新中断";
+    if (!added) await request(interrupted)();
+    const first = added ? request(interrupted) : request();
+    push({ ...other, status: "running" });
+    await request()(503);
+    await first();
+    expect(result.current.activeInvocations.get(other.id)?.status).toBe("running");
+    expect(result.current.activeInvocations.has(interrupted.id)).toBe(added);
+    expect(result.current.toasts.map((item) => item.invocation.id)).toEqual(
+      added ? [interrupted.id] : [],
+    );
+    expect(result.current.onlineInvocationIds.has(interrupted.id)).toBe(added);
+    expect(result.current.invocationMessages.has(interrupted.messageId)).toBe(added);
+  });
+
+  it("连续慢查询按发起顺序返回时，每份成功列表立即生效", async () => {
+    const { request, result } = mount();
+    let current = request(interrupted);
+    for (let attempts = 1; attempts <= 6; attempts++) {
+      const next = request({ ...interrupted, attempts: attempts + 1 });
+      await current();
+      expect(result.current.activeInvocations.get(interrupted.id)?.attempts).toBe(attempts);
+      expect(result.current.toasts).toHaveLength(1);
+      current = next;
+    }
+    await current(503);
+    expect(result.current.activeInvocations.get(interrupted.id)?.attempts).toBe(6);
+  });
+
+  it("部分查询先成功时保留其余查询期间的实时更新，已被取代的响应不能回滚", async () => {
+    const { request, result, push } = mount();
+    const oldest = request(other);
+    const first = request(interrupted);
+    const last = request(interrupted);
+    push({ ...interrupted, resolution: { kind: "dismissed", at } });
+    push(other);
+    for (const finish of [first, oldest, last]) {
+      await finish();
+      expect([...result.current.activeInvocations.keys()]).toEqual([other.id]);
+      expect(result.current.toasts.map((item) => item.invocation.id)).toEqual([other.id]);
+      expect([...result.current.invocationMessages.keys()]).toEqual([interrupted.messageId]);
+    }
+  });
+
+  it("查询期间移出房间，补查失败也只恢复其他房间的任务和原消息", async () => {
+    const { request, result, push, removeRoom } = mount();
+    const load = request(interrupted, { ...other, roomId: "build" });
+    push(retry);
+    removeRoom(interrupted.roomId);
+    await load();
+    expect([...result.current.activeInvocations.keys()]).toEqual([other.id]);
+    expect([...result.current.invocationMessages.keys()]).toEqual([other.messageId]);
+    expect([...result.current.onlineInvocationIds]).toEqual([other.id]);
+    expect(
+      result.current.toasts.some((item) => item.invocation.roomId === interrupted.roomId),
+    ).toBe(false);
+  });
+
   it("较早的列表最后到，不覆盖新列表、原消息、在线状态和通知", async () => {
     const { request, result } = mount();
     const old = request(other);
