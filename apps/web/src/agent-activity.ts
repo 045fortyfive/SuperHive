@@ -55,25 +55,13 @@ export function agentActivity(
   participants: readonly Participant[],
   invocations: Iterable<Invocation>,
   roomId: string,
-  {
-    decide = false,
-    visible,
-  }: {
-    decide?: boolean;
-    /** 卡片已经在视口内的任务不重复提示，但同一人的其他待答问题仍可跳转。 */
-    visible?: (invocation: Invocation) => boolean;
-  } = {},
+  { decide = false }: { decide?: boolean } = {},
 ): AgentActivityRow[] {
-  const inView = new Set<string>();
   const byAgent = new Map<string, { invocation: Invocation; priority: number }>();
   for (const invocation of invocations) {
     if (invocation.roomId !== roomId) continue;
     const priority = priorityOf(invocation, decide);
     if (priority === undefined) continue;
-    if (visible?.(invocation)) {
-      inView.add(invocation.agentId);
-      continue;
-    }
     const current = byAgent.get(invocation.agentId);
     if (
       !current ||
@@ -96,7 +84,7 @@ export function agentActivity(
     )
       continue;
     if (!invocation) {
-      if (participant.status === "busy" && !inView.has(participant.id)) {
+      if (participant.status === "busy") {
         rows.push({ participant, state: "thinking", label: STATE_TEXT.thinking });
       }
       continue;

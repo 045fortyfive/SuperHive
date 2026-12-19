@@ -437,7 +437,6 @@ export function ThinkingCard({
     <article
       className={`thinking-card ${detail}${attention ? ` attention ${attention}` : ""}${flashed ? " jump-flash" : ""}`}
       data-invocation-id={invocation.id}
-      data-activity-id={attention ? undefined : invocation.id}
       data-batch-ids={batchIds.length > 1 ? batchIds.join(" ") : undefined}
       {...(onContextMenu || onAvatarMenu ? longPress : {})}
       onContextMenu={onContextMenu}

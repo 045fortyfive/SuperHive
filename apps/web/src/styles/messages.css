@@ -1195,6 +1195,11 @@ label.question-option:hover {
   min-width: 0;
 }
 
+/* 待答项挤在一行时只缩名字，给末尾的「+N」保留完整宽度 */
+.typing-agents > li:has(> .typing-more) {
+  flex: none;
+}
+
 .typing-agent {
   display: inline-flex;
   min-width: 0;
@@ -1258,7 +1263,48 @@ label.question-option:hover {
   background: var(--bg-hover);
 }
 
-/* 提问滚出对话区才出现的跳转入口 */
+/* 「+N」里的名单，长名字可以折行，标题、过滤框不随成员滚动 */
+.app-popover.typing-more-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(260px, 100vw - 16px);
+  padding: 6px;
+  overflow: hidden;
+}
+
+.typing-more-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+}
+
+.typing-more-body > :not(.typing-more-list) {
+  flex: none;
+}
+
+.typing-more-list {
+  display: grid;
+  grid-auto-rows: max-content;
+  max-height: 360px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.typing-more-list .context-menu-item {
+  flex-wrap: nowrap;
+  padding-block: 4px;
+}
+
+.typing-more-list .context-menu-item > span {
+  overflow-wrap: anywhere;
+}
+
+.typing-more-list .context-menu-item:is(:hover, :focus-visible):enabled {
+  background: var(--bg-hover);
+}
+
+/* 待答和待决定的入口始终排在前面 */
 .typing-agent:is(.waiting, .decide) {
   border-color: var(--chat-question-line);
   border-radius: var(--radius-md);
