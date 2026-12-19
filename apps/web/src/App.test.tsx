@@ -962,6 +962,10 @@ describe("App mention autocomplete", () => {
 
     act(() => snapshot([busy, self, recent, offline, offlineRecent]));
     expect(memberNames()).toEqual(["alpha", "zulu", "Alice", "offline-new", "offline-old"]);
+    const sidebar = within(screen.getByLabelText("成员列表"));
+    expect(sidebar.getByRole("tab", { name: "成员 3 位在线" })).toBeTruthy();
+    expect(sidebar.getByRole("heading", { name: "当前任务 1" })).toBeTruthy();
+    expect(sidebar.getByRole("heading", { name: "其他在线成员 2" })).toBeTruthy();
     const details = screen.getByRole("button", { name: "显示详情" });
     expect(document.querySelector(".member-list")?.contains(details)).toBe(false);
     expect(details.getAttribute("aria-controls")).toBe("side-panel-members");
@@ -1011,6 +1015,9 @@ describe("App mention autocomplete", () => {
     };
     act(() => socket.serverEvent({ type: "presence.changed", participant: disconnected }));
     expect(memberNames()).toEqual(["beta", "Alice", "zulu", "alpha", "offline-new", "offline-old"]);
+    // 没有任务分组时，在线总数只在标签上显示。
+    expect(sidebar.getByRole("heading", { name: "在线成员" })).toBeTruthy();
+    expect(sidebar.getByRole("tab", { name: "成员 3 位在线" })).toBeTruthy();
 
     const reconnected = {
       ...offline,

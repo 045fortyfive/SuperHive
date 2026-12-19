@@ -369,7 +369,7 @@ export function SidePanel({
                 <div className="member-summary">
                   <h3 className="member-section">
                     {activeCount ? t("当前任务") : t("在线成员")}
-                    <span>{activeCount || online.length}</span>
+                    {activeCount > 0 && <span>{activeCount}</span>}
                   </h3>
                   {hasDetails && (
                     <Button
