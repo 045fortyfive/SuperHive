@@ -578,12 +578,14 @@ export class CodexAppServerResponder implements AgentResponder {
             "account/rateLimits/read",
             { threadId, excludeResetCreditDetails: true },
             true,
-          )
-            .then((reply) => {
-              if (this.active === turn)
-                turn.quota(reply?.rateLimitsByLimitId?.codex ?? reply?.rateLimits, "fill");
-            })
-            .catch(() => undefined);
+            // 同一批输出的下一行可能就是 turn/completed。读取应答时同步合并，不能等到 Promise 回调。
+            (reply) =>
+              this.reportQuota(
+                turn,
+                reply?.rateLimitsByLimitId?.codex ?? reply?.rateLimits,
+                "fill",
+              ),
+          ).catch(() => undefined);
         }
       };
       this.request(session, "turn/start", params, true, onResult).then(
@@ -958,6 +960,15 @@ export class CodexAppServerResponder implements AgentResponder {
     session.transport.write(JSON.stringify({ jsonrpc: "2.0", id, result }));
   }
 
+  private reportQuota(turn: ActiveTurn, limits: unknown, mode: "fill" | "update") {
+    if (turn.settled || this.active !== turn) return;
+    try {
+      turn.quota(limits, mode);
+    } catch {
+      // 上报异常不能中断 RPC 应答或后续终态的处理。
+    }
+  }
+
   private handleLine(session: Session, line: string) {
     if (session.dead) return;
     const trimmed = line.trim();
@@ -998,13 +1009,7 @@ export class CodexAppServerResponder implements AgentResponder {
       if (message.method === "account/rateLimits/updated") {
         // 账号级通知没有 threadId，只接受当前进程的读数。
         const turn = this.active;
-        if (turn && !turn.settled && turn.session === session) {
-          try {
-            turn.quota(message.params?.rateLimits);
-          } catch {
-            // 额度上报失败不影响执行。
-          }
-        }
+        if (turn?.session === session) this.reportQuota(turn, message.params?.rateLimits, "update");
         return;
       }
       if (message.method === "mcpServer/startupStatus/updated") {

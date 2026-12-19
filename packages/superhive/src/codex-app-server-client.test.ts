@@ -2385,6 +2385,83 @@ describe("Codex subscription windows", () => {
   const both = { primary: short, secondary: week };
   const weekly = { primary: week, secondary: null };
   const empty = { primary: null, secondary: null };
+
+  async function pendingSnapshot() {
+    const onQuota = vi.fn();
+    const { responder, servers } = setup(
+      defaultHandlers({
+        "thread/resume": ok({ thread: { id: fixture.threadId }, modelProvider: "openai" }),
+        "turn/start": ok({ turn: { id: current.turnId } }),
+      }),
+    );
+    const answer = responder.reply({ ...fixture, onQuota });
+    await flush();
+    const server = servers[0]!;
+    const read = server.sent.find((m) => m.method === "account/rateLimits/read")!;
+    return { responder, server, answer, onQuota, id: read.id };
+  }
+
+  it.each([
+    { format: "legacy", result: { rateLimits: both }, update: empty },
+    { format: "map", result: { rateLimitsByLimitId: { codex: both } }, update: empty },
+    { format: "map without notification", result: { rateLimitsByLimitId: { codex: both } } },
+  ])(
+    "applies a $format snapshot in the same stdout chunk as completion",
+    async ({ result, update }) => {
+      const { responder, server, answer, onQuota, id } = await pendingSnapshot();
+      if (update)
+        server.emit({ method: "account/rateLimits/updated", params: { rateLimits: update } });
+      // 模拟 readline 从同一个数据块连续读出两行，中间没有微任务。
+      server.emit({ id, result });
+      finish(server, [agentMessage("done")]);
+      await expect(answer).resolves.toMatchObject({ text: "done" });
+      expect(onQuota).toHaveBeenCalledTimes(1);
+      expect(onQuota.mock.calls[0]?.[0]).toMatchObject([
+        { minutes: 300, remaining: 75 },
+        { minutes: 10080, remaining: 45 },
+      ]);
+      await responder.close();
+    },
+  );
+
+  it("keeps a newer weekly reading when a stale snapshot and completion arrive together", async () => {
+    const { responder, server, answer, onQuota, id } = await pendingSnapshot();
+    server.emit({ method: "account/rateLimits/updated", params: { rateLimits: weekly } });
+    server.emit({ id, result: { rateLimits: both } });
+    finish(server, [agentMessage("done")]);
+    await answer;
+    expect(onQuota).toHaveBeenCalledTimes(1);
+    expect(onQuota.mock.calls[0]?.[0]).toMatchObject([{ minutes: 10080, remaining: 45 }]);
+    await responder.close();
+  });
+
+  it("ignores a snapshot that arrives during the next turn on the same thread", async () => {
+    const { responder, server, answer, onQuota, id } = await pendingSnapshot();
+    finish(server, [agentMessage("first")]);
+    await answer;
+    const next = responder.reply({ ...fixture, onQuota });
+    await flush();
+    expect(server.methods().filter((m) => m === "account/rateLimits/read")).toHaveLength(1);
+    server.emit({ id, result: { rateLimits: both } });
+    await flush();
+    finish(server, [agentMessage("second")]);
+    await expect(next).resolves.toMatchObject({ text: "second" });
+    expect(onQuota).not.toHaveBeenCalled();
+    await responder.close();
+  });
+
+  it("still completes if the quota callback throws while processing a snapshot", async () => {
+    const { responder, server, answer, onQuota, id } = await pendingSnapshot();
+    onQuota.mockImplementation(() => {
+      throw new Error("report unavailable");
+    });
+    server.emit({ id, result: { rateLimits: both } });
+    finish(server, [agentMessage("done")]);
+    await expect(answer).resolves.toMatchObject({ text: "done" });
+    expect(onQuota).toHaveBeenCalledTimes(1);
+    await responder.close();
+  });
+
   it.each([
     { events: [empty], expected: [300, 10080] },
     { events: [empty, weekly, empty], expected: [10080] },
