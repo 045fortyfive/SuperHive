@@ -1846,7 +1846,17 @@ describe("Codex turn isolation and delivery", () => {
     await responder.close();
   });
 
-  it.each(["warm", "resume", "before ack", "after ack"])(
+  const compactionReplayTimings = [
+    "warm",
+    "resume",
+    "before ack",
+    "after ack",
+    "after replay",
+    "after compaction",
+    "late marker",
+    "stale first",
+  ];
+  it.each(compactionReplayTimings)(
     "excludes the previous total replayed with the compaction turn ID (%s)",
     async (timing) => {
       const usage = (server: FakeAppServer, turnId: string, totalTokens: number) => {
@@ -1866,6 +1876,7 @@ describe("Codex turn isolation and delivery", () => {
           "thread/resume": (msg, server) => {
             server.emit({ id: msg.id, result: { thread: { id: fixture.threadId } } });
             if (timing === "resume") usage(server, "previous", 113);
+            if (timing === "stale first") account(server, "older", 40, 44);
           },
           "turn/start": (msg, server) => {
             if (msg.params.input[0].text === "first") {
@@ -1876,13 +1887,15 @@ describe("Codex turn isolation and delivery", () => {
             }
             if (timing === "before ack") usage(server, "previous", 113);
             server.emit({ id: msg.id, result: { turn: { id: current.turnId } } });
-            if (timing === "after ack") usage(server, "previous", 113);
-            server.emit({
-              method: "item/started",
-              params: { ...current, item: { type: "contextCompaction", id: "compact" } },
-            });
+            if (timing === "after ack" || timing === "stale first") usage(server, "previous", 113);
+            const compact = { type: "contextCompaction", id: "compact" };
+            if (timing !== "late marker")
+              server.emit({ method: "item/started", params: { ...current, item: compact } });
             usage(server, current.turnId, 113);
+            if (timing === "after replay" || timing === "late marker")
+              usage(server, "previous", 113);
             usage(server, current.turnId, 237);
+            if (timing === "after compaction") usage(server, "previous", 113);
             server.emit({
               method: "thread/tokenUsage/updated",
               params: {
@@ -1892,7 +1905,10 @@ describe("Codex turn isolation and delivery", () => {
             });
             usage(server, "previous", 372);
             usage(server, current.turnId, 372);
-            finish(server, [agentMessage("done")]);
+            finish(
+              server,
+              timing === "late marker" ? [compact, agentMessage("done")] : [agentMessage("done")],
+            );
           },
         }),
       );
@@ -1909,6 +1925,51 @@ describe("Codex turn isolation and delivery", () => {
         lastContextTokens: 130,
       });
       expect(onUsage).toHaveBeenCalledWith(answer.usage);
+      await responder.close();
+    },
+  );
+
+  it.each(["failed", "interrupted", "cancelled"])(
+    "accounts for work once despite a late compaction replay (%s)",
+    async (outcome) => {
+      const controller = new AbortController();
+      const onUsage = vi.fn();
+      const { responder, servers } = setup(
+        defaultHandlers({
+          "turn/start": ok({ turn: { id: current.turnId } }),
+          "turn/interrupt": ok({}),
+        }),
+      );
+      const answer = responder.reply({ ...fixture, signal: controller.signal, onUsage });
+      await flush();
+      const server = servers[0]!;
+      server.emit({
+        method: "item/started",
+        params: { ...current, item: { type: "contextCompaction", id: "compact" } },
+      });
+      account(server, current.turnId, 1500, 1504);
+      account(server, current.turnId, 120, 1628);
+      account(server, "previous", 1500, 1504);
+      account(server, current.turnId, 1500, 1504);
+      if (outcome === "cancelled") controller.abort();
+      const status = outcome === "cancelled" ? "interrupted" : outcome;
+      server.emit({
+        method: "turn/completed",
+        params: { threadId: current.threadId, turn: { id: current.turnId, status } },
+      });
+      await expect(answer).rejects.toBeInstanceOf(
+        outcome === "cancelled" ? AgentCancelledError : AgentExecutionUncertainError,
+      );
+      expect(server.methods().includes("turn/interrupt")).toBe(outcome === "cancelled");
+      expect(onUsage).toHaveBeenCalledTimes(1);
+      expect(onUsage.mock.calls[0]![0]).toMatchObject({
+        requests: 1,
+        inputTokens: 120,
+        outputTokens: 4,
+        firstRequest: { inputTokens: 120 },
+        peakContextTokens: 120,
+        lastContextTokens: 120,
+      });
       await responder.close();
     },
   );
@@ -1946,7 +2007,7 @@ describe("Codex turn isolation and delivery", () => {
     await responder.close();
   });
 
-  it("counts distinct cumulative components once each when totalTokens stays zero", async () => {
+  it.each([0, 22])("counts growing parts once with a fixed total of %i", async (totalTokens) => {
     const { responder, servers } = setup(
       defaultHandlers({ "turn/start": ok({ turn: { id: current.turnId } }) }),
     );
@@ -1955,7 +2016,7 @@ describe("Codex turn isolation and delivery", () => {
     const server = servers[0]!;
     for (const i of [1, 1, 2, 3, 3]) {
       const total = {
-        totalTokens: 0,
+        totalTokens,
         inputTokens: 20 * i,
         cachedInputTokens: 3 * i,
         outputTokens: 2 * i,
@@ -1970,6 +2031,61 @@ describe("Codex turn isolation and delivery", () => {
     await expect(answer).resolves.toMatchObject({
       usage: { requests: 3, inputTokens: 51, cacheReadTokens: 9, outputTokens: 6 },
     });
+    await responder.close();
+  });
+
+  it("counts mixed totals across turns and a model switch", async () => {
+    const { responder } = setup(
+      defaultHandlers({
+        "turn/start": (msg, server) => {
+          const turnId = msg.params.input[0].text;
+          server.emit({ id: msg.id, result: { turn: { id: turnId } } });
+          const update = (n: number, totalTokens: number) => {
+            const last = { inputTokens: 110, cachedInputTokens: 26, outputTokens: 3 };
+            const total = {
+              totalTokens,
+              inputTokens: n * 110,
+              cachedInputTokens: n * 26,
+              outputTokens: n * 3,
+            };
+            server.emit({
+              method: "thread/tokenUsage/updated",
+              params: { ...current, turnId, tokenUsage: { last, total } },
+            });
+          };
+          if (turnId === "start") update(1, 113);
+          if (turnId === "mixed") {
+            for (const i of [1, 2, 2, 3, 4, 3]) update(i, 113);
+          }
+          if (turnId === "switch") {
+            update(4, 113);
+            update(5, 113);
+            update(6, 226);
+          }
+          finish(server, [agentMessage("done")], turnId);
+        },
+      }),
+    );
+    for (const [prompt, requests] of [
+      ["start", 1],
+      ["mixed", 3],
+      ["switch", 2],
+    ] as const) {
+      const onUsage = vi.fn();
+      const reply = await responder.reply({
+        ...fixture,
+        prompt,
+        onUsage,
+        ...(prompt === "switch" ? { model: "alternate" } : {}),
+      });
+      expect(reply.usage).toMatchObject({
+        requests,
+        inputTokens: requests * 84,
+        cacheReadTokens: requests * 26,
+        outputTokens: requests * 3,
+      });
+      expect(onUsage).toHaveBeenCalledWith(reply.usage);
+    }
     await responder.close();
   });
 

@@ -26,6 +26,7 @@ const requests: { model: string; effort?: string }[] = [];
 const toolResults = new Map<string, unknown>();
 const exits: Promise<void>[] = [];
 let answerPhase = "final_answer";
+let zeroTotal = false;
 let formResult: unknown;
 let finishForm: (() => void) | undefined;
 let interrupt: AbortController | undefined;
@@ -189,7 +190,7 @@ const server = createServer(async (req, res) => {
       usage: {
         input_tokens: n * 50,
         output_tokens: 4,
-        total_tokens: n * 50 + 4,
+        total_tokens: zeroTotal ? 0 : n * 50 + 4,
         input_tokens_details: { cached_tokens: 0 },
         output_tokens_details: { reasoning_tokens: 0 },
       },
@@ -279,6 +280,10 @@ async function check(url: string) {
   const temporary = { model: "hive-temp", effort: "high" };
   await normal(temporary);
   await normal();
+  // 网关临时将单次总数置零时，CLI 的累计总数不变，但分项照常增长。
+  zeroTotal = true;
+  await normal();
+  zeroTotal = false;
   await normal(temporary);
   for (let i = 0; i < 10; i++) {
     const previous = retired;
@@ -310,7 +315,7 @@ async function check(url: string) {
   // 先冷续接，再在同一进程压缩。每轮只算实际发到回环服务的压缩和回答两次请求。
   await responder.close();
   responder = open(url, true);
-  for (let i = 0; i < 2; i++) {
+  const compressed = async () => {
     const count = requests.length;
     const reply = await ask();
     assert.equal(reply.threadId, threadId);
@@ -320,7 +325,12 @@ async function check(url: string) {
     assert.equal(reply.usage?.requests, 2);
     assert.equal(reply.usage?.inputTokens, (count + 1) * 50 + (count + 2) * 50);
     assert.equal(reply.usage?.outputTokens, 8);
-  }
+  };
+  await compressed();
+  await compressed();
+  // 同一轮里压缩和回答都返回零总数，也要分别计入一次。
+  zeroTotal = true;
+  await compressed();
 }
 
 try {

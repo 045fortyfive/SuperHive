@@ -69,6 +69,7 @@ export type CodexAppServerResponderDependencies = {
 };
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
+const MAX_EARLY_NOTIFICATIONS = 512;
 /** 每个用过的房间都有一个 app-server：空闲这么久就关掉，免得 Agent 挂着一堆进程占内存 */
 export const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60_000;
 
@@ -170,7 +171,7 @@ type Session = {
   /** 本进程已加载（start/resume 过）的线程，避免重复 resume */
   loadedThreads: Set<string>;
   /** 续接时旧用量可能紧跟在 thread/resume 响应后，此时尚未创建本轮。 */
-  resuming?: { threadId: string; usageKey: string | undefined };
+  resuming?: { threadId: string; usageKeys: Set<string> };
   openAIThreads: Set<string>;
   modelDefaults?: Map<string, string>;
   defaultModel?: string;
@@ -220,10 +221,17 @@ type ActiveTurn = {
   settled: boolean;
   usage: UsageAccumulator;
   previousUsageKey: string | undefined;
-  resumed: boolean;
+  resumedUsageKeys: Set<string> | undefined;
   usageSequence: number;
   onUsage?: ((usage: AgentUsage) => void) | undefined;
 };
+
+/** 冷续接可能回放多个旧回合，不能把最先到达的旧通知直接当作最近一轮。 */
+function rememberResumedUsage(keys: Set<string>, total: unknown) {
+  if (keys.size >= MAX_EARLY_NOTIFICATIONS) return;
+  const key = codexUsageKey(total);
+  if (key) keys.add(key);
+}
 
 function truncate(text: string, max: number): string {
   const singleLine = text.replace(/\s+/g, " ").trim();
@@ -448,6 +456,7 @@ export class CodexAppServerResponder implements AgentResponder {
     }
 
     return new Promise<AgentReply>((resolve, reject) => {
+      const previousUsageKey = this.threadUsage.get(threadId);
       const turn: ActiveTurn = {
         session,
         threadId,
@@ -474,8 +483,11 @@ export class CodexAppServerResponder implements AgentResponder {
         resolve,
         reject,
         usage: new UsageAccumulator(),
-        previousUsageKey: this.threadUsage.get(threadId) ?? session.resuming?.usageKey,
-        resumed: session.resuming?.threadId === threadId,
+        previousUsageKey,
+        resumedUsageKeys:
+          !previousUsageKey && session.resuming?.threadId === threadId
+            ? session.resuming.usageKeys
+            : undefined,
         usageSequence: 0,
         onUsage: input.onUsage,
       };
@@ -649,17 +661,25 @@ export class CodexAppServerResponder implements AgentResponder {
     if (outcome instanceof AgentExecutionUncertainError && !outcome.settled)
       this.executionUncertain = true;
     // 成功、失败、停止都交出已观测到的用量
-    const lastKey = turn.usage.lastRequestId ?? turn.previousUsageKey;
+    const history = turn.resumedUsageKeys;
+    const lastKey =
+      turn.usage.lastRequestId ?? (history?.size === 1 ? history.values().next().value : undefined);
     // 没有累计读数时使用的本轮序号不能当作下次续接的基线。
     if (lastKey?.startsWith("update-")) this.threadUsage.delete(turn.threadId);
     else if (lastKey) this.threadUsage.set(turn.threadId, lastKey);
+    const usage = turn.usage.finish(history);
     try {
-      turn.onUsage?.(turn.usage.finish());
+      turn.onUsage?.(usage);
     } catch {
       // 用量回调异常不影响回合
     }
     if (outcome instanceof Error) turn.reject(outcome);
-    else turn.resolve(turn.compacted ? { ...outcome, compacted: true } : outcome);
+    else
+      turn.resolve({
+        ...outcome,
+        ...(usage.requests > 0 ? { usage } : {}),
+        ...(turn.compacted ? { compacted: true } : {}),
+      });
   }
 
   private async openThread(session: Session, input: AgentReplyInput): Promise<string> {
@@ -685,7 +705,7 @@ export class CodexAppServerResponder implements AgentResponder {
       if (model) common.model = model;
       this.throwIfAborted(input.signal);
       try {
-        session.resuming = { threadId: input.threadId, usageKey: undefined };
+        session.resuming = { threadId: input.threadId, usageKeys: new Set() };
         const result = await this.request(
           session,
           "thread/resume",
@@ -975,7 +995,7 @@ export class CodexAppServerResponder implements AgentResponder {
         session.resuming &&
         session.resuming.threadId === message.params?.threadId
       ) {
-        session.resuming.usageKey ??= codexUsageKey(message.params.tokenUsage?.total);
+        rememberResumedUsage(session.resuming.usageKeys, message.params.tokenUsage?.total);
         return;
       }
       const turn = this.active;
@@ -994,7 +1014,7 @@ export class CodexAppServerResponder implements AgentResponder {
         // turn/started 也可能属于旧回合。等待本次 RPC 回执后再按 ID 处理，不能提前结束或审批。
         if (!TURN_NOTIFICATIONS.has(message.method)) return;
         turn.earlySize += line.length;
-        if (turn.early.length >= 512 || turn.earlySize > 4_000_000) {
+        if (turn.early.length >= MAX_EARLY_NOTIFICATIONS || turn.earlySize > 4_000_000) {
           this.finishTurn(
             turn,
             new AgentExecutionUncertainError("Codex 确认回合前返回过多事件，执行结果未知。"),
@@ -1075,14 +1095,9 @@ export class CodexAppServerResponder implements AgentResponder {
       return;
     }
     if (params.turnId !== turn.turnId) {
-      // 冷续接回放也可能与 turn/start 回执交错，只用来补本轮第一笔之前的基线。
-      if (
-        method === "thread/tokenUsage/updated" &&
-        turn.resumed &&
-        !turn.usage.lastRequestId &&
-        params.turnId
-      )
-        turn.previousUsageKey ??= codexUsageKey(params.tokenUsage?.total);
+      // 冷续接的旧轮读数、压缩重报和压缩标记可能乱序。只在结算时与本轮首笔比对。
+      if (method === "thread/tokenUsage/updated" && params.turnId && turn.resumedUsageKeys)
+        rememberResumedUsage(turn.resumedUsageKeys, params.tokenUsage?.total);
       return;
     }
     if (method === "item/started" || method === "item/completed") {
@@ -1306,12 +1321,7 @@ export class CodexAppServerResponder implements AgentResponder {
       );
       return;
     }
-    const usage = turn.usage.finish();
-    this.finishTurn(turn, {
-      text,
-      threadId: turn.threadId,
-      ...(usage.requests > 0 ? { usage } : {}),
-    });
+    this.finishTurn(turn, { text, threadId: turn.threadId });
   }
 
   private handleExit(session: Session, exit: AppServerExit) {

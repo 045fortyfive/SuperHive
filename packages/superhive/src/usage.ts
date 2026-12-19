@@ -88,8 +88,10 @@ export class UsageAccumulator {
    * 本轮用量。一次模型请求都没有观测到时返回全零（requests=0），与「没有采集」区分开；
    * Runtime 中途失败时也可以调用，拿到失败前已经发生的部分。
    */
-  finish(): AgentUsage {
+  finish(previousRequestIds?: ReadonlySet<string>): AgentUsage {
     const requests = this.order.map((id) => this.requests.get(id)!);
+    // 冷续接时旧轮读数可能晚到。只核对首笔，在计算时间、上下文和各桶前排除重报。
+    if (this.order.length && previousRequestIds?.has(this.order[0]!)) requests.shift();
     const summed = requests.reduce<UsageBuckets>(
       (sum, item) => ({
         inputTokens: sum.inputTokens + item.inputTokens,
@@ -163,13 +165,12 @@ export function anthropicBuckets(value: unknown): UsageInput | undefined {
   };
 }
 
-/** Codex 的 total 是线程累计用量。部分兼容网关总数始终为零，但各分项仍在累计。 */
+/** 网关偶尔返回零总数时，线程累计总数可能停在非零值，各分项却还在增长。 */
 export function codexUsageKey(total: unknown): string | undefined {
   if (!total || typeof total !== "object") return;
   const value = total as Record<string, unknown>;
-  const tokens = count(value.totalTokens);
-  if (tokens) return String(tokens);
   const parts = [
+    count(value.totalTokens),
     count(value.inputTokens),
     count(value.cachedInputTokens),
     count(value.cacheWriteInputTokens),
