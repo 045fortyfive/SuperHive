@@ -524,7 +524,7 @@
   perspective: 1800px;
 }
 
-/* 相对窗口定位，文案换行或用户放大字号后光线仍汇在窗沿。 */
+/* 蜂巢背景随窗口定位，文案换行时仍留在两侧。 */
 .hl-window-wrap::before,
 .hl-streams {
   position: absolute;
@@ -540,16 +540,6 @@
   height: clamp(34rem, 80vw, 80rem);
   translate: -50% -48%;
   background:
-    radial-gradient(
-      ellipse min(29vw, 31rem) min(6vw, 4rem) at max(33%, 50% - 16rem) 49%,
-      var(--hl-rim),
-      transparent
-    ),
-    radial-gradient(
-      ellipse min(29vw, 31rem) min(6vw, 4rem) at min(67%, 50% + 16rem) 49%,
-      var(--hl-rim),
-      transparent
-    ),
     radial-gradient(ellipse 32% 28% at 9% 39%, var(--hl-halo), transparent),
     radial-gradient(ellipse 32% 28% at 91% 41%, var(--hl-halo), transparent),
     radial-gradient(ellipse 72% 45% at 50% 64%, var(--hl-cool), transparent);
@@ -587,24 +577,10 @@
   transform-origin: 50% 0;
 }
 
-.hl-window::before {
-  content: "";
-  position: absolute;
-  inset: -19px 3% auto;
-  height: 26px;
-  pointer-events: none;
-  background:
-    radial-gradient(ellipse 18% 1px at 29% 50%, #ffefbf, transparent),
-    radial-gradient(ellipse 18% 1px at 71% 50%, #ffefbf, transparent),
-    radial-gradient(ellipse 15% 50% at 29% 50%, #ffc36778, transparent),
-    radial-gradient(ellipse 15% 50% at 71% 50%, #ffc36778, transparent);
-}
-
 @media print, (forced-colors: active) {
   .hl-streams,
   .hl-hero::before,
   .hl-window-wrap::before,
-  .hl-window::before,
   .hl-hive,
   .hl-apiary::before,
   .hl-section:where(#install)::before {
