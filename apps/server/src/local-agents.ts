@@ -1788,16 +1788,19 @@ export class LocalAgentSupervisor {
     }
     // 与 `hive join` 一致：可写的档位必须明确工作目录，避免授权到错误目录
     const cwd = request.access === "read-only" ? null : resolveWorkspace(request.cwd);
-    const config = this.options.database.createLocalAgent({
-      provider: request.provider,
-      name,
-      access: request.access,
-      cwd,
-      model: request.model ?? null,
-      ...(request.mcpDisabled && MCP_SELECTABLE.has(request.provider)
-        ? { mcpDisabled: [...new Set(request.mcpDisabled)].sort() }
-        : {}),
-    });
+    const config = this.options.database.createLocalAgent(
+      {
+        provider: request.provider,
+        name,
+        access: request.access,
+        cwd,
+        model: request.model ?? null,
+        ...(request.mcpDisabled && MCP_SELECTABLE.has(request.provider)
+          ? { mcpDisabled: [...new Set(request.mcpDisabled)].sort() }
+          : {}),
+      },
+      request.roomIdentity,
+    );
     const runtime = this.track(config);
     void this.launch(runtime);
     return this.view(runtime);

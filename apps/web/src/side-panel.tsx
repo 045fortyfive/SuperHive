@@ -100,7 +100,7 @@ export function SidePanel({
   /** 当前房间有已批准的插件面板时传入：多出一个「插件」标签页 */
   pluginPanel?: ReactNode;
   agentDialogOpen: boolean;
-  agentSettingsButton: (name: string) => ReactNode;
+  agentSettingsButton: (participant: Participant) => ReactNode;
   /**
    * Agent 手上在办的事：有的话点成员行跳过去，而不是 @ 它。attention 是停下在等人处理的那类（「等你回答」等），
    * 会先跳到那里；runningSince 是正在执行的那一轮的开始时间，名字旁显示已经跑了多久
@@ -475,8 +475,7 @@ export function SidePanel({
                                   <MemberHiveToolsBadge participant={participant} />
                                   <MemberSandboxBadge participant={participant} />
                                 </span>
-                                {participant.type === "agent" &&
-                                  agentSettingsButton(participant.username)}
+                                {participant.type === "agent" && agentSettingsButton(participant)}
                                 {task && (
                                   <span className="guest-actions">
                                     <Pressable
@@ -575,7 +574,11 @@ export function SidePanel({
                           >
                             {/* 房主自己用 hive join 接进来的 Agent 离线了：悬停说清怎么连回来（Server 替不了它在那台电脑上起进程） */}
                             <Tooltip content={reconnectHint(participant)}>
-                              <div className="member muted">
+                              <div
+                                className="member muted"
+                                // 离线的访客 Agent 没有齿轮。设置关闭后让右键菜单能回到这一行，不增加 Tab 停靠点。
+                                tabIndex={isOwner && participant.type === "agent" ? -1 : undefined}
+                              >
                                 <span
                                   className={`avatar ${participant.type}`}
                                   style={
@@ -597,7 +600,7 @@ export function SidePanel({
                                     <MemberName name={participant.username} />
                                     {isLeadAgent(participant) && <LeadMark />}
                                     {participant.type === "agent" &&
-                                      agentSettingsButton(participant.username)}
+                                      agentSettingsButton(participant)}
                                   </strong>
                                   <small>
                                     {participant.access ? (

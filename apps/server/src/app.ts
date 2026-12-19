@@ -2294,9 +2294,17 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
                     participant.type !== "agent" || Boolean(guestSessionOf(participant)),
                 ),
           ),
-      requireRemoved: (id, name) => {
+      identityOwner(roomId, name) {
+        const room = database.getRoom(roomId);
+        if (!room || room.archivedAt)
+          throw new HiveError("ROOM_NOT_FOUND", serverText("error.room.notFoundOrArchived"));
+        const owner = findIdentityOwner(roomId, name);
+        if (!owner) throw new HiveError("NOT_A_MEMBER", serverText("error.im.ownerIdentity"));
+        return owner.username;
+      },
+      requireRemoved: (id, name, roomId) => {
         const participant = database.getParticipant(id);
-        if (!participant)
+        if (!participant || (roomId && participant.roomId !== roomId))
           throw new HiveError("MEMBER_NOT_FOUND", serverText("error.member.notFound"));
         if (
           name !== undefined &&
@@ -2884,6 +2892,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   /** 到期或被移除的访客留在离线列表里（带「已到期」标记），房主可续期，访客下次也可能再加入 */
   function participantsOf(roomId: string): Participant[] {
     return database.listParticipants(roomId).map(withAccess);
+  }
+
+  /** 设置身份时的署名只能用房主在本房间里的名字。 */
+  function findIdentityOwner(roomId: string, name: string) {
+    const owner = database.findParticipant(roomId, name);
+    return owner?.type === "human" && !guestSessionOf(owner) ? owner : undefined;
   }
 
   /**
@@ -11041,8 +11055,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         });
       }
       // 记成谁改的：房主本人在这个房间里的名字（访客不能借房主的口令冒名，和接 IM 同一套核对）
-      const owner = database.findParticipant(params.data.roomId, body.data.ownerName);
-      if (!owner || owner.type !== "human" || guestSessionOf(owner)) {
+      const owner = findIdentityOwner(params.data.roomId, body.data.ownerName);
+      if (!owner) {
         return reply
           .code(400)
           .send({ ...errorText(serverText("error.im.ownerIdentity")), code: "NOT_A_MEMBER" });

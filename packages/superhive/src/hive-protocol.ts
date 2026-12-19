@@ -14,13 +14,16 @@ export type QuotaWindow = {
 };
 export type AgentQuotaEvent = { type: "agent.quota"; quota: QuotaWindow[] };
 
+/** 与协议 LIMITS.maxAgentIdentityLength 一致，接入向导生成的房间身份上限。 */
+export const MAX_AGENT_IDENTITY_LENGTH = 200;
+
 export type Participant = {
   id: string;
   roomId: string;
   username: string;
   type: ParticipantType;
   status: ParticipantStatus;
-  /** 角色描述：房主或 Agent 在 Hive 里设过的身份优先，没设过是接入时 --persona 报的 */
+  /** 角色描述：房主或 Agent 在 Hive 里设过的身份优先，没设过是接入时 --room-persona 或 --persona 报的 */
   persona?: string;
   /** 身份是在 Hive 里设的：谁、什么时候（旧版 Server 不报） */
   personaEdited?: { by: string; at: string };

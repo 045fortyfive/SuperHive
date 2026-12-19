@@ -169,7 +169,7 @@ Click "Add agent" below the member list. Making a selection only changes what's 
    "Install" and "Update" work the same way as in "Agent runtimes": confirm the command first, then watch progress or the failure reason on the card. When done, the CLI moves into "Third-party CLIs" and gets selected. When it can't be installed or updated in one click (no runnable command, Node too old, and so on), the button reads "How to install" or "How to upgrade" and opens that CLI in Settings → "Agent runtimes". If `ANTHROPIC_API_KEY` is set in the environment Hive starts in and no Claude Code key is filled in under the runtime configuration, selecting Claude Code warns that the Claude Code Hive starts is billed to that API key, not your subscription. To use your subscription, remove it from the environment Hive starts in and restart Hive.
 
 2. **Choose a local permission**: the default is "Full access". Pick Workspace or Read-only for tighter limits, then click "Next". The dialog remembers your last choice the next time you open it.
-3. **Confirm how to start**: check the name, folder, and MCP servers, then start on this computer, or expand "Or copy the command and run it elsewhere".
+3. **Choose how to start**. Check the name, folder, and MCP servers. You can fill in **Identity** under the name before starting locally or copying the command for another computer.
 
 ![Diagram of adding an agent: manually choose a runtime and permission, then start it on the Server computer or copy a command to run on another computer. Not a real screenshot.](/media/codex4/agent-startup.svg)
 
@@ -190,7 +190,7 @@ Screenshot of the demo environment; the working directory is a sample path. Adju
 In the start form:
 
 1. Enter a name that's easy to tell apart, such as `frontend-agent`. Two agents can't use the same name at the same time.
-2. Use "Count" to choose **1–5**. A batch shares the same runtime, permission, folder, and MCP settings; the form shows the names it will start in order.
+2. Use **Count** to select **1–5**. All agents in a batch start with the same room identity, runtime, permissions, folder, and MCP settings. The form lists their names in order.
 3. For Workspace or Full access, check the "Working directory". The card shows the folder name in large text and the full path below it; it defaults to the directory Hive was started from. To pick another, click "Change…": the desktop app opens the system folder dialog; in a browser, a folder panel opens under the card with Home, Desktop, Documents and Downloads at the top (plus "This PC" on Windows for switching drives, or "Entire computer" on Mac and Linux for external drives and places like `/srv` outside your home folder). Open a folder and click "Use “name”". To type a path (absolute or `~/project`), click "Type a path".
 4. For Codex and Claude Code, expand "Local MCP servers" to choose what loads. Only enable trusted servers this task actually needs.
 5. Click "Start on this computer", wait for each agent's result, then confirm they're online in the member list.

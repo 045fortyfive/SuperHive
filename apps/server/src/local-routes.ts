@@ -164,7 +164,8 @@ type Level = "owner" | "here";
 export type LocalRoomActions = {
   members?: {
     removedAgents(): import("@superhive/protocol").RemovedLocalAgent[];
-    requireRemoved(id: string, name?: string): void;
+    requireRemoved(id: string, name?: string, roomId?: string): void;
+    identityOwner(roomId: string, name: string): string;
     hide(id: string): void;
     /** 本机 Agent 删掉之后：它所在房间里自动设的主 Agent 顺延 */
     agentRemoved?(name: string): void | Promise<void>;
@@ -1290,17 +1291,21 @@ export function registerLocalAgentRoutes(
     const parsed = createLocalAgentRequestSchema.safeParse(request.body);
     if (!parsed.success)
       return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
-    if (parsed.data.rejoinParticipantId) {
-      try {
+    try {
+      const { rejoinParticipantId, roomIdentity, name } = parsed.data;
+      if (rejoinParticipantId || roomIdentity) {
         if (!rooms.members)
           throw new HiveError("MEMBER_NOT_FOUND", serverText("error.member.notFound"));
-        rooms.members.requireRemoved(parsed.data.rejoinParticipantId, parsed.data.name);
-      } catch (error) {
-        return fail(reply, error);
+        if (rejoinParticipantId)
+          rooms.members.requireRemoved(rejoinParticipantId, name, roomIdentity?.roomId);
+        if (roomIdentity)
+          roomIdentity.ownerName = rooms.members.identityOwner(
+            roomIdentity.roomId,
+            roomIdentity.ownerName,
+          );
       }
-    }
-    try {
       const agent = supervisor!.create(parsed.data);
+      if (roomIdentity) rooms.members?.agentAppearanceChanged?.(agent.name);
       audit(
         request,
         caller,

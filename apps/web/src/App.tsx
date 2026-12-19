@@ -83,7 +83,7 @@ import type { RoomRowStatus } from "./room-groups";
 import { ConnectorsDialog, useConnectorIssues } from "./connectors-dialog";
 import { MailReaderProvider } from "./mail-reader";
 import { OwnerDevicesDialog } from "./owner-devices-dialog";
-import { AgentIdentityDialog } from "./agent-identity-dialog";
+import { AgentIdentitySettings, identityValue } from "./agent-identity";
 import {
   GuestMemberDialog,
   guestMemberMenuItems,
@@ -95,7 +95,7 @@ import { RetryModelDialog } from "./model-picker";
 import { AttachmentLocalOpenContext, FilePreview } from "./attachments";
 import { listImConnections } from "./im-api";
 import { resolveShareBase } from "./server-url";
-import { ShareAddressContext, useShareAddressState, withServerUrl } from "./share-address";
+import { ShareAddressContext, useShareAddressState } from "./share-address";
 import { getLocalePreference, t, useLocale } from "./i18n";
 import { usePanelWidths, type CollapsiblePanel } from "./panel-resizer";
 import {
@@ -147,7 +147,7 @@ import { useDesktopJump } from "./desktop-jump";
 import { RemoteRoomHost } from "./remote-room-host";
 import { BrowserNotificationPermission, browserNotificationPermission } from "./browser-notify";
 import { systemNoticeSource } from "./system-notify";
-import { AgentAccessMode, AgentSetupStep, agentCommandFor } from "./agent-setup";
+import { AgentAccessMode, AgentSetupStep } from "./agent-setup";
 import { DragDotsGlyph, PinGlyph, Icon } from "./app-icons";
 import {
   UnseenDoneMark,
@@ -454,7 +454,7 @@ export function App({
   const [connectionState, setConnectionState] = useState<"connecting" | "online" | "offline">(
     "connecting",
   );
-  const [commandCopied, setCommandCopied] = useState(false);
+  const [copiedCommand, setCopiedCommand] = useState<string>();
   const [copyError, setCopyError] = useState<string>();
   const [agentProvider, setAgentProvider] = useState<SelectableAgentProvider>("codex");
   // 默认完全访问（和 Orca 一样）：工作区档的沙箱常常拦住装依赖、跑测试、git 推送，接进来还得再改
@@ -466,7 +466,7 @@ export function App({
   const [agentStep, setAgentStep] = useState<AgentSetupStep>(1);
   const [mobilePanel, setMobilePanel] = useState<MobilePanel>();
   const [rejoinAgent, setRejoinAgent] = useState<
-    import("@superhive/protocol").RemovedLocalAgent & { participantId: string }
+    import("@superhive/protocol").RemovedLocalAgent & { participantId: string; identity: string }
   >();
   const [roomDialog, setRoomDialog] = useState<
     { mode: "create" } | { mode: "manage"; room: RoomSummary }
@@ -716,9 +716,21 @@ export function App({
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [currentRoomId, isOwner, local.enabled, local.worktrees]);
+  // 本机进程名单跨房间，访客在当前房间可以带入同名 Agent。按名字查设置、日志或模型前，
+  // 先排除这些访客，避免把两个成员的操作放在一起。
+  const roomLocalAgents = useMemo(() => {
+    const guestNames = new Set(
+      participants
+        .filter((member) => member.roomId === currentRoomId && member.access)
+        .map((member) => member.username.toLocaleLowerCase()),
+    );
+    return guestNames.size
+      ? local.agents.filter((agent) => !guestNames.has(agent.name.toLocaleLowerCase()))
+      : local.agents;
+  }, [currentRoomId, participants, local.agents]);
   const localAgentNames = useMemo(
-    () => new Set(local.agents.map((agent) => agent.name.toLocaleLowerCase())),
-    [local.agents],
+    () => new Set(roomLocalAgents.map((agent) => agent.name.toLocaleLowerCase())),
+    [roomLocalAgents],
   );
   const [settingsAgentId, setSettingsAgentId] = useState<string | undefined>();
   /** 从报错的「查看日志」打开设置：日志先展开 */
@@ -726,14 +738,14 @@ export function App({
   /** 「换个模型重试」正在选模型的那条调用 */
   const [retryModelFor, setRetryModelFor] = useState<Invocation | undefined>();
   const retryModelAgent = retryModelFor ? localAgentFor(retryModelFor.agentName) : undefined;
-  const settingsAgent = local.agents.find((agent) => agent.id === settingsAgentId);
+  const settingsAgent = roomLocalAgents.find((agent) => agent.id === settingsAgentId);
   function localAgentFor(name: string) {
     const key = name.toLocaleLowerCase();
-    return local.agents.find((agent) => agent.name.toLocaleLowerCase() === key);
+    return roomLocalAgents.find((agent) => agent.name.toLocaleLowerCase() === key);
   }
   /**
    * 房主自己用 hive join 接进来的 Agent（别的电脑上的，或服务器上用命令行、systemd 跑的）：不是本机 Agent，
-   * 设置里只有模型和思考强度（Server 推给它的 Bridge）。拿到本机 Agent 列表之后才判断得了；访客带进来的不算
+   * 除了身份还能改模型和思考强度（Server 推给它的 Bridge）。拿到本机 Agent 列表之后才判断得了；访客带进来的不算
    */
   function joinedAgent(participant: Participant | undefined): participant is Participant {
     return Boolean(
@@ -745,33 +757,41 @@ export function App({
       !localAgentFor(participant.username),
     );
   }
-  /** 正在看设置的 hive join 接进来的 Agent（名字） */
-  const [remoteSettingsName, setRemoteSettingsName] = useState<string | undefined>();
-  /** 「编辑身份」弹窗正在改的 Agent */
-  const [identityTarget, setIdentityTarget] = useState<Participant>();
+  /** 远端和访客的 Agent 都可以由房主设置当前房间的身份。 */
+  const [remoteSettingsId, setRemoteSettingsId] = useState<string>();
+  const remoteMember =
+    isOwner && remoteSettingsId
+      ? participants.find((item) => item.id === remoteSettingsId && item.roomId === currentRoomId)
+      : undefined;
+  const localMember =
+    settingsAgent &&
+    participants.find(
+      (item) =>
+        item.type === "agent" &&
+        !item.access &&
+        item.roomId === currentRoomId &&
+        item.username.toLocaleLowerCase() === settingsAgent.name.toLocaleLowerCase(),
+    );
   /** 房主从成员右键菜单打开的访客操作（续期、也让他进别的房间、移出）：对哪位、做哪个 */
   const [guestDialog, setGuestDialog] = useState<{
     participant: Participant;
     action: GuestMemberAction;
   }>();
   /** 本机 Agent 名字旁的设置入口（悬停成员行时出现）；写成函数而非组件，避免每次渲染重建按钮 */
-  function agentSettingsButton(name: string) {
-    const agent = localAgentFor(name);
+  function agentSettingsButton(participant: Participant) {
+    if (participant.access) return null;
+    const agent = localAgentFor(participant.username);
     if (!agent) {
-      const key = name.toLocaleLowerCase();
-      const participant = participants.find(
-        (item) => item.username.toLocaleLowerCase() === key && item.status !== "offline",
-      );
-      if (!joinedAgent(participant)) return null;
+      if (participant.status === "offline" || !joinedAgent(participant)) return null;
       return (
         <span className="guest-actions">
-          <Tooltip content={t("设置（模型、思考强度）")}>
+          <Tooltip content={t("设置（身份、模型、思考强度）")}>
             <Pressable
               className="guest-actions-trigger agent-settings-trigger"
               aria-label={t("{0} 的设置", { 0: participant.username })}
               onClick={(event) => {
                 event.stopPropagation();
-                setRemoteSettingsName(participant.username);
+                setRemoteSettingsId(participant.id);
               }}
               onKeyDown={stopActivationKeys}
             >
@@ -815,14 +835,6 @@ export function App({
       ]),
     [participants, local.agents, rejoinAgent],
   );
-  const selectedAgentCommand = useMemo(() => {
-    if (!meta) return t("加载中…");
-    return withServerUrl(
-      agentCommandFor(meta, agentProvider, username, agentAccess, takenAgentNames),
-      meta.httpUrl,
-      shareAddress.selected?.url,
-    );
-  }, [agentAccess, agentProvider, meta, shareAddress.selected, takenAgentNames, username]);
   const showNotificationPrompt =
     messageNotifications !== "off" &&
     notificationPermission === "default" &&
@@ -1198,7 +1210,7 @@ export function App({
     setAgentStep(1);
     setAgentProviderChosen(false);
     setAgentConnected(false);
-    setCommandCopied(false);
+    setCopiedCommand(undefined);
     setCopyError(undefined);
     setAgentDialogOpen(true);
   }, []);
@@ -1223,13 +1235,18 @@ export function App({
     if (!removed || !local.canManage) return;
     if (trigger) agentDialogTriggerRef.current = trigger;
     agentDialogReturnFocusRef.current = undefined;
-    setRejoinAgent({ ...removed, name: participant.username, participantId: participant.id });
+    setRejoinAgent({
+      ...removed,
+      name: participant.username,
+      participantId: participant.id,
+      identity: identityValue(participant),
+    });
     setAgentProvider(removed.provider);
     setAgentProviderChosen(true);
     setAgentAccess(removed.cwd ? "full" : "read-only");
     setAgentStep(2);
     setAgentConnected(false);
-    setCommandCopied(false);
+    setCopiedCommand(undefined);
     setCopyError(undefined);
     setAgentDialogOpen(true);
   }
@@ -1298,7 +1315,7 @@ export function App({
 
   const goToAgentStep = useCallback((step: AgentSetupStep) => {
     setAgentStep(step);
-    setCommandCopied(false);
+    setCopiedCommand(undefined);
     setCopyError(undefined);
     window.requestAnimationFrame(() => agentStepHeadingRef.current?.focus());
   }, []);
@@ -1315,6 +1332,7 @@ export function App({
     });
 
     const handleDialogKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.defaultPrevented) return;
       if (event.key === "Escape") {
         event.preventDefault();
         closeAgentDialog();
@@ -1555,8 +1573,13 @@ export function App({
       setError(undefined);
       setCurrentRoomId(roomId);
       closeMobilePanel(false);
-      // 右键菜单说的是原来那个房间里的成员 / 房间，切走就关
+      // 设置里的身份和重新接入时的草稿都属于原房间，切走就关。
       setContextMenu(undefined);
+      setAgentDialogOpen(false);
+      setRejoinAgent(undefined);
+      returnToAgentDialogRef.current = false;
+      setSettingsAgentId(undefined);
+      setRemoteSettingsId(undefined);
     },
     [awayFromLocal, closeMobilePanel, currentRoomId, enterRoom, markRoomRead],
   );
@@ -2252,16 +2275,16 @@ export function App({
     return `${origin}/#${currentRoomId}`;
   }
 
-  async function copyCommand() {
+  async function copyCommand(command: string) {
     if (!meta) return;
     setCopyError(undefined);
     try {
-      await copyTextToClipboard(selectedAgentCommand);
-      setCommandCopied(true);
+      await copyTextToClipboard(command);
+      setCopiedCommand(command);
       setAgentConnected(true);
-      window.setTimeout(() => setCommandCopied(false), 1500);
+      window.setTimeout(() => setCopiedCommand(undefined), 1500);
     } catch {
-      setCommandCopied(false);
+      setCopiedCommand(undefined);
       setCopyError(t("浏览器未允许自动复制，请选中上方命令后手动复制。"));
     }
   }
@@ -3003,6 +3026,22 @@ export function App({
       const failure: unknown = await response.json().catch(() => ({}));
       throw new Error(serverError(failure) ?? t("保存失败：{0}", { 0: `HTTP ${response.status}` }));
     }
+    // 响应可能先于广播到达。只补仍是提交时那条的成员，避免覆盖更新的在线状态或身份。
+    const { participant: updated } = (await response.json()) as { participant: Participant };
+    room.setParticipants((current) =>
+      current.map((item) => (item === participant ? updated : item)),
+    );
+  }
+
+  function identitySettings(member: Participant | undefined) {
+    if (!isOwner || !member || removedAgentFor(member)) return null;
+    return (
+      <AgentIdentitySettings
+        key={member.id}
+        participant={member}
+        onSave={(value) => saveAgentIdentity(member, value)}
+      />
+    );
   }
 
   /**
@@ -3018,7 +3057,10 @@ export function App({
         { label: t("复制名字"), onSelect: () => void copyForMenu(name) },
       ];
     }
-    const agent = participant.type === "agent" ? localAgentFor(participant.username) : undefined;
+    const agent =
+      participant.type === "agent" && !participant.access
+        ? localAgentFor(participant.username)
+        : undefined;
     const lead = isLeadAgent(participant);
     const act = (action: "start" | "stop" | "restart") =>
       void local.act(agent!.id, action).catch((reason: unknown) => {
@@ -3053,7 +3095,7 @@ export function App({
           })
         : [];
     // 设 / 取消主 Agent 放最上面（rd #13883）：整个菜单里唯一改房间设置的项，不用在任务、反馈里找；
-    // 「编辑身份…」也是房主改这个 Agent 在这个房间里的设置，跟在它后面（已移出的 Agent 不给改）
+    // 身份统一放在「设置」里，已移除的 Agent 在「重新接入」时改。
     const leadItems: ContextMenuItem[] =
       participant.type === "agent" && isOwner
         ? [
@@ -3064,7 +3106,13 @@ export function App({
                   onSelect: () => void setLeadAgent(participant.username),
                 },
             ...(!removed
-              ? [{ label: t("编辑身份…"), onSelect: () => setIdentityTarget(participant) }]
+              ? [
+                  {
+                    label: t("设置…"),
+                    onSelect: () =>
+                      agent ? setSettingsAgentId(agent.id) : setRemoteSettingsId(participant.id),
+                  },
+                ]
               : []),
             "separator",
           ]
@@ -3103,19 +3151,9 @@ export function App({
                   },
                 ]
               : []),
-            ...(!agent && joinedAgent(participant)
-              ? [
-                  "separator" as const,
-                  {
-                    label: t("设置…"),
-                    onSelect: () => setRemoteSettingsName(participant.username),
-                  },
-                ]
-              : []),
             ...(agent
               ? [
                   "separator" as const,
-                  { label: t("设置…"), onSelect: () => setSettingsAgentId(agent.id) },
                   {
                     label: local.mode === "device" ? t("复制会话命令") : t("在终端打开会话"),
                     onSelect: () => void openAgentTerminal(agent),
@@ -3302,7 +3340,7 @@ export function App({
     ...(local.enabled ? { openProxySettings } : {}),
     ...(local.enabled && local.canManage
       ? {
-          local,
+          local: { ...local, agents: roomLocalAgents },
           openRuntimeSettings: (tool: AgentCliTool) => {
             returnToAgentDialogRef.current = false;
             setRuntimesFocus(tool);
@@ -3968,13 +4006,8 @@ export function App({
           lead={
             currentRoom?.leadAgent?.toLocaleLowerCase() === settingsAgent.name.toLocaleLowerCase()
           }
-          lastModel={
-            participants.find(
-              (participant) =>
-                participant.type === "agent" &&
-                participant.username.toLocaleLowerCase() === settingsAgent.name.toLocaleLowerCase(),
-            )?.lastModel
-          }
+          identity={identitySettings(localMember)}
+          lastModel={localMember?.lastModel}
           local={local}
           takenNames={
             new Set([
@@ -3983,13 +4016,7 @@ export function App({
             ])
           }
           roomWorkspace={currentRoomWorkspace ?? undefined}
-          newSessionPending={
-            participants.find(
-              (participant) =>
-                participant.type === "agent" &&
-                participant.username.toLocaleLowerCase() === settingsAgent.name.toLocaleLowerCase(),
-            )?.newSessionPending
-          }
+          newSessionPending={localMember?.newSessionPending}
           onNewSession={() => local.newSession(settingsAgent.id, currentRoomId)}
           onOpenTerminal={() => void openAgentTerminal(settingsAgent)}
           initialLogsOpen={settingsLogsOpen}
@@ -4003,31 +4030,15 @@ export function App({
           }}
         />
       )}
-      {remoteSettingsName && (
+      {remoteMember && !removedAgentFor(remoteMember) && (
         <RemoteAgentSettingsDialog
-          key={`${currentRoomId}:${remoteSettingsName}`}
+          key={remoteMember.id}
           roomId={currentRoomId}
-          name={remoteSettingsName}
-          lastModel={
-            participants.find(
-              (participant) =>
-                participant.type === "agent" &&
-                participant.username.toLocaleLowerCase() === remoteSettingsName.toLocaleLowerCase(),
-            )?.lastModel
-          }
-          local={local}
-          onClose={() => setRemoteSettingsName(undefined)}
-        />
-      )}
-      {identityTarget && identityTarget.roomId === currentRoomId && (
-        <AgentIdentityDialog
-          key={identityTarget.id}
-          participant={
-            participants.find((participant) => participant.id === identityTarget.id) ??
-            identityTarget
-          }
-          onSave={(identity) => saveAgentIdentity(identityTarget, identity)}
-          onClose={() => setIdentityTarget(undefined)}
+          name={remoteMember.username}
+          identity={identitySettings(remoteMember)}
+          lastModel={remoteMember.lastModel}
+          local={joinedAgent(remoteMember) ? local : undefined}
+          onClose={() => setRemoteSettingsId(undefined)}
         />
       )}
       {guestDialog && guestDialog.participant.roomId === currentRoomId && isOwner && authToken && (
@@ -4097,14 +4108,14 @@ export function App({
           base={base}
           chooseAgentAccess={chooseAgentAccess}
           closeAgentDialog={closeAgentDialog}
-          commandCopied={commandCopied}
+          copiedCommand={copiedCommand}
           copyCommand={copyCommand}
           copyError={copyError}
           goToAgentStep={goToAgentStep}
           local={local}
           meta={meta}
           openRuntimeSettings={openRuntimeSettings}
-          selectedAgentCommand={selectedAgentCommand}
+          roomId={currentRoomId}
           setAgentConnected={setAgentConnected}
           setAgentProvider={setAgentProvider}
           setAgentProviderChosen={setAgentProviderChosen}

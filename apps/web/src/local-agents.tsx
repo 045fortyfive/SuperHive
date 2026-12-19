@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import { AgentIdentityField } from "./agent-identity";
 import { localizeServerPayload, serverError } from "./server-text";
 import type {
   AgentCodeVersion,
@@ -2012,6 +2013,8 @@ export function LocalLaunch({
   provider,
   access,
   defaultName,
+  onNameChange,
+  identity,
   takenNames,
   providerLabel,
   children,
@@ -2025,7 +2028,14 @@ export function LocalLaunch({
    * 关联表单，回车照样提交）；不给就在表单最后占满一行
    */
   submitSlot?: HTMLElement | null;
-  rejoin?: { participantId: string; name: string; cwd: string | null };
+  rejoin?: { participantId: string; name: string; cwd: string | null; identity: string };
+  onNameChange?: (name: string) => void;
+  identity?: {
+    roomId: string;
+    ownerName: string;
+    value: string;
+    onChange: (value: string) => void;
+  };
   /** 这次接入的 Agent 用的模型（写进它自己的模型设置）；不给就跟着运行时的默认模型 */
   model?: string;
   /** 房间里已有的成员名（小写）：一次接入多个时给后面几个自增取名用 */
@@ -2125,6 +2135,14 @@ export function LocalLaunch({
     setSubmitting(true);
     setError(undefined);
     const created: string[] = [];
+    const roomIdentity =
+      identity && identity.value.trim() !== (rejoin?.identity ?? "").trim()
+        ? {
+            roomId: identity.roomId,
+            ownerName: identity.ownerName,
+            identity: identity.value.trim(),
+          }
+        : undefined;
     try {
       // 逐个创建：某一个失败（比如重名）就停下，已经启动的照常显示
       for (const agentName of batchNames) {
@@ -2133,6 +2151,7 @@ export function LocalLaunch({
           name: agentName,
           access,
           ...(rejoin ? { rejoinParticipantId: rejoin.participantId } : {}),
+          ...(roomIdentity ? { roomIdentity } : {}),
           ...(access === "read-only" ? {} : { cwd: cwd.trim() }),
           ...(model ? { model } : {}),
           ...(mcpSelectable && mcpDisabled.size > 0 ? { mcpDisabled: [...mcpDisabled] } : {}),
@@ -2230,6 +2249,7 @@ export function LocalLaunch({
                 onChange={(event) => {
                   nameEditedRef.current = true;
                   setName(event.target.value);
+                  onNameChange?.(event.target.value);
                 }}
                 maxLength={32}
                 required
@@ -2254,6 +2274,14 @@ export function LocalLaunch({
             <p className="local-launch-batch">
               {t("将依次启动：{0}", { 0: batchNames.join("、") })}
             </p>
+          )}
+          {identity && (
+            <AgentIdentityField
+              value={identity.value}
+              onChange={identity.onChange}
+              readOnly={submitting}
+              hint={count > 1 ? t("这批 Agent 共用，仅本房间") : t("选填，仅本房间")}
+            />
           )}
           {access === "full" && (
             <p className="local-launch-warning" role="note">
@@ -2340,7 +2368,7 @@ export function LocalLaunch({
           {!submitSlot && submitButton}
         </form>
       )}
-      {!rejoin && (
+      {!rejoin && children && (
         <Disclosure className="local-launch-command" summary={t("或复制命令，到其他终端运行")}>
           {children}
         </Disclosure>

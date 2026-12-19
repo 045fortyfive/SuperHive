@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   runtimeReasoningEfforts,
   type AgentLastModel,
@@ -20,6 +20,8 @@ import { AgentAccessSettings } from "./agent-access-settings";
 import { AgentNameSettings } from "./agent-name-settings";
 import { Checkbox } from "./checkbox";
 import { Pressable } from "./pressable";
+import { trapTab } from "./app-dialog";
+import { returnFocus } from "./focus-return";
 
 function CloseGlyph() {
   return (
@@ -197,8 +199,48 @@ export function CurrentModelNote({
   return text ? <p className="agent-model-current">{text}</p> : null;
 }
 
+/** 从齿轮或右键菜单进入设置，关闭后回到原来的成员。 */
+export function useAgentSettingsFocus(onClose: () => void) {
+  const closeRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    let active = document.activeElement;
+    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    const opener = active instanceof HTMLElement ? active : null;
+    // 菜单卸载时会把焦点还给成员行。在同一轮 effect 里接过焦点，否则下一次回车会在背景提及它。
+    const dialog = closeRef.current?.closest('[role="dialog"]');
+    const identity = dialog?.querySelector<HTMLTextAreaElement>(
+      ".agent-identity-settings textarea",
+    );
+    (identity ?? closeRef.current)?.focus({ preventScroll: true });
+    // 保存等操作可能移除原来聚焦的按钮，这时 Tab 仍应回到面板。
+    const enter = (event: KeyboardEvent) => {
+      if (event.key !== "Tab" || event.defaultPrevented) return;
+      if (event.target !== opener && event.target !== document.body) return;
+      event.preventDefault();
+      closeRef.current?.focus({ preventScroll: true });
+    };
+    window.addEventListener("keydown", enter);
+    return () => {
+      window.removeEventListener("keydown", enter);
+      if (opener?.isConnected && document.activeElement === document.body) returnFocus(opener);
+    };
+  }, []);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.isComposing && !event.defaultPrevented) {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  return closeRef;
+}
+
 export function AgentSettingsDialog({
   agent,
+  identity,
   lead = false,
   lastModel,
   local,
@@ -212,6 +254,7 @@ export function AgentSettingsDialog({
   onNewSession,
 }: {
   agent: LocalAgent;
+  identity?: ReactNode;
   /** 从报错的「查看日志」打开：日志先展开 */
   initialLogsOpen?: boolean;
   /** 「反馈问题」：关掉设置，打开反馈弹窗并带上这个 Agent 的信息和日志 */
@@ -400,13 +443,7 @@ export function AgentSettingsDialog({
     void load(false).then(() => (canManage ? load(true) : undefined));
   }, [load, canManage]);
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  const closeRef = useAgentSettingsFocus(onClose);
 
   /** MCP 开关：勾了就存；运行中的进程下一次回复按新的工具开局 */
   const mcpSave = useAutoSave((ok) => {
@@ -439,6 +476,9 @@ export function AgentSettingsDialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby="agent-settings-title"
+        onKeyDown={(event) => {
+          if (event.key === "Tab") trapTab(event, event.currentTarget);
+        }}
       >
         <header className="invite-dialog-header">
           <div>
@@ -552,13 +592,8 @@ export function AgentSettingsDialog({
                       ? t("已安排重启：手上的任务都做完就重启。")
                       : t("「重启」等它手上的任务都做完再重启；「立即重启」会中断正在执行的任务。")}
             </p>
-            <p>
-              {t(
-                "重启、停止这个 Agent，修改它的名字、权限、模型和加载哪些本机 MCP。每个 MCP 的工具说明会在每个会话开局整段发给模型，体积大的会明显增加新会话和缓存过期时的费用。hive 始终加载。",
-              )}
-            </p>
           </div>
-          <IconButton className="dialog-close" label={t("关闭")} onClick={onClose}>
+          <IconButton ref={closeRef} className="dialog-close" label={t("关闭")} onClick={onClose}>
             <CloseGlyph />
           </IconButton>
         </header>
@@ -592,6 +627,7 @@ export function AgentSettingsDialog({
           )}
           {logsOpen && <LogViewer load={local.logs} agentId={agent.id} />}
           <AgentNameSettings
+            identity={identity}
             agent={agent}
             local={local}
             takenNames={takenNames}
@@ -685,6 +721,13 @@ export function AgentSettingsDialog({
               </small>
             </span>
           </label>
+          {data?.supported && data.servers.length > 0 && (
+            <p className="agent-mcp-hint">
+              {t(
+                "每次新会话都会发送 MCP 工具说明。加载越多，开局和缓存过期后的费用越高。hive 始终加载。",
+              )}
+            </p>
+          )}
           <McpChecklist
             data={data}
             failed={error !== undefined}
