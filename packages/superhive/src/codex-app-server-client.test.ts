@@ -13,6 +13,7 @@ import {
   type AppServerTransport,
 } from "./codex-app-server-client.js";
 import {
+  type AgentReplyInput,
   AgentCancelledError,
   AgentExecutionUncertainError,
   AgentNonRetryableError,
@@ -100,6 +101,7 @@ function agentMessage(text: string, phase: string | null = null) {
 function defaultHandlers(overrides: Record<string, Handler> = {}): Record<string, Handler> {
   return {
     initialize: ok({ userAgent: "fake" }),
+    "config/read": ok({ config: {} }),
     "thread/start": ok({ thread: { id: "thread-new" } }),
     "thread/resume": (message, server) =>
       server.emit({ id: message.id, result: { thread: { id: message.params.threadId } } }),
@@ -618,11 +620,12 @@ describe("CodexAppServerResponder", () => {
     expect(server.methods()).toEqual([
       "initialize",
       "initialized",
+      "config/read",
       "thread/resume",
       "turn/start",
       "turn/start",
     ]);
-    expect(server.sent[2]!.params).toMatchObject({
+    expect(server.sent[3]!.params).toMatchObject({
       threadId: "thread-old",
       cwd: "/workspace",
       sandbox: "read-only",
@@ -630,6 +633,30 @@ describe("CodexAppServerResponder", () => {
       developerInstructions: "r",
       excludeTurns: true,
     });
+  });
+
+  it("refuses implicit thread replacement after a tool even with a full prompt", async () => {
+    const { responder, servers } = setup(
+      defaultHandlers({
+        "thread/resume": (msg, server) =>
+          server.emit({
+            id: msg.id,
+            error: { code: -32600, message: "no rollout found for thread id thread-old" },
+          }),
+      }),
+    );
+    await expect(
+      responder.reply({
+        instructions: "r",
+        prompt: "continue",
+        threadId: "thread-old",
+        refreshInstructions: true,
+        preventSessionReset: true,
+      }),
+    ).rejects.toBeInstanceOf(AgentSessionInvalidError);
+    expect(servers[0]!.methods()).not.toContain("thread/start");
+    expect(servers[0]!.methods()).not.toContain("turn/start");
+    await responder.close();
   });
 
   it("starts a new thread when resume fails and the prompt carries the full context", async () => {
@@ -654,6 +681,7 @@ describe("CodexAppServerResponder", () => {
     expect(servers[0]!.methods()).toEqual([
       "initialize",
       "initialized",
+      "config/read",
       "thread/resume",
       "thread/start",
       "turn/start",
@@ -678,7 +706,12 @@ describe("CodexAppServerResponder", () => {
       false,
     );
     // 没开新会话、也没发执行请求：新会话要等 Bridge 带上完整上下文再开
-    expect(servers[0]!.methods()).toEqual(["initialize", "initialized", "thread/resume"]);
+    expect(servers[0]!.methods()).toEqual([
+      "initialize",
+      "initialized",
+      "config/read",
+      "thread/resume",
+    ]);
     expect((responder as any).active).toBeUndefined();
   });
 
@@ -788,6 +821,33 @@ describe("CodexAppServerResponder", () => {
     await expect(failure).rejects.toBeInstanceOf(AgentUpstreamError);
     await expect(failure).rejects.toThrow("上游模型服务出错：rate limit exceeded");
     expect(((await failure.catch((error) => error)) as AgentUpstreamError).threadId).toBeTruthy();
+  });
+
+  it("reports tool execution in a rate-limited terminal event even without item notifications", async () => {
+    const { responder } = setup(
+      defaultHandlers({
+        "turn/start": (message, server) => {
+          server.emit({ id: message.id, result: { turn: { id: "t" } } });
+          server.emit({
+            method: "turn/completed",
+            params: {
+              threadId: message.params.threadId,
+              turn: {
+                id: "t",
+                status: "failed",
+                items: [{ type: "mcpToolCall", id: "tool" }],
+                error: { message: "rate limit exceeded", codexErrorInfo: "rate_limit_exceeded" },
+              },
+            },
+          });
+        },
+      }),
+    );
+    await expect(responder.reply({ instructions: "r", prompt: "p" })).rejects.toMatchObject({
+      name: "AgentUpstreamError",
+      executed: true,
+    });
+    await responder.close();
   });
 
   it("rejects an unexpected interruption that was not requested", async () => {
@@ -1002,7 +1062,8 @@ describe("CodexAppServerResponder", () => {
         server.emit({ id: 102, method: "execCommandApproval", params: {} });
         server.emit({ id: 103, method: "applyPatchApproval", params: {} });
         server.emit({ id: 104, method: "mcpServer/elicitation/request", params: {} });
-        server.emit({ id: "x", method: "item/tool/requestUserInput", params: {} });
+        server.emit({ id: "x", method: "unknown/request", params: {} });
+        server.emit({ id: "input", method: "item/tool/requestUserInput", params: {} });
         server.emit({
           method: "turn/completed",
           params: { threadId, turn: { id: "t", status: "completed", items: [agentMessage("ok")] } },
@@ -1024,6 +1085,7 @@ describe("CodexAppServerResponder", () => {
       _meta: null,
     });
     expect(server.responseTo("x")?.error).toMatchObject({ code: -32601 });
+    expect(server.responseTo("input")?.result).toEqual({ answers: {} });
   });
 
   it("hands workspace approval requests to a human and answers Codex with the decision", async () => {
@@ -1046,6 +1108,8 @@ describe("CodexAppServerResponder", () => {
           id: 202,
           method: "mcpServer/elicitation/request",
           params: {
+            threadId,
+            turnId: null,
             serverName: "github",
             message: "确认合并 PR #3？",
             requestedSchema: { type: "object", properties: {} },
@@ -1055,6 +1119,8 @@ describe("CodexAppServerResponder", () => {
           id: 203,
           method: "mcpServer/elicitation/request",
           params: {
+            threadId,
+            turnId: "t",
             serverName: "x",
             message: "填表",
             requestedSchema: { type: "object", properties: { name: { type: "string" } } },
@@ -1090,7 +1156,7 @@ describe("CodexAppServerResponder", () => {
     expect(server.responseTo(200)?.result).toEqual({ decision: "accept" });
     expect(server.responseTo(201)?.result).toEqual({ decision: "decline" });
     expect(server.responseTo(202)?.result).toMatchObject({ action: "accept" });
-    // 要填字段的表单问不了人：照旧拒绝
+    // 只有审批回调、没有提问回调，不能代填字段
     expect(server.responseTo(203)?.result).toMatchObject({ action: "decline" });
     complete();
     await reply;
@@ -1272,10 +1338,11 @@ describe("CodexAppServerResponder", () => {
     expect(servers[1]!.methods()).toEqual([
       "initialize",
       "initialized",
+      "config/read",
       "thread/resume",
       "turn/start",
     ]);
-    expect(servers[1]!.sent[2]!.params).toMatchObject({ threadId: "thread-old" });
+    expect(servers[1]!.sent[3]!.params).toMatchObject({ threadId: "thread-old" });
     await responder.close();
   });
 
@@ -1587,4 +1654,1382 @@ describe("isAppServerUnsupported", () => {
     expect(isAppServerUnsupported(new Error("stdin is not a terminal"))).toBe(false);
     expect(isAppServerUnsupported(new Error("HTTP 502"))).toBe(false);
   });
+});
+
+const fixture = { instructions: "rules", prompt: "next", threadId: "thread-new" };
+const current = { threadId: fixture.threadId, turnId: "now" };
+function finish(server: FakeAppServer, items: unknown[], id = current.turnId) {
+  server.emit({
+    method: "turn/completed",
+    params: { threadId: fixture.threadId, turn: { id, status: "completed", items } },
+  });
+}
+function account(server: FakeAppServer, turnId: string, inputTokens: number, totalTokens: number) {
+  server.emit({
+    method: "thread/tokenUsage/updated",
+    params: {
+      threadId: fixture.threadId,
+      turnId,
+      tokenUsage: { last: { inputTokens, outputTokens: 4 }, total: { totalTokens } },
+    },
+  });
+}
+
+describe("Codex turn isolation and delivery", () => {
+  it.each(["current", "previous"])(
+    "keeps pre-ack tool evidence private until confirmed (%s)",
+    async (origin) => {
+      const events: string[] = [];
+      let release!: () => void;
+      const saved = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const { responder, servers } = setup(
+        defaultHandlers({
+          "turn/start": () => {
+            events.push("sent");
+          },
+        }),
+      );
+      const answer = responder.reply({
+        ...fixture,
+        beforeTurnStart: async () => {
+          await saved;
+          events.push("pending");
+          return () => {
+            events.push("confirmed");
+          };
+        },
+        onTrace: (step) => {
+          events.push(step.id);
+        },
+      });
+      await flush();
+      const server = servers[0]!;
+      expect(server.methods()).not.toContain("turn/start");
+      release();
+      await flush();
+      const start = server.sent.find((m) => m.method === "turn/start")!;
+      server.emit({
+        method: "item/started",
+        params: {
+          ...current,
+          turnId: origin === "current" ? current.turnId : "old",
+          item: { type: "mcpToolCall", id: "step", server: "hive", tool: "hive_create_probe" },
+        },
+      });
+      expect(events).toEqual(["pending", "sent"]);
+      server.emit({ id: start.id, result: { turn: { id: current.turnId } } });
+      expect(events).toEqual([
+        "pending",
+        "sent",
+        ...(origin === "current" ? ["step"] : []),
+        "confirmed",
+      ]);
+      finish(server, [agentMessage("done")]);
+      await expect(answer).resolves.toMatchObject({ text: "done" });
+      await responder.close();
+    },
+  );
+
+  it("does not send turn/start if saving the pending start fails", async () => {
+    const { responder, servers } = setup(defaultHandlers());
+    await expect(
+      responder.reply({
+        ...fixture,
+        beforeTurnStart: async () => {
+          throw new Error("disk unavailable");
+        },
+      }),
+    ).rejects.toBeInstanceOf(AgentNonRetryableError);
+    expect(servers[0]!.methods()).not.toContain("turn/start");
+    await responder.close();
+  });
+
+  it.each(["before", "after"])(
+    "marks a steer uncertain if completion is in the same batch (%s ack)",
+    async (timing) => {
+      const { responder, servers } = setup(
+        defaultHandlers({
+          "turn/start": ok({ turn: { id: current.turnId } }),
+          "turn/steer": (msg, server) => {
+            if (timing === "before") finish(server, [agentMessage("original")]);
+            server.emit({ id: msg.id, result: { turnId: current.turnId } });
+            if (timing === "after") finish(server, [agentMessage("original")]);
+          },
+        }),
+      );
+      const answer = responder.reply(fixture);
+      await flush();
+      await expect(responder.steer("extra")).rejects.toBeInstanceOf(AgentExecutionUncertainError);
+      await expect(answer).resolves.toMatchObject({ text: "original" });
+      const next = responder.reply(fixture);
+      await flush();
+      finish(servers[0]!, [agentMessage("next")]);
+      await expect(next).resolves.toMatchObject({ text: "next" });
+      await responder.close();
+    },
+  );
+
+  it.each([
+    { moderation: { display: { mode: "hide" } } },
+    { delivery: "async" },
+    { phase: "partial_answer" },
+    { phase: "commentary" },
+    { text: "" },
+  ])(
+    "respects a terminal correction for an already completed message ID %j",
+    async (correction) => {
+      const { responder, servers } = setup(
+        defaultHandlers({ "turn/start": ok({ turn: { id: current.turnId } }) }),
+      );
+      const answer = responder.reply(fixture);
+      await flush();
+      const server = servers[0]!;
+      const item = agentMessage("candidate", "final_answer");
+      server.emit({ method: "item/completed", params: { ...current, item } });
+      finish(server, [{ ...item, ...correction }]);
+      await expect(answer).rejects.toMatchObject({ settled: true });
+      await responder.close();
+    },
+  );
+
+  it.each(["commentary", "partial_answer", "unknown", "empty"])(
+    "keeps %s out of the final response without locking the next request",
+    async (phase) => {
+      const observed = vi.fn();
+      const trace = vi.fn();
+      const { responder, servers } = setup(
+        defaultHandlers({
+          "turn/start": (msg, server) => {
+            server.emit({ id: msg.id, result: { turn: { id: current.turnId } } });
+            if (msg.params.input[0].text === "next") {
+              finish(server, [agentMessage("recovered")]);
+              return;
+            }
+            if (phase !== "empty")
+              server.emit({
+                method: "item/completed",
+                params: { ...current, item: agentMessage("progress", phase) },
+              });
+            account(server, current.turnId, 200, 204);
+            finish(server, []);
+          },
+        }),
+      );
+      const error = await responder
+        .reply({ ...fixture, prompt: "first", onUsage: observed, onTrace: trace })
+        .catch((e) => e);
+      expect(error).toBeInstanceOf(AgentExecutionUncertainError);
+      expect(error.settled).toBe(true);
+      expect(observed).toHaveBeenCalledWith(
+        expect.objectContaining({ requests: 1, inputTokens: 200 }),
+      );
+      if (phase !== "empty")
+        expect(trace).toHaveBeenCalledWith(expect.objectContaining({ text: "progress" }));
+      await expect(responder.reply(fixture)).resolves.toMatchObject({ text: "recovered" });
+      expect(servers[0]!.methods().filter((m) => m === "turn/start")).toHaveLength(2);
+      await responder.close();
+    },
+  );
+
+  it.each([
+    { delivery: "async" },
+    { moderation: { display: { mode: "hide" } } },
+    { moderation: { display: { mode: "block" } } },
+  ])("does not deliver or preview a hidden or async item %j", async (extra) => {
+    const onTrace = vi.fn();
+    const { responder, servers } = setup(
+      defaultHandlers({ "turn/start": ok({ turn: { id: current.turnId } }) }),
+    );
+    const answer = responder.reply({ ...fixture, onTrace });
+    await flush();
+    const server = servers[0]!;
+    const item = { ...agentMessage("hidden", "commentary"), id: "x", ...extra };
+    server.emit({ method: "item/started", params: { ...current, item } });
+    server.emit({
+      method: "item/agentMessage/delta",
+      params: { ...current, itemId: "x", delta: "hidden" },
+    });
+    server.emit({ method: "item/completed", params: { ...current, item } });
+    finish(server, [{ ...item, phase: "final_answer" }]);
+    await expect(answer).rejects.toMatchObject({ settled: true });
+    expect(onTrace).not.toHaveBeenCalled();
+    await responder.close();
+  });
+  it("does not fall back to a draft when the explicit final answer is empty", async () => {
+    const { responder, servers } = setup(
+      defaultHandlers({ "turn/start": ok({ turn: { id: current.turnId } }) }),
+    );
+    const answer = responder.reply(fixture);
+    await flush();
+    finish(servers[0]!, [agentMessage("draft"), agentMessage("  ", "final_answer")]);
+    await expect(answer).rejects.toMatchObject({ settled: true });
+    await responder.close();
+  });
+
+  it("finds the final answer in turn.items even when progress was already delivered", async () => {
+    const { responder } = setup(
+      defaultHandlers({
+        "turn/start": (msg, server) => {
+          server.emit({ id: msg.id, result: { turn: { id: current.turnId } } });
+          server.emit({
+            method: "item/completed",
+            params: { ...current, item: agentMessage("update", "commentary") },
+          });
+          finish(server, [agentMessage("delivery", "final_answer")]);
+        },
+      }),
+    );
+    await expect(responder.reply(fixture)).resolves.toMatchObject({ text: "delivery" });
+    await responder.close();
+  });
+
+  it("waits for turn/start to attribute early events and ignores resumed and late usage", async () => {
+    const trace = vi.fn();
+    const { responder } = setup(
+      defaultHandlers({
+        "turn/start": (msg, server) => {
+          account(server, "previous", 150, 154);
+          server.emit({
+            method: "turn/started",
+            params: { threadId: fixture.threadId, turn: { id: "previous" } },
+          });
+          server.emit({
+            method: "item/started",
+            params: { ...current, turnId: "previous", item: { id: "prior", type: "fileChange" } },
+          });
+          account(server, current.turnId, 200, 358);
+          server.emit({ id: msg.id, result: { turn: { id: current.turnId } } });
+          account(server, "previous", 150, 154);
+          account(server, current.turnId, 200, 358);
+          account(server, current.turnId, 250, 612);
+          finish(server, [agentMessage("right")]);
+          finish(server, [agentMessage("wrong")], "previous");
+        },
+      }),
+    );
+    const reply = await responder.reply({ ...fixture, onTrace: trace });
+    expect(reply).toMatchObject({
+      text: "right",
+      usage: { requests: 2, inputTokens: 450, outputTokens: 8 },
+    });
+    expect(trace).not.toHaveBeenCalled();
+    await responder.close();
+  });
+
+  it("cannot be completed by an older turn before the start acknowledgement", async () => {
+    const { responder } = setup(
+      defaultHandlers({
+        "turn/start": (msg, server) => {
+          finish(server, [agentMessage("old")], "previous");
+          account(server, "previous", 150, 154);
+          server.emit({
+            method: "item/completed",
+            params: { ...current, item: agentMessage("new", "final_answer") },
+          });
+          account(server, current.turnId, 200, 358);
+          finish(server, []);
+          server.emit({ id: msg.id, result: { turn: { id: current.turnId } } });
+        },
+      }),
+    );
+    await expect(responder.reply(fixture)).resolves.toMatchObject({
+      text: "new",
+      usage: { requests: 1, inputTokens: 200 },
+    });
+    await responder.close();
+  });
+
+  it("does not accept a terminal message without an id as a confirmed result", async () => {
+    const { responder } = setup(
+      defaultHandlers({
+        "turn/start": (msg, server) => {
+          server.emit({ id: msg.id, result: { turn: { id: current.turnId } } });
+          server.emit({
+            method: "turn/completed",
+            params: {
+              threadId: fixture.threadId,
+              turn: { status: "completed", items: [agentMessage("no id")] },
+            },
+          });
+        },
+      }),
+    );
+    await expect(responder.reply(fixture)).rejects.toMatchObject({ settled: false });
+    await expect(responder.reply(fixture)).rejects.toBeInstanceOf(AgentNonRetryableError);
+    await responder.close();
+  });
+
+  it("treats a completed tool as executed even if the start event is missing", async () => {
+    const { responder } = setup(
+      defaultHandlers({
+        "turn/start": (msg, server) => {
+          server.emit({ id: msg.id, result: { turn: { id: current.turnId } } });
+          server.emit({
+            method: "item/completed",
+            params: { ...current, item: { type: "commandExecution", id: "tool" } },
+          });
+          server.emit({
+            method: "turn/completed",
+            params: {
+              threadId: fixture.threadId,
+              turn: {
+                id: current.turnId,
+                status: "failed",
+                error: { message: "invalid_encrypted_content" },
+              },
+            },
+          });
+        },
+      }),
+    );
+    await expect(responder.reply(fixture)).rejects.toMatchObject({ executed: true });
+    await responder.close();
+  });
+
+  it("recovers after an explicit invalid-parameters rejection without replaying it", async () => {
+    const { responder, servers } = setup(
+      defaultHandlers({
+        "turn/start": (msg, server) => {
+          if (msg.params.effort === "bogus")
+            server.emit({ id: msg.id, error: { code: -32602, message: "private detail" } });
+          else defaultHandlers()["turn/start"]!(msg, server);
+        },
+      }),
+    );
+    const failure = await responder.reply({ ...fixture, effort: "bogus" }).catch((e) => e);
+    expect(failure).toBeInstanceOf(AgentNonRetryableError);
+    expect(failure.message).not.toContain("private detail");
+    await expect(responder.reply(fixture)).resolves.toMatchObject({ text: "done" });
+    expect(servers[0]!.methods().filter((m) => m === "turn/start")).toHaveLength(2);
+    await responder.close();
+  });
+
+  it("does not confirm a steer acknowledged against another turn", async () => {
+    const { responder } = setup(
+      defaultHandlers({
+        "turn/start": ok({ turn: { id: current.turnId } }),
+        "turn/steer": ok({ turnId: "previous" }),
+      }),
+    );
+    const answer = responder.reply(fixture).catch((e) => e);
+    await flush();
+    await expect(responder.steer("extra")).rejects.toBeInstanceOf(AgentExecutionUncertainError);
+    expect(await answer).toBeInstanceOf(AgentExecutionUncertainError);
+    await responder.close();
+  });
+
+  it("restores an unknown default through a fresh resume of the original model", async () => {
+    const thread = { thread: { id: fixture.threadId }, model: "custom", reasoningEffort: null };
+    const { responder, servers } = setup(
+      defaultHandlers({
+        "thread/start": ok(thread),
+        "thread/resume": ok(thread),
+        "model/list": ok({ data: [] }),
+      }),
+    );
+    await responder.reply({
+      instructions: "rules",
+      prompt: "first",
+      model: "other",
+      effort: "high",
+    });
+    await responder.reply(fixture);
+    await responder.reply(fixture);
+    expect(servers).toHaveLength(2);
+    expect(servers[0]!.killed).toBe(true);
+    expect(servers[1]!.sent.find((m) => m.method === "thread/resume")?.params).toMatchObject({
+      threadId: fixture.threadId,
+      model: "custom",
+    });
+    expect(
+      servers[1]!.sent.filter((m) => m.method === "turn/start").map((m) => m.params.effort),
+    ).toEqual([undefined, undefined]);
+    await responder.close();
+  });
+
+  it("shows progress deltas only from this turn, keeps final text private until completion", async () => {
+    const onTrace = vi.fn();
+    const onProgress = vi.fn();
+    const { responder, servers } = setup(
+      defaultHandlers({ "turn/start": ok({ turn: { id: current.turnId } }) }),
+    );
+    const answer = responder.reply({ ...fixture, onTrace, onProgress });
+    await flush();
+    const server = servers[0]!;
+    const begin = (id: string, phase: string) =>
+      server.emit({
+        method: "item/started",
+        params: { ...current, item: { id, type: "agentMessage", phase, text: "" } },
+      });
+    const delta = (itemId: string, text: string, turnId = current.turnId) =>
+      server.emit({
+        method: "item/agentMessage/delta",
+        params: { ...current, turnId, itemId, delta: text },
+      });
+    begin("update", "commentary");
+    delta("update", "unrelated", "old");
+    delta("wrong", "unrelated");
+    delta("update", "Checking");
+    expect(onTrace).toHaveBeenCalledTimes(1);
+    expect(onTrace.mock.calls[0]![0]).toMatchObject({
+      id: "update",
+      kind: "text",
+      text: "Checking",
+    });
+    server.emit({
+      method: "item/completed",
+      params: { ...current, item: { ...agentMessage("Checked", "commentary"), id: "update" } },
+    });
+    expect(onTrace.mock.calls[1]![0]).toMatchObject({
+      id: "update",
+      text: "Checked",
+      endedAt: expect.any(String),
+    });
+    begin("final", "final_answer");
+    delta("final", "draft contents");
+    expect(onTrace).toHaveBeenCalledTimes(2);
+    expect(onProgress).toHaveBeenCalledWith(expect.stringContaining("正在生成回复"));
+    expect(JSON.stringify(onProgress.mock.calls)).not.toContain("draft contents");
+    server.emit({
+      method: "item/completed",
+      params: { threadId: current.threadId, item: agentMessage("missing id", "final_answer") },
+    });
+    finish(server, []);
+    await expect(answer).rejects.toMatchObject({ settled: true });
+    await responder.close();
+  });
+
+  const compactionReplayTimings = [
+    "warm",
+    "resume",
+    "before ack",
+    "after ack",
+    "after replay",
+    "after compaction",
+    "late marker",
+    "stale first",
+  ];
+  it.each(compactionReplayTimings)(
+    "excludes the previous total replayed with the compaction turn ID (%s)",
+    async (timing) => {
+      const usage = (server: FakeAppServer, turnId: string, totalTokens: number) => {
+        const last =
+          totalTokens === 113
+            ? { inputTokens: 110, cachedInputTokens: 26, outputTokens: 3 }
+            : totalTokens === 237
+              ? { inputTokens: 120, cachedInputTokens: 27, outputTokens: 4 }
+              : { inputTokens: 130, cachedInputTokens: 28, outputTokens: 5 };
+        server.emit({
+          method: "thread/tokenUsage/updated",
+          params: { ...current, turnId, tokenUsage: { last, total: { totalTokens } } },
+        });
+      };
+      const { responder } = setup(
+        defaultHandlers({
+          "thread/resume": (msg, server) => {
+            server.emit({ id: msg.id, result: { thread: { id: fixture.threadId } } });
+            if (timing === "resume") usage(server, "previous", 113);
+            if (timing === "stale first") account(server, "older", 40, 44);
+          },
+          "turn/start": (msg, server) => {
+            if (msg.params.input[0].text === "first") {
+              server.emit({ id: msg.id, result: { turn: { id: "previous" } } });
+              usage(server, "previous", 113);
+              finish(server, [agentMessage("first")], "previous");
+              return;
+            }
+            if (timing === "before ack") usage(server, "previous", 113);
+            server.emit({ id: msg.id, result: { turn: { id: current.turnId } } });
+            if (timing === "after ack" || timing === "stale first") usage(server, "previous", 113);
+            const compact = { type: "contextCompaction", id: "compact" };
+            if (timing !== "late marker")
+              server.emit({ method: "item/started", params: { ...current, item: compact } });
+            usage(server, current.turnId, 113);
+            if (timing === "after replay" || timing === "late marker")
+              usage(server, "previous", 113);
+            usage(server, current.turnId, 237);
+            if (timing === "after compaction") usage(server, "previous", 113);
+            server.emit({
+              method: "thread/tokenUsage/updated",
+              params: {
+                ...current,
+                tokenUsage: { last: { totalTokens: 12998 }, total: { totalTokens: 237 } },
+              },
+            });
+            usage(server, "previous", 372);
+            usage(server, current.turnId, 372);
+            finish(
+              server,
+              timing === "late marker" ? [compact, agentMessage("done")] : [agentMessage("done")],
+            );
+          },
+        }),
+      );
+      if (timing === "warm") await responder.reply({ instructions: "rules", prompt: "first" });
+      const onUsage = vi.fn();
+      const answer = await responder.reply({ ...fixture, onUsage });
+      expect(answer.compacted).toBe(true);
+      expect(answer.usage).toMatchObject({
+        requests: 2,
+        inputTokens: 195,
+        cacheReadTokens: 55,
+        outputTokens: 9,
+        firstRequest: { inputTokens: 93, cacheReadTokens: 27 },
+        lastContextTokens: 130,
+      });
+      expect(onUsage).toHaveBeenCalledWith(answer.usage);
+      await responder.close();
+    },
+  );
+
+  it.each(["failed", "interrupted", "cancelled"])(
+    "accounts for work once despite a late compaction replay (%s)",
+    async (outcome) => {
+      const controller = new AbortController();
+      const onUsage = vi.fn();
+      const { responder, servers } = setup(
+        defaultHandlers({
+          "turn/start": ok({ turn: { id: current.turnId } }),
+          "turn/interrupt": ok({}),
+        }),
+      );
+      const answer = responder.reply({ ...fixture, signal: controller.signal, onUsage });
+      await flush();
+      const server = servers[0]!;
+      server.emit({
+        method: "item/started",
+        params: { ...current, item: { type: "contextCompaction", id: "compact" } },
+      });
+      account(server, current.turnId, 1500, 1504);
+      account(server, current.turnId, 120, 1628);
+      account(server, "previous", 1500, 1504);
+      account(server, current.turnId, 1500, 1504);
+      if (outcome === "cancelled") controller.abort();
+      const status = outcome === "cancelled" ? "interrupted" : outcome;
+      server.emit({
+        method: "turn/completed",
+        params: { threadId: current.threadId, turn: { id: current.turnId, status } },
+      });
+      await expect(answer).rejects.toBeInstanceOf(
+        outcome === "cancelled" ? AgentCancelledError : AgentExecutionUncertainError,
+      );
+      expect(server.methods().includes("turn/interrupt")).toBe(outcome === "cancelled");
+      expect(onUsage).toHaveBeenCalledTimes(1);
+      expect(onUsage.mock.calls[0]![0]).toMatchObject({
+        requests: 1,
+        inputTokens: 120,
+        outputTokens: 4,
+        firstRequest: { inputTokens: 120 },
+        peakContextTokens: 120,
+        lastContextTokens: 120,
+      });
+      await responder.close();
+    },
+  );
+
+  it("isolates cumulative totals by thread and ignores out-of-order duplicates at turn end", async () => {
+    const { responder } = setup(
+      defaultHandlers({
+        "turn/start": (msg, server) => {
+          const { threadId } = msg.params;
+          const id = msg.params.input[0].text;
+          server.emit({ id: msg.id, result: { turn: { id } } });
+          const totals = id === "first" ? [20, 40, 20] : id === "other" ? [40, 60] : [40, 80];
+          for (const totalTokens of totals) {
+            server.emit({
+              method: "thread/tokenUsage/updated",
+              params: {
+                threadId,
+                turnId: id,
+                tokenUsage: { last: { inputTokens: 20 }, total: { totalTokens } },
+              },
+            });
+          }
+          server.emit({
+            method: "turn/completed",
+            params: { threadId, turn: { id, status: "completed", items: [agentMessage("ok")] } },
+          });
+        },
+      }),
+    );
+    const run = async (threadId: string, prompt: string) =>
+      (await responder.reply({ ...fixture, threadId, prompt })).usage?.requests;
+    expect(await run("a", "first")).toBe(2);
+    expect(await run("b", "other")).toBe(2);
+    expect(await run("a", "next")).toBe(1);
+    await responder.close();
+  });
+
+  it.each([0, 22])("counts growing parts once with a fixed total of %i", async (totalTokens) => {
+    const { responder, servers } = setup(
+      defaultHandlers({ "turn/start": ok({ turn: { id: current.turnId } }) }),
+    );
+    const answer = responder.reply(fixture);
+    await flush();
+    const server = servers[0]!;
+    for (const i of [1, 1, 2, 3, 3]) {
+      const total = {
+        totalTokens,
+        inputTokens: 20 * i,
+        cachedInputTokens: 3 * i,
+        outputTokens: 2 * i,
+      };
+      const last = { inputTokens: 20, cachedInputTokens: 3, outputTokens: 2 };
+      server.emit({
+        method: "thread/tokenUsage/updated",
+        params: { ...current, tokenUsage: { total, last } },
+      });
+    }
+    finish(server, [agentMessage("done")]);
+    await expect(answer).resolves.toMatchObject({
+      usage: { requests: 3, inputTokens: 51, cacheReadTokens: 9, outputTokens: 6 },
+    });
+    await responder.close();
+  });
+
+  it("counts mixed totals across turns and a model switch", async () => {
+    const { responder } = setup(
+      defaultHandlers({
+        "turn/start": (msg, server) => {
+          const turnId = msg.params.input[0].text;
+          server.emit({ id: msg.id, result: { turn: { id: turnId } } });
+          const update = (n: number, totalTokens: number) => {
+            const last = { inputTokens: 110, cachedInputTokens: 26, outputTokens: 3 };
+            const total = {
+              totalTokens,
+              inputTokens: n * 110,
+              cachedInputTokens: n * 26,
+              outputTokens: n * 3,
+            };
+            server.emit({
+              method: "thread/tokenUsage/updated",
+              params: { ...current, turnId, tokenUsage: { last, total } },
+            });
+          };
+          if (turnId === "start") update(1, 113);
+          if (turnId === "mixed") {
+            for (const i of [1, 2, 2, 3, 4, 3]) update(i, 113);
+          }
+          if (turnId === "switch") {
+            update(4, 113);
+            update(5, 113);
+            update(6, 226);
+          }
+          finish(server, [agentMessage("done")], turnId);
+        },
+      }),
+    );
+    for (const [prompt, requests] of [
+      ["start", 1],
+      ["mixed", 3],
+      ["switch", 2],
+    ] as const) {
+      const onUsage = vi.fn();
+      const reply = await responder.reply({
+        ...fixture,
+        prompt,
+        onUsage,
+        ...(prompt === "switch" ? { model: "alternate" } : {}),
+      });
+      expect(reply.usage).toMatchObject({
+        requests,
+        inputTokens: requests * 84,
+        cacheReadTokens: requests * 26,
+        outputTokens: requests * 3,
+      });
+      expect(onUsage).toHaveBeenCalledWith(reply.usage);
+    }
+    await responder.close();
+  });
+
+  it("records rerouting and distinct requests when cumulative usage is missing", async () => {
+    const { responder, servers } = setup(
+      defaultHandlers({ "turn/start": ok({ turn: { id: current.turnId } }) }),
+    );
+    const answer = responder.reply(fixture);
+    await flush();
+    const server = servers[0]!;
+    server.emit({ method: "model/rerouted", params: { ...current, toModel: "actual" } });
+    server.emit({
+      method: "model/rerouted",
+      params: { ...current, toModel: "ignored", turnId: "old" },
+    });
+    for (const inputTokens of [20, 30])
+      server.emit({
+        method: "thread/tokenUsage/updated",
+        params: { ...current, tokenUsage: { last: { inputTokens, outputTokens: 1 } } },
+      });
+    finish(server, [agentMessage("done")]);
+    await expect(answer).resolves.toMatchObject({
+      usage: { model: "actual", requests: 2, inputTokens: 50, outputTokens: 2 },
+    });
+    await responder.close();
+  });
+
+  it("uses the effective CLI model on cold resume without leaking any configuration", async () => {
+    const { responder, servers, log } = setup(
+      defaultHandlers({
+        "config/read": ok({ config: { model: "configured", other: "not-for-logs" } }),
+        "thread/resume": (msg, server) =>
+          server.emit({
+            id: msg.id,
+            result: { thread: { id: fixture.threadId }, model: msg.params.model ?? "picked" },
+          }),
+      }),
+    );
+    await responder.reply(fixture);
+    expect(servers[0]!.sent.find((m) => m.method === "thread/resume")?.params.model).toBe(
+      "configured",
+    );
+    expect(servers[0]!.sent.find((m) => m.method === "turn/start")?.params.model).toBe(
+      "configured",
+    );
+    expect(JSON.stringify([log.mock.calls, servers[0]!.sent])).not.toContain("not-for-logs");
+    await responder.close();
+  });
+
+  it("does not hand a turn to a different resumed thread", async () => {
+    const { responder, servers } = setup(
+      defaultHandlers({ "thread/resume": ok({ thread: { id: "wrong" } }) }),
+    );
+    await expect(responder.reply(fixture)).rejects.toBeInstanceOf(AgentNonRetryableError);
+    expect(servers[0]!.methods()).not.toContain("turn/start");
+    await responder.close();
+  });
+
+  it("lets the next request proceed if the caller stops during setup", async () => {
+    const controller = new AbortController();
+    const { responder, servers } = setup();
+    await expect(
+      responder.reply({
+        ...fixture,
+        signal: controller.signal,
+        onRuntimeEvent: () => controller.abort(),
+      }),
+    ).rejects.toBeInstanceOf(AgentCancelledError);
+    expect(servers[0]!.methods()).not.toContain("turn/start");
+    await expect(responder.reply(fixture)).resolves.toMatchObject({ text: "done" });
+    await responder.close();
+  });
+
+  it("keeps a failed unacknowledged start locked when execution was already observed", async () => {
+    const { responder } = setup(
+      defaultHandlers({
+        "turn/start": (msg, server) => {
+          server.emit({
+            method: "item/started",
+            params: { ...current, item: { id: "tool", type: "fileChange" } },
+          });
+          server.emit({ id: msg.id, error: { code: -32600, message: "invalid request" } });
+        },
+      }),
+    );
+    await expect(responder.reply(fixture)).rejects.toMatchObject({ settled: false });
+    await expect(responder.reply(fixture)).rejects.toBeInstanceOf(AgentNonRetryableError);
+    await responder.close();
+  });
+
+  it("does not replace the baseline with a one-off model on idle resume", async () => {
+    const { responder, servers } = setup(
+      defaultHandlers({
+        "thread/start": ok({
+          thread: { id: fixture.threadId },
+          model: "original",
+          reasoningEffort: "low",
+        }),
+        "thread/resume": (msg, server) =>
+          server.emit({
+            id: msg.id,
+            result: {
+              thread: { id: fixture.threadId },
+              model: msg.params.model ?? "picked",
+              reasoningEffort: msg.params.model ? "low" : "high",
+            },
+          }),
+      }),
+      {},
+      { idleTimeoutMs: 20 },
+    );
+    await responder.reply({
+      instructions: "rules",
+      prompt: "first",
+      model: "picked",
+      effort: "high",
+    });
+    await vi.waitFor(() => expect(servers[0]?.killed).toBe(true));
+    await responder.reply(fixture);
+    expect(servers[1]!.sent.find((m) => m.method === "turn/start")?.params.model).toBe("original");
+    await responder.close();
+  });
+});
+
+describe("Codex subscription windows", () => {
+  const short = { windowDurationMins: 300, usedPercent: 25 };
+  const week = { windowDurationMins: 10080, usedPercent: 55 };
+  const both = { primary: short, secondary: week };
+  const weekly = { primary: week, secondary: null };
+  const empty = { primary: null, secondary: null };
+
+  async function pendingSnapshot() {
+    const onQuota = vi.fn();
+    const { responder, servers } = setup(
+      defaultHandlers({
+        "thread/resume": ok({ thread: { id: fixture.threadId }, modelProvider: "openai" }),
+        "turn/start": ok({ turn: { id: current.turnId } }),
+      }),
+    );
+    const answer = responder.reply({ ...fixture, onQuota });
+    await flush();
+    const server = servers[0]!;
+    const read = server.sent.find((m) => m.method === "account/rateLimits/read")!;
+    return { responder, server, answer, onQuota, id: read.id };
+  }
+
+  it.each([
+    { format: "legacy", result: { rateLimits: both }, update: empty },
+    { format: "map", result: { rateLimitsByLimitId: { codex: both } }, update: empty },
+    { format: "map without notification", result: { rateLimitsByLimitId: { codex: both } } },
+  ])(
+    "applies a $format snapshot in the same stdout chunk as completion",
+    async ({ result, update }) => {
+      const { responder, server, answer, onQuota, id } = await pendingSnapshot();
+      if (update)
+        server.emit({ method: "account/rateLimits/updated", params: { rateLimits: update } });
+      // 模拟 readline 从同一个数据块连续读出两行，中间没有微任务。
+      server.emit({ id, result });
+      finish(server, [agentMessage("done")]);
+      await expect(answer).resolves.toMatchObject({ text: "done" });
+      expect(onQuota).toHaveBeenCalledTimes(1);
+      expect(onQuota.mock.calls[0]?.[0]).toMatchObject([
+        { minutes: 300, remaining: 75 },
+        { minutes: 10080, remaining: 45 },
+      ]);
+      await responder.close();
+    },
+  );
+
+  it("keeps a newer weekly reading when a stale snapshot and completion arrive together", async () => {
+    const { responder, server, answer, onQuota, id } = await pendingSnapshot();
+    server.emit({ method: "account/rateLimits/updated", params: { rateLimits: weekly } });
+    server.emit({ id, result: { rateLimits: both } });
+    finish(server, [agentMessage("done")]);
+    await answer;
+    expect(onQuota).toHaveBeenCalledTimes(1);
+    expect(onQuota.mock.calls[0]?.[0]).toMatchObject([{ minutes: 10080, remaining: 45 }]);
+    await responder.close();
+  });
+
+  it("ignores a snapshot that arrives during the next turn on the same thread", async () => {
+    const { responder, server, answer, onQuota, id } = await pendingSnapshot();
+    finish(server, [agentMessage("first")]);
+    await answer;
+    const next = responder.reply({ ...fixture, onQuota });
+    await flush();
+    expect(server.methods().filter((m) => m === "account/rateLimits/read")).toHaveLength(1);
+    server.emit({ id, result: { rateLimits: both } });
+    await flush();
+    finish(server, [agentMessage("second")]);
+    await expect(next).resolves.toMatchObject({ text: "second" });
+    expect(onQuota).not.toHaveBeenCalled();
+    await responder.close();
+  });
+
+  it("still completes if the quota callback throws while processing a snapshot", async () => {
+    const { responder, server, answer, onQuota, id } = await pendingSnapshot();
+    onQuota.mockImplementation(() => {
+      throw new Error("report unavailable");
+    });
+    server.emit({ id, result: { rateLimits: both } });
+    finish(server, [agentMessage("done")]);
+    await expect(answer).resolves.toMatchObject({ text: "done" });
+    expect(onQuota).toHaveBeenCalledTimes(1);
+    await responder.close();
+  });
+
+  it.each([
+    { events: [empty], expected: [300, 10080] },
+    { events: [empty, weekly, empty], expected: [10080] },
+    { events: [both, empty, { primary: short }], expected: [300, 10080] },
+    { events: [both, weekly], expected: [10080] },
+    { events: [weekly, both], expected: [300, 10080] },
+    { events: [both, { primary: short, secondary: null }], expected: [300] },
+    { events: [both, { primary: null, secondary: week }], expected: [10080] },
+    { events: [both, { primary: week }], expected: [10080] },
+    { events: [{ primary: week, secondary: short }, weekly], expected: [10080] },
+    { events: [weekly, { limitId: "code_review", ...both }], expected: [10080] },
+    { events: [weekly, { primary: week, secondary: week }], expected: [10080] },
+    {
+      events: [
+        { primary: week, secondary: short },
+        { primary: week, secondary: week },
+      ],
+      expected: [10080],
+    },
+    { events: [both, { secondary: { usedPercent: 200 } }], expected: [300, 10080] },
+    { events: [both, { primary: null, secondary: short }], expected: [300] },
+    { events: [both, { primary: week, secondary: short }], expected: [10080, 300] },
+    { events: [{ primary: short }], expected: [300, 10080] },
+  ])("applies $events before a delayed snapshot", async ({ events, expected }) => {
+    const onQuota = vi.fn();
+    const { responder, servers } = setup(
+      defaultHandlers({
+        "thread/start": ok({ thread: { id: fixture.threadId }, modelProvider: "openai" }),
+        "account/rateLimits/read": ok({ rateLimits: both }),
+        "turn/start": (msg, server) => {
+          server.emit({ id: msg.id, result: { turn: { id: current.turnId } } });
+          for (const rateLimits of events)
+            server.emit({ method: "account/rateLimits/updated", params: { rateLimits } });
+        },
+      }),
+    );
+    const answer = responder.reply({ instructions: "rules", prompt: "quota", onQuota });
+    await flush();
+    finish(servers[0]!, [agentMessage("done")]);
+    await answer;
+    expect(onQuota.mock.calls.at(-1)?.[0].map((w: { minutes: number }) => w.minutes)).toEqual(
+      expected,
+    );
+    await responder.close();
+  });
+});
+
+describe("Codex server requests", () => {
+  const inputMethod = "item/tool/requestUserInput";
+  const permissionMethod = "item/permissions/requestApproval";
+  const approvalMethod = "item/commandExecution/requestApproval";
+  const mcpMethod = "mcpServer/elicitation/request";
+  const choice = {
+    id: "color",
+    header: "Style",
+    question: "Color?",
+    isSecret: false,
+    isOther: true,
+    options: [
+      { label: "Blue", description: "Cold" },
+      { label: "Red", description: "Warm" },
+    ],
+  };
+  const form = {
+    mode: "form",
+    serverName: "local",
+    message: "Build",
+    requestedSchema: {
+      type: "object",
+      required: ["target", "deploy", "count", "name"],
+      properties: {
+        target: {
+          type: "string",
+          oneOf: [
+            { const: "dev", title: "Local" },
+            { const: "prod", title: "Live" },
+          ],
+        },
+        deploy: { type: "boolean" },
+        count: { type: "integer", minimum: 1, maximum: 3 },
+        name: { type: "string", minLength: 2 },
+      },
+    },
+  };
+  const permissions = {
+    network: { enabled: true },
+    fileSystem: { read: ["/example/read"], write: ["/example/write"] },
+  };
+  async function start(access: "workspace" | "read-only" | "full" = "workspace") {
+    const { responder, servers } = setup(
+      defaultHandlers({
+        "turn/start": ok({ turn: { id: current.turnId } }),
+        "turn/interrupt": ok({}),
+      }),
+      { access },
+    );
+    const controller = new AbortController();
+    const requestApproval = vi.fn<NonNullable<AgentReplyInput["requestApproval"]>>(
+      async () => true,
+    );
+    const askHuman = vi.fn<NonNullable<AgentReplyInput["askHuman"]>>(async () => undefined);
+    const reply = responder
+      .reply({ ...fixture, signal: controller.signal, askHuman, requestApproval })
+      .catch((e) => e);
+    await flush();
+    const server = servers[0]!;
+    const send = (method: string, params: object, id = "q") =>
+      server.emit({ id, method, params: { ...current, ...params } });
+    const close = async () => {
+      finish(server, [agentMessage("done")]);
+      await reply;
+      await responder.close();
+    };
+    return { server, send, askHuman, requestApproval, close, controller, responder };
+  }
+  it("withdraws an expired user input once and ignores the delayed answer", async () => {
+    const { server, askHuman, send, close } = await start();
+    let late!: (text: string) => void;
+    askHuman.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          late = resolve;
+        }),
+    );
+    send(inputMethod, { questions: [choice], autoResolutionMs: 10 });
+    await vi.waitFor(() => expect(server.responseTo("q")?.result).toEqual({ answers: {} }));
+    expect(askHuman.mock.calls[0]![0].timeoutMs).toBeGreaterThan(0);
+    expect(askHuman.mock.calls[0]![0].timeoutMs).toBeLessThanOrEqual(10);
+    expect(askHuman.mock.calls[0]![0].signal?.aborted).toBe(true);
+    late("Blue");
+    await flush();
+    expect(server.sent.filter((m) => m.id === "q")).toHaveLength(1);
+    await close();
+  });
+  it("carries the remaining deadline into later questions in the same request", async () => {
+    const { send, askHuman, close } = await start();
+    let next!: (answer: string) => void;
+    askHuman
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            next = resolve;
+          }),
+      )
+      .mockResolvedValueOnce("Blue");
+    send(inputMethod, {
+      questions: [choice, { ...choice, id: "second" }],
+      autoResolutionMs: 10_000,
+    });
+    await flush();
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    next("Blue");
+    await flush();
+    const [first, second] = askHuman.mock.calls.map(([q]) => q.timeoutMs!);
+    expect(second).toBeGreaterThan(0);
+    expect(second).toBeLessThan(first!);
+    await close();
+  });
+  it("stops a multi-question prompt when the server no longer needs it", async () => {
+    const { server, askHuman, send, close } = await start();
+    askHuman.mockResolvedValue("Blue");
+    send(inputMethod, { questions: [choice, { ...choice, id: "next" }] });
+    server.emit({
+      method: "serverRequest/resolved",
+      params: { threadId: fixture.threadId, requestId: "q" },
+    });
+    await flush();
+    expect(askHuman).toHaveBeenCalledTimes(1);
+    expect(server.responseTo("q")).toBeUndefined();
+    await close();
+  });
+  it("supports explicit file entries without granting an entire directory tree on fallback", async () => {
+    const { server, requestApproval, send, close } = await start();
+    const fileSystem = {
+      read: null,
+      write: null,
+      entries: [{ path: { type: "path", path: "/reports/file" }, access: "write" }],
+    };
+    send(permissionMethod, { permissions: { network: null, fileSystem } });
+    await flush();
+    expect(requestApproval.mock.calls[0]?.[0].detail).toContain("写入 /reports/file");
+    expect(server.responseTo("q")?.result).toEqual({ scope: "turn", permissions: { fileSystem } });
+    await close();
+  });
+  it("omits skipped fields and keeps typed false in an MCP form", async () => {
+    const { server, send, askHuman, close } = await start();
+    askHuman
+      .mockImplementationOnce(async (q) => q.choices?.[1])
+      .mockImplementationOnce(async (q) => q.choices?.at(-1));
+    send(mcpMethod, {
+      ...form,
+      requestedSchema: {
+        type: "object",
+        properties: {
+          publish: { type: "boolean" },
+          region: { type: "string", enum: ["test", "local"] },
+        },
+      },
+    });
+    await flush();
+    expect(server.responseTo("q")?.result).toEqual({
+      action: "accept",
+      content: { publish: false },
+      _meta: null,
+    });
+    await close();
+  });
+  it("declines an entirely skipped MCP form", async () => {
+    const { server, send, askHuman, close } = await start();
+    askHuman.mockImplementationOnce(async (q) => q.choices?.at(-1));
+    send(mcpMethod, {
+      ...form,
+      requestedSchema: { type: "object", properties: { publish: { type: "boolean" } } },
+    });
+    await flush();
+    expect(askHuman.mock.calls[0]?.[0].summary).toBe("Build");
+    expect(server.responseTo("q")?.result).toEqual({
+      action: "decline",
+      content: null,
+      _meta: null,
+    });
+    await close();
+  });
+  it("never returns partially answered forms when a required value is invalid", async () => {
+    const { server, send, askHuman, close } = await start();
+    askHuman.mockResolvedValueOnce("ok").mockResolvedValueOnce("invalid");
+    send(mcpMethod, {
+      ...form,
+      requestedSchema: {
+        type: "object",
+        required: ["name", "day"],
+        properties: { name: { type: "string" }, day: { type: "string", format: "date" } },
+      },
+    });
+    await flush();
+    expect(server.responseTo("q")?.result).toEqual({
+      action: "decline",
+      content: null,
+      _meta: null,
+    });
+    await close();
+  });
+  it("returns native choices, an Other answer and free text by question id", async () => {
+    const { server, send, askHuman, close } = await start();
+    askHuman
+      .mockResolvedValueOnce("Blue")
+      .mockImplementationOnce(async (q) => q.choices!.at(-1))
+      .mockResolvedValueOnce("Green")
+      .mockResolvedValueOnce("memo");
+    send(inputMethod, {
+      questions: [choice, { ...choice, id: "other" }, { ...choice, id: "note", options: null }],
+    });
+    await flush();
+    expect(askHuman.mock.calls[0]?.[0].detail).toContain("Cold");
+    expect(server.responseTo("q")?.result).toEqual({
+      answers: {
+        color: { answers: ["Blue"] },
+        other: { answers: ["Green"] },
+        note: { answers: ["memo"] },
+      },
+    });
+    await close();
+  });
+  it("keeps secret, malformed and mismatched requests out of the room", async () => {
+    const { server, send, askHuman, requestApproval, close } = await start();
+    send(
+      inputMethod,
+      { questions: [choice, { ...choice, id: "other", isSecret: true }] },
+      "secret",
+    );
+    send(inputMethod, { questions: [choice, choice] }, "duplicate");
+    send(inputMethod, { questions: [{ ...choice, is_secret: true }] }, "unrecognized");
+    send(inputMethod, { turnId: "old", questions: [choice] }, "old");
+    send(approvalMethod, { threadId: "wrong", command: "wrong" }, "wrong");
+    send(approvalMethod, { turnId: "old", command: "wrong" }, "oldCommand");
+    send(
+      approvalMethod,
+      { command: "wrong", availableDecisions: ["decline", "acceptForSession"] },
+      "persistent",
+    );
+    send(
+      mcpMethod,
+      { ...form, mode: "url", url: "https://example.test", requestedSchema: undefined },
+      "url",
+    );
+    send(
+      mcpMethod,
+      {
+        ...form,
+        requestedSchema: { type: "object", properties: { password: { type: "string" } } },
+      },
+      "password",
+    );
+    await flush();
+    expect(askHuman).not.toHaveBeenCalled();
+    expect(requestApproval).not.toHaveBeenCalled();
+    for (const id of ["secret", "unrecognized", "duplicate", "old"])
+      expect(server.responseTo(id)?.result).toEqual({ answers: {} });
+    for (const id of ["oldCommand", "wrong", "persistent"])
+      expect(server.responseTo(id)?.result).toEqual({ decision: "decline" });
+    for (const id of ["url", "password"])
+      expect(server.responseTo(id)?.result.action).toBe("decline");
+    await close();
+  });
+  it.each([
+    "Enter your passcode",
+    "Pass-code",
+    "请输入动态口令",
+    "动态密碼",
+    "loginPin",
+    "OTPCode",
+    "one–time code",
+    "PIN",
+    "oneTimeCode",
+    "verification_code",
+    "ＰＡＳＳＣＯＤＥ",
+    "短信校验码",
+    "安全码",
+    "２ＦＡ",
+  ])("keeps %s out of public native and MCP questions", async (value) => {
+    const { server, send, askHuman, requestApproval, close } = await start();
+    send(
+      inputMethod,
+      { questions: [choice, { ...choice, id: "extra", question: value }] },
+      "native",
+    );
+    for (const [id, properties] of [
+      ["name", { [value]: { type: "string" } }],
+      ["title", { label: { type: "boolean" }, prompt: { type: "string", title: value } }],
+      ["description", { another: { type: "string", description: value } }],
+    ] as const)
+      send(mcpMethod, { ...form, requestedSchema: { type: "object", properties } }, id);
+    await flush();
+    expect(askHuman).not.toHaveBeenCalled();
+    expect(requestApproval).not.toHaveBeenCalled();
+    expect(server.responseTo("native")?.result).toEqual({ answers: {} });
+    for (const id of ["name", "title", "description"])
+      expect(server.responseTo(id)?.result.action).toBe("decline");
+    await close();
+  });
+  it("preserves ordinary input containing the letters pin", async () => {
+    const { server, send, askHuman, close } = await start();
+    askHuman.mockResolvedValueOnce("Blue");
+    send(inputMethod, { questions: [{ ...choice, question: "Shipping method?" }] });
+    await flush();
+    expect(server.responseTo("q")?.result.answers.color.answers).toEqual(["Blue"]);
+    await close();
+  });
+  it("labels terminal input separately and shows both working directory and environment", async () => {
+    const { send, requestApproval, server, close } = await start();
+    for (const kind of ["command", "humanCommand", "writeStdin", "future"])
+      send(
+        approvalMethod,
+        { kind, environmentId: "local", cwd: "/workspace", command: "echo fixture", reason: "why" },
+        kind,
+      );
+    send(approvalMethod, { kind: "writeStdin" }, "blank");
+    send(approvalMethod, { kind: "command", command: "echo fixture", cwd: "a\nb" }, "badDir");
+    send(approvalMethod, { kind: "command", command: ["echo", {}] }, "badCommand");
+    await flush();
+    expect(requestApproval.mock.calls.map(([r]) => r.tool)).toEqual([
+      "command",
+      "humanCommand",
+      "writeStdin",
+    ]);
+    for (const [r] of requestApproval.mock.calls) {
+      expect(r.detail).toContain("local");
+      expect(r.detail).toContain("/workspace");
+      expect(r.detail).toContain("why");
+    }
+    expect(requestApproval.mock.calls[2]![0].summary).toContain("终端");
+    for (const id of ["future", "blank", "badDir", "badCommand"])
+      expect(server.responseTo(id)?.result).toEqual({ decision: "decline" });
+    await close();
+  });
+  it("shows the exact requested network and paths, and never grants session scope", async () => {
+    const { server, send, requestApproval, close } = await start();
+    send(permissionMethod, { permissions, reason: "Sync" });
+    send(
+      approvalMethod,
+      { command: "connect", networkApprovalContext: { host: "example.test", protocol: "https" } },
+      "net",
+    );
+    await flush();
+    expect(server.responseTo("q")?.result).toEqual({ scope: "turn", permissions });
+    const prompt = requestApproval.mock.calls[0]![0];
+    expect(prompt.detail).toContain("/example/read");
+    expect(prompt.detail).toContain("/example/write");
+    expect(prompt.summary).toContain("网络");
+    expect(requestApproval.mock.calls[1]![0].summary).toContain("example.test");
+    expect(server.responseTo("net")?.result).toEqual({ decision: "accept" });
+    await close();
+  });
+  it.each(["read-only", "full"] as const)("never expands %s permissions", async (access) => {
+    const { server, send, requestApproval, close } = await start(access);
+    send(permissionMethod, { permissions });
+    await flush();
+    expect(server.responseTo("q")?.result).toEqual({ scope: "turn", permissions: {} });
+    expect(requestApproval).not.toHaveBeenCalled();
+    await close();
+  });
+  it("rejects unknown, hidden, truncated and refused grants", async () => {
+    const { server, send, requestApproval, close } = await start();
+    requestApproval.mockResolvedValueOnce(false).mockRejectedValueOnce(new Error("closed"));
+    const invalid = [
+      { ...permissions, extra: true },
+      { fileSystem: { write: ["/a\nb"] } },
+      { fileSystem: { read: ["/a/*"] } },
+      { fileSystem: { read: ["/" + "p".repeat(4200)] } },
+      { network: { enabled: false } },
+      { fileSystem: { entries: [{ path: { type: "special" }, access: "write" }] } },
+    ];
+    [...invalid, permissions, permissions].forEach((permissions, i) =>
+      send(permissionMethod, { permissions }, String(i)),
+    );
+    await flush();
+    expect(requestApproval).toHaveBeenCalledTimes(2);
+    for (let i = 0; i < invalid.length + 2; i++)
+      expect(server.responseTo(String(i))?.result).toEqual({ scope: "turn", permissions: {} });
+    await close();
+  });
+  it("returns typed MCP fields only after the whole form is valid", async () => {
+    const { server, send, askHuman, close } = await start();
+    askHuman
+      .mockImplementationOnce(async (q) => q.choices![1])
+      .mockImplementationOnce(async (q) => q.choices![0])
+      .mockResolvedValueOnce("2")
+      .mockResolvedValueOnce("ok");
+    send(mcpMethod, form);
+    await flush();
+    expect(server.responseTo("q")?.result).toEqual({
+      action: "accept",
+      content: { target: "prod", deploy: true, count: 2, name: "ok" },
+      _meta: null,
+    });
+    for (const count of ["3.4", "9", "1e999", undefined]) {
+      askHuman
+        .mockImplementationOnce(async (q) => q.choices![1])
+        .mockImplementationOnce(async (q) => q.choices![1])
+        .mockResolvedValueOnce(count);
+      send(mcpMethod, form, String(count));
+      await flush();
+      expect(server.responseTo(String(count))?.result).toEqual({
+        action: "decline",
+        content: null,
+        _meta: null,
+      });
+    }
+    await close();
+  });
+  it.each(["resolved", "stop", "completed", "exit"] as const)(
+    "withdraws a pending request on %s and discards late approval",
+    async (reason) => {
+      const { server, send, requestApproval, close, controller } = await start();
+      let allow!: (value: boolean) => void;
+      requestApproval.mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            allow = resolve;
+          }),
+      );
+      send(approvalMethod, { command: "run" });
+      await flush();
+      const signal = requestApproval.mock.calls[0]![0].signal;
+      server.emit({
+        method: "serverRequest/resolved",
+        params: { threadId: "unrelated", requestId: "q" },
+      });
+      expect(signal?.aborted).toBe(false);
+      if (reason === "resolved")
+        server.emit({
+          method: "serverRequest/resolved",
+          params: { threadId: fixture.threadId, requestId: "q" },
+        });
+      if (reason === "stop") controller.abort();
+      if (reason === "completed") finish(server, [agentMessage("ok")]);
+      if (reason === "exit") server.exit();
+      expect(signal?.aborted).toBe(true);
+      allow(true);
+      await flush();
+      expect(server.responseTo("q")).toBeUndefined();
+      await close();
+    },
+  );
 });

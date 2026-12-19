@@ -128,6 +128,62 @@ describe("whiteboard lifecycle wire compatibility", () => {
   });
 });
 
+describe("automatic delivery and usage confirmation", () => {
+  it("scopes reports, automatic replies and terminal acknowledgements to a positive dispatch attempt", () => {
+    const messageId = "00000000-0000-4000-8000-000000000001";
+    const report = { type: "invocation.report", messageId, attempt: 2, status: "completed" };
+    const ack = { type: "invocation.report-ack", messageId, attempt: 2 };
+    const reply = {
+      type: "message.send",
+      clientMessageId: "r",
+      content: "ok",
+      parentMessageId: messageId,
+      parentAttempt: 2,
+    };
+    expect(clientEventSchema.parse(report)).toEqual(report);
+    expect(serverEventSchema.parse(ack)).toEqual(ack);
+    expect(clientEventSchema.parse(reply)).toEqual(reply);
+    for (const attempt of [0, -1, 1.5, "2"]) {
+      expect(clientEventSchema.safeParse({ ...report, attempt }).success).toBe(false);
+      expect(serverEventSchema.safeParse({ ...ack, attempt }).success).toBe(false);
+      expect(clientEventSchema.safeParse({ ...reply, parentAttempt: attempt }).success).toBe(false);
+    }
+  });
+
+  it("keeps the parent guard and validates the per-turn usage id in both directions", () => {
+    const id = "00000000-0000-4000-8000-000000000021";
+    const reply = {
+      type: "message.send",
+      content: "done",
+      clientMessageId: "reply",
+      parentMessageId: id,
+      requireActiveParent: true,
+    };
+    const report = {
+      type: "invocation.report",
+      messageId: id,
+      status: "received",
+      usageOnly: true,
+      usageId: id,
+      usage: {
+        inputTokens: 1,
+        outputTokens: 1,
+        cacheWriteTokens: 0,
+        cacheReadTokens: 0,
+        peakContextTokens: 1,
+        peakCacheWriteTokens: 0,
+        requests: 1,
+      },
+    };
+    const ack = { type: "invocation.usage-recorded", usageId: id };
+    expect(clientEventSchema.parse(reply)).toEqual(reply);
+    expect(clientEventSchema.parse(report)).toEqual(report);
+    expect(serverEventSchema.parse(ack)).toEqual(ack);
+    expect(clientEventSchema.safeParse({ ...report, usageId: "invalid" }).success).toBe(false);
+    expect(serverEventSchema.safeParse({ ...ack, usageId: "invalid" }).success).toBe(false);
+  });
+});
+
 describe("giving one agent a new session", () => {
   const requestId = "00000000-0000-4000-8000-000000000021";
   it("carries the request to the Bridge and its two answers back", () => {

@@ -15,6 +15,18 @@ import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { PromptContextSnapshot } from "./prompt-context.js";
 
+export type ExecutionStep = { summary: string; done: boolean; irreversible?: boolean };
+
+/** 同一批消息等待自动接续时保留的工具记录。只有执行过工具的任务才有这条记录。 */
+export type ToolHistory = {
+  executionId: string;
+  /** 工具所属的会话。自动接续时不得把原任务重发到其他会话。 */
+  threadId?: string;
+  mutated?: boolean;
+  /** 最多 20 条脱敏的操作摘要。 */
+  steps?: ExecutionStep[];
+};
+
 export type AgentState = {
   serverUrl: string;
   roomId: string;
@@ -27,39 +39,50 @@ export type AgentState = {
   lane?: string;
   lastProcessedSeq: number;
   processedMessageIds: string[];
+  /** 已处理消息的原派发轮次，只存第二轮及以后。终态确认后仍可能收到停止请求。 */
+  processedAttempts?: Record<string, number>;
   /**
    * 调用 Provider 之前先落盘的执行意图（参考 yobiru 的 write-ahead intent）。
    * 进程在执行途中退出时据此得知"结果未知"，不会在重启后盲目重跑可能有副作用的任务。
    */
-  inflight?: {
-    executionId: string;
+  inflight?: ToolHistory & {
     messageIds: string[];
+    /** 同批的每条消息可以处于不同的服务端重试轮次。旧记录只按首轮恢复。 */
+    attempts?: Record<string, number>;
     startedAt: string;
     /** 这些提及里最小的 seq：重启后补拉原文从它之前开始，不受 lastProcessedSeq 已越过它影响 */
     minSeq?: number;
-    /** 本轮第一次出现可能有副作用的操作时落盘；没有它，重启后才敢自动重跑 */
-    mutated?: boolean;
+    /** 启动请求即将发出，尚未确认回合并处理完提前到达的工具通知。 */
+    pendingTurnStart?: true;
+    /** 含只读工具。续接时如果会话失效，不能把同一任务当成尚未执行。 */
+    toolUsed?: true;
+    /** 模型已经返回，正在交付。即使没有工具调用，进程重启也不能重新请求模型。 */
+    delivering?: true;
+    /** 本次交付对应的用量，和同一任务已结束的准备回合分开。 */
+    deliveryUsageId?: string;
     /** 本轮期间活着的运行时子进程；重启时还有没退出的，说明旧回合可能仍在执行 */
     runtimePids?: number[];
-    /** 运行时报出的会话 ID：进程中途退出后可以接着这个会话继续，会话里记着已经做到哪 */
-    threadId?: string;
     /** 这一轮开始时的工作目录：中断后若会话接不上（比如已切到新任务目录），新会话要知道去哪核对 */
     cwd?: string;
-    /** 本轮做过的可能有改动的步骤（最多 20 条）：中断后交给接着做的那一轮，提醒它别重复、先核对 */
-    steps?: Array<{ summary: string; done: boolean; irreversible?: boolean }>;
     /** 这一轮所在的道：中断后接着做时回到原来那一道 */
     laneKey?: string;
   };
+  /** 消息在两次执行之间排队时也要保留保护，下一轮接手或任务结束就删除。 */
+  pendingTools?: Record<string, ToolHistory>;
+  /** 等待本地重试的原派发轮次。即使没用过工具，也可能被后来完成的消息越过。 */
+  waitingAttempts?: Record<string, number>;
   /** 中断后转给人决定的提及：当时记下的改动步骤，人点「继续」时交给 Agent（最多留 50 条） */
-  interruptedSteps?: Record<
-    string,
-    Array<{ summary: string; done: boolean; irreversible?: boolean }>
-  >;
+  interruptedSteps?: Record<string, ExecutionStep[]>;
   /**
    * 退出前没能送达服务端的终态回报（按触发消息）：Server 先断开、Agent 随后被结束时，停止回报只进了
    * 内存 outbox。下次加入时服务端那条调用还没落定就补发，否则它会一直挂着，10 分钟后被判「结果未知」
    */
   undeliveredReports?: Record<string, Omit<import("./hive-protocol.js").InvocationReport, "type">>;
+  /** 模型已返回、服务端还未确认入账的回合。只存用量和归属，不存输出。 */
+  pendingUsage?: Record<
+    string,
+    { messageId: string; usage: import("./hive-protocol.js").AgentUsage }
+  >;
   /** 进程中途退出后已自动重跑的次数（按触发消息），用于封顶并写进状态说明；处理完即删 */
   crashResumes?: Record<string, number>;
   /** 距上次发送完整上下文（成员、白板、规则提示）以来的轮数与时间，用于提示节流 */

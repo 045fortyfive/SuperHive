@@ -3750,10 +3750,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   ): void {
     const target = onlineAgent(message.roomId, agent.username);
     if (!target) return;
-    const laneKey = database.getInvocationFor(message.id, agent.id)?.laneKey;
+    const invocation = database.getInvocationFor(message.id, agent.id);
+    const laneKey = invocation?.laneKey;
     send(target.socket, {
       type: "agent.mentioned",
       message,
+      ...(invocation ? { attempt: invocation.attempts } : {}),
       ...(laneKey ? { laneKey } : {}),
       latestSeq: database.latestSeq(message.roomId),
       ...(retry ? { retry: true } : {}),
@@ -4785,14 +4787,34 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       invocation,
       ...database.invocationAncestors(invocation.id),
     ]);
-    const minutes = Math.round(LIMITS.approvalTimeoutMs / 60_000);
+    const timeoutMs = Math.min(
+      LIMITS.approvalTimeoutMs,
+      (event.choices || event.text) && event.timeoutMs ? event.timeoutMs : LIMITS.approvalTimeoutMs,
+    );
+    const timed = timeoutMs < LIMITS.approvalTimeoutMs;
+    // 权限目标不能把 @ 改成全角，也不能让 Markdown 改写路径。用比内容更长的围栏，
+    // 正文与网页卡片都显示原文，房间的提及解析也会跳过整段。
+    const detail = event.detail ?? "";
+    const literal =
+      !event.choices && !event.text && /[@`*_[\]<>~\\]| {2}/.test(event.summary + detail);
+    const fence = literal ? fenceFor([event.summary, detail]) : "";
+    if (detail.length > 4000 || fence.length > 4000) {
+      deny("申请内容过长，无法完整展示。");
+      return;
+    }
+    // 模板和 IM 都直接拼接摘要与详情。换行放在最多 1000 字的摘要末尾，
+    // 让详情完整使用结构化文案每个参数的 4000 字额度。
+    const summary = literal ? event.summary : quoteWithoutMentions(event.summary, 1000);
     const common = {
       asker: root?.type === "human" ? `@${root.username} ` : "",
       agent: agent.username,
       tool: quoteWithoutMentions(event.tool, 64),
-      summary: quoteWithoutMentions(event.summary, 1000),
-      detail: event.detail ? `\n${quoteWithoutMentions(event.detail, 4000)}` : "",
-      minutes,
+      summary: detail ? `${summary}\n` : summary,
+      detail: literal ? detail : quoteWithoutMentions(detail, 4000),
+      // 正常时限按十分之一秒显示，避免把发题消耗的几毫秒写成冗长小数。
+      ...(timed
+        ? { seconds: timeoutMs < 100 ? timeoutMs / 1000 : Math.round(timeoutMs / 100) / 10 }
+        : { minutes: Math.round(timeoutMs / 60_000) }),
     };
     // 执行中要人回答的问题（Bee 扩展的选择框、输入框）：选项按显示长度截断，答案按序号交回，原文不用经过这里
     const ask: PendingApproval["ask"] = event.choices
@@ -4818,7 +4840,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
               { key: "B", label: "拒绝" },
             ];
     const approvalText = ask
-      ? serverText("approval.ask", {
+      ? serverText(timed ? "approval.askTimed" : "approval.ask", {
           ...common,
           choices: options
             ? serverText("question.choices", {
@@ -4830,7 +4852,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
             : "",
           hint: serverText(options ? "approval.askHintChoice" : "approval.askHintText"),
         })
-      : serverText("approval.request", common);
+      : literal
+        ? serverText("approval.requestLiteral", { ...common, fence })
+        : serverText("approval.request", common);
     let question: ChatMessage;
     try {
       question = createAndDispatchMessage(
@@ -4854,10 +4878,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       deny(`没能把申请发给人：${error instanceof Error ? error.message : String(error)}`);
       return;
     }
-    const timer = setTimeout(
-      () => settleApproval(event.requestId, "expired"),
-      LIMITS.approvalTimeoutMs,
-    );
+    const timer = setTimeout(() => settleApproval(event.requestId, "expired"), timeoutMs);
     timer.unref?.();
     approvals.set(event.requestId, {
       requestId: event.requestId,
@@ -7169,10 +7190,24 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   }
 
   function handleReport(
+    socket: WebSocket,
     agent: Participant,
     report: Extract<ClientEvent, { type: "invocation.report" }>,
   ): void {
     let invocation = database.getInvocationFor(report.messageId, agent.id);
+    const differentAttempt =
+      report.attempt !== undefined && report.attempt !== (invocation?.attempts ?? 1);
+    if (report.usageOnly || differentAttempt) {
+      // 重连只补这一笔账。即使原任务已落定或有人点了重试，也不碰状态和当前会话。
+      if (!invocation || !report.usageId || !report.usage) return;
+      const updated = database.recordUsage(invocation, report.usage, undefined, {
+        usageId: report.usageId,
+        usageOnly: true,
+      });
+      send(socket, { type: "invocation.usage-recorded", usageId: report.usageId });
+      if (updated !== invocation) broadcastAll({ type: "invocation.updated", invocation: updated });
+      return;
+    }
     if (!invocation) {
       // 功能上线前的旧消息或补拉到的提及：仅为本房间、确实 @ 了该 Agent 的消息补建记录
       const message = database.getMessage(report.messageId);
@@ -7194,7 +7229,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     if (report.usage) {
       // 记账前先算好头像：记账后按名字查最近模型就已经是这一轮的了，比不出变化
       const avatarBefore = report.usage.model ? avatarOf(agent) : undefined;
-      invocation = database.recordUsage(invocation, report.usage);
+      invocation = database.recordUsage(invocation, report.usage, undefined, report);
+      if (report.usageId)
+        send(socket, { type: "invocation.usage-recorded", usageId: report.usageId });
       emitInvocation(invocation);
       // 成员列表里的上下文和缓存：只认更新的一轮（迟到的旧用量不覆盖）
       const context = contextFromUsage(report.usage);
@@ -11649,6 +11686,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           "trace",
           "approval",
           "ask",
+          "approval-context",
+          "usage-ack",
+          "report-ack",
           "session",
           "tools",
           "room.switch",
@@ -12307,7 +12347,20 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
             if (participant.type !== "agent") {
               throw new HiveError("FORBIDDEN", serverText("error.auth.agentsReportOnly"));
             }
-            handleReport(participant, event);
+            handleReport(socket, participant, event);
+            // 用量入账早于终态写入，两者独立确认。旧轮或已落定的终态也无需再投。
+            if (
+              event.attempt &&
+              !event.usageOnly &&
+              event.status !== "running" &&
+              event.status !== "received"
+            ) {
+              send(socket, {
+                type: "invocation.report-ack",
+                messageId: event.messageId,
+                attempt: event.attempt,
+              });
+            }
             return;
           }
           if (participant.type !== "human") {
@@ -12423,6 +12476,21 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           send(socket, { type: "message.created", message: sent });
           return;
         }
+        // 仅约束 Bridge 自动交付的新回复。已入库的同编号回复即使后来撤回也要确认；
+        // 手动发言仍按 completeFromReply 的规则保留消息、停止后不再派发。
+        if (participant.type === "agent" && event.requireActiveParent && event.parentMessageId) {
+          const invocation = database.getInvocationFor(event.parentMessageId, participant.id);
+          if (
+            event.parentAttempt !== undefined &&
+            event.parentAttempt !== (invocation?.attempts ?? 1)
+          )
+            throw new HiveError("REPLY_SUPERSEDED", serverText("error.message.replySuperseded"));
+          if (invocation?.status === "cancelling" || invocation?.status === "cancelled")
+            throw new HiveError("REPLY_STOPPED", serverText("error.message.replyStopped"));
+          const parent = database.getMessage(event.parentMessageId);
+          if (parent?.roomId === participant.roomId && parent.deletedAt)
+            throw new HiveError("REPLY_RECALLED", serverText("error.message.replyRecalled"));
+        }
         const attachmentIds = [...new Set(event.attachmentIds ?? [])];
         const claimed =
           attachmentIds.length && connection.principal
@@ -12457,6 +12525,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         send(socket, {
           type: "error",
           code: hiveError?.code ?? "MESSAGE_FAILED",
+          ...(hiveError?.retryAfterMs ? { retryAfterMs: hiveError.retryAfterMs } : {}),
           ...wsText(
             hiveError?.text ?? (hiveError ? hiveError.message : serverText("error.ws.sendFailed")),
           ),
@@ -12640,6 +12709,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     }
     connections.clear();
     onlineByName.clear();
+    // 运行时可指定很短的提问时限。数据库关闭后不能让回调再去读取已失效的申请。
+    for (const pending of approvals.values()) clearTimeout(pending.timer);
+    approvals.clear();
+    approvalByQuestion.clear();
     databaseClosed = true;
     database.close();
   });

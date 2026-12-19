@@ -1112,6 +1112,40 @@ describe("IM 连接", () => {
     return { ...env, helper, rd, trigger };
   }
 
+  it("权限卡里的半角 @ 原样显示，不产生 IM 提及", async () => {
+    const { helper, fake, trigger } = await runningFromIm("@helper 检查");
+    const detail = "读取 /sample/@example/package";
+    helper.send({
+      type: "approval.request",
+      messageId: trigger.id,
+      requestId: "00000000-0000-4000-8000-00000000c004",
+      tool: "permissions",
+      summary: "本轮读取目录",
+      detail,
+    });
+    const card = await until(() => fake.sent.find((item) => item.rich?.tone === "approval"));
+    expect(card.rich?.quote?.text).toContain(detail);
+    const rendered = JSON.stringify(renderFeishuCard(card.rich!));
+    expect(rendered).toContain(detail);
+    expect(rendered).not.toContain("<at ");
+  });
+
+  it("执行中的提问在 IM 卡片上沿用运行时的较短期限", async () => {
+    const { helper, fake, trigger } = await runningFromIm("@helper 选择");
+    helper.send({
+      type: "approval.request",
+      messageId: trigger.id,
+      requestId: "00000000-0000-4000-8000-00000000c003",
+      tool: "Codex",
+      summary: "继续执行？",
+      choices: ["是", "否"],
+      timeoutMs: 25000,
+    });
+    const card = await until(() => fake.sent.find((item) => item.rich?.options?.length));
+    expect(card.rich?.body).toBe("继续执行？");
+    expect(card.rich?.note).toContain("25 秒");
+  });
+
   it("执行中的选择题（Bee 扩展的选择框）：按提问画，不是申请权限；点第 1 项写「已回答」和所选，不写「已允许」", async () => {
     const { helper, fake, trigger } = await runningFromIm("@helper 清理一下");
     const requestId = "00000000-0000-4000-8000-00000000a001";

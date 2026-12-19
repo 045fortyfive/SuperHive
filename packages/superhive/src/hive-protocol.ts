@@ -167,6 +167,7 @@ export type Invocation = {
   agentId: string;
   agentName: string;
   status: InvocationStatus;
+  messageRecalled?: boolean;
   blockReason?: string;
   detail?: string;
   attempts: number;
@@ -255,9 +256,20 @@ export type AgentUsage = UsageBuckets & {
   outcome?: "completed" | "failed" | "cancelled" | "uncertain";
 };
 
+export type AgentReplyEvent = {
+  type: "message.send";
+  content: string;
+  clientMessageId: string;
+  parentMessageId: string;
+  attachmentIds?: string[];
+  requireActiveParent?: boolean;
+  parentAttempt?: number;
+};
+
 export type InvocationReport = {
   type: "invocation.report";
   messageId: string;
+  attempt?: number;
   status: "received" | "running" | "completed" | "failed" | "cancelled" | "uncertain";
   detail?: string;
   /** detail 的结构化文案（键见 bridge-text.ts） */
@@ -269,8 +281,23 @@ export type InvocationReport = {
   contextSeq?: number;
   runtimeEvent?: RuntimeEvent;
   usage?: AgentUsage;
+  usageId?: string;
+  usageOnly?: boolean;
   /** 收到停止但同轮还有没停的消息、这一轮继续（status 为 running） */
   stopDeferred?: boolean;
+};
+
+/** 服务端 approvalRequestEventSchema 对应的请求。 */
+export type ApprovalRequestEvent = {
+  type: "approval.request";
+  messageId: string;
+  requestId: string;
+  tool: string;
+  summary: string;
+  detail?: string;
+  choices?: string[];
+  text?: boolean;
+  timeoutMs?: number;
 };
 
 export type ServerEvent =
@@ -294,6 +321,7 @@ export type ServerEvent =
   | {
       type: "agent.mentioned";
       message: ChatMessage;
+      attempt?: number;
       latestSeq: number;
       retry?: boolean;
       /** 人要求把这条插进正在执行的当前任务（不排队） */
@@ -341,11 +369,19 @@ export type ServerEvent =
   | { type: "agent.quota.refresh"; requestId: string }
   | { type: "agent.quota.accepted"; requestId: string }
   | { type: "invocation.updated"; invocation: Invocation }
+  | { type: "invocation.usage-recorded"; usageId: string }
+  | { type: "invocation.report-ack"; messageId: string; attempt: number }
   | { type: "presence.changed"; participant: Participant }
   | { type: "rooms.changed"; room: RoomSummary }
   /** 房间被房主彻底删除：在这个房间的连接离开，不再重连 */
   | { type: "room.deleted"; roomId: string; fallbackRoomId: string }
-  | { type: "error"; code: string; message: string; clientMessageId?: string };
+  | {
+      type: "error";
+      code: string;
+      message: string;
+      clientMessageId?: string;
+      retryAfterMs?: number;
+    };
 
 /**
  * Bridge 认得「房主给它换新会话」（agent.new-session）：加入房间时上报，和 @superhive/protocol 的

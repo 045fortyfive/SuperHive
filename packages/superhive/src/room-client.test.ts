@@ -108,6 +108,120 @@ describe("RoomClient", () => {
     1_000,
   );
 
+  it("holds delivery until the snapshot is applied, and recognizes a private usage receipt", async () => {
+    server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await waitFor<void>((resolve) => server!.on("listening", () => resolve()));
+    const port = (server.address() as AddressInfo).port;
+    let release!: () => void;
+    const sync = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const recorded = vi.fn();
+    const sent = vi.fn();
+    const connected = waitFor<WebSocket>((resolve) => {
+      server!.on("connection", (socket) =>
+        socket.on("message", (raw) => {
+          const event = JSON.parse(raw.toString());
+          if (event.type === "participant.join") resolve(socket);
+          if (event.type === "message.send") {
+            sent(event);
+            socket.send(JSON.stringify({ type: "invocation.usage-recorded", usageId: "turn" }));
+            socket.send(JSON.stringify({ type: "message.created", message: event }));
+          }
+        }),
+      );
+    });
+    const syncing = waitFor<void>((resolve) => {
+      client = new RoomClient(
+        { serverUrl: `http://127.0.0.1:${port}`, roomId: "general", username: "a", token: "t" },
+        {
+          onSnapshot: () => {
+            resolve();
+            return sync;
+          },
+          onMention: () => undefined,
+          onError: () => undefined,
+          onUsageRecorded: recorded,
+        },
+      );
+      client.start();
+    });
+    const socket = await connected;
+    const reply = { content: "ok", clientMessageId: "reply", parentMessageId: "parent" };
+    await expect(client!.sendMessage(reply)).rejects.toThrow("聊天室连接");
+    socket.send(
+      JSON.stringify({
+        type: "room.snapshot",
+        self: { id: "self" },
+        participants: [],
+        messages: [],
+        latestSeq: 0,
+        features: ["usage-ack"],
+      }),
+    );
+    await syncing;
+    const delivery = client!.sendMessage(reply);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(sent).not.toHaveBeenCalled();
+    release();
+    await expect(delivery).resolves.toMatchObject(reply);
+    expect(sent).toHaveBeenCalledExactlyOnceWith({
+      type: "message.send",
+      ...reply,
+      requireActiveParent: true,
+    });
+    expect(client!.supportsUsageReceipts).toBe(true);
+    expect(recorded).toHaveBeenCalledExactlyOnceWith("turn");
+  });
+
+  it("only rejects the matching pending reply and forwards the server's retry delay", async () => {
+    server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await waitFor<void>((resolve) => server!.on("listening", () => resolve()));
+    const port = (server.address() as AddressInfo).port;
+    server.on("connection", (socket) =>
+      socket.on("message", (raw) => {
+        const event = JSON.parse(raw.toString());
+        if (event.type === "participant.join")
+          socket.send(
+            JSON.stringify({
+              type: "room.snapshot",
+              self: { id: "self" },
+              participants: [],
+              messages: [],
+              latestSeq: 0,
+            }),
+          );
+        if (event.clientMessageId === "second") {
+          socket.send(
+            JSON.stringify({
+              type: "error",
+              code: "RATE_LIMIT",
+              message: "wait",
+              clientMessageId: "second",
+              retryAfterMs: 3456,
+            }),
+          );
+          socket.send(
+            JSON.stringify({ type: "message.created", message: { clientMessageId: "first" } }),
+          );
+        }
+      }),
+    );
+    await waitFor<void>((resolve) => {
+      client = new RoomClient(
+        { serverUrl: `http://127.0.0.1:${port}`, roomId: "general", username: "a", token: "t" },
+        { onSnapshot: () => resolve(), onMention: () => undefined, onError: () => undefined },
+      );
+      client.start();
+    });
+    const send = (id: string) =>
+      client!.sendMessage({ clientMessageId: id, parentMessageId: "root", content: id });
+    await Promise.all([
+      expect(send("first")).resolves.toMatchObject({ clientMessageId: "first" }),
+      expect(send("second")).rejects.toMatchObject({ code: "RATE_LIMIT", retryAfterMs: 3456 }),
+    ]);
+  });
+
   it("reports a failed snapshot catch-up instead of crashing, then reconnects for a fresh snapshot", async () => {
     server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
     await waitFor<void>((resolve) => server!.on("listening", () => resolve()));
@@ -340,6 +454,223 @@ describe("RoomClient reports", () => {
     await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()));
   });
 
+  it("keeps an OPEN socket's terminal report through usage and stale acknowledgements until its own retry is confirmed", async () => {
+    server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await waitFor<void>((resolve) => server!.on("listening", () => resolve()));
+    const port = (server.address() as AddressInfo).port;
+    const messageId = "task";
+    const received: unknown[] = [];
+    const confirmed = vi.fn();
+    const snapshot = {
+      type: "room.snapshot",
+      self: { id: "me" },
+      participants: [],
+      messages: [],
+      latestSeq: 1,
+      features: ["usage-ack", "report-ack"],
+      invocations: [{ messageId, agentId: "me", attempts: 2, status: "running" }],
+    };
+    let peer!: WebSocket;
+    server.on("connection", (socket) => {
+      peer = socket;
+      socket.on("message", (raw) => {
+        const event = JSON.parse(raw.toString());
+        if (event.type === "participant.join") socket.send(JSON.stringify(snapshot));
+        if (event.type !== "invocation.report") return;
+        received.push(event);
+        if (received.length === 1) socket.terminate();
+        else {
+          socket.send(JSON.stringify({ type: "invocation.report-ack", messageId, attempt: 1 }));
+          socket.send(JSON.stringify({ type: "invocation.usage-recorded", usageId: "ledger" }));
+        }
+      });
+    });
+    const ledger = vi.fn();
+    const joined = vi.fn();
+    client = new RoomClient(
+      {
+        serverUrl: `http://127.0.0.1:${port}`,
+        roomId: "general",
+        username: "a",
+        token: "t",
+        random: () => 0,
+      },
+      {
+        onSnapshot: joined,
+        onMention: vi.fn(),
+        onError: vi.fn(),
+        onReportAck: confirmed,
+        onUsageRecorded: ledger,
+        attemptFor: () => 2,
+      },
+    );
+    client.start();
+    await vi.waitFor(() => expect(joined).toHaveBeenCalledOnce());
+    client.report({ messageId, status: "cancelled" });
+    client.report({ messageId, status: "running" });
+    await vi.waitFor(() => expect(ledger).toHaveBeenCalledWith("ledger"), { timeout: 3000 });
+    const terminal = { type: "invocation.report", messageId, attempt: 2, status: "cancelled" };
+    expect(received).toEqual([terminal, terminal]);
+    expect(confirmed).not.toHaveBeenCalled();
+    expect(client.undeliveredReports()).toEqual([terminal]);
+    peer.send(JSON.stringify({ type: "invocation.report-ack", messageId, attempt: 2 }));
+    await vi.waitFor(() => expect(confirmed).toHaveBeenCalledExactlyOnceWith(messageId, 2));
+    expect(client.undeliveredReports()).toEqual([]);
+  });
+
+  it("uses a legacy queued attempt only for a matching dispatch on this connection", async () => {
+    server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await waitFor<void>((resolve) => server!.on("listening", () => resolve()));
+    const port = (server.address() as AddressInfo).port;
+    const queued = { roomId: "general", agentId: "me", status: "queued", attempts: 2 };
+    const snapshot = {
+      type: "room.snapshot",
+      self: { id: "me" },
+      messages: [],
+      participants: [],
+      latestSeq: 0,
+      invocations: [{ ...queued, messageId: "saved", attempts: 4 }],
+    };
+    const seen: Array<[string, number | undefined]> = [];
+    server.on("connection", (socket) => {
+      const send = (event: unknown) => socket.send(JSON.stringify(event));
+      const update = (messageId: string, fields = {}) =>
+        send({ type: "invocation.updated", invocation: { ...queued, messageId, ...fields } });
+      const mention = (id: string, attempt?: number) =>
+        send({
+          type: "agent.mentioned",
+          message: { id, roomId: "general" },
+          retry: true,
+          latestSeq: 1,
+          attempt,
+        });
+      socket.once("message", () => {
+        send(snapshot);
+        update("a");
+        update("b", { attempts: 3 });
+        update("a", { agentId: "another", attempts: 9 });
+        update("a", { roomId: "elsewhere", attempts: 8 });
+        mention("b");
+        mention("a");
+        mention("a");
+        mention("saved");
+        update("ended");
+        update("ended", { status: "completed" });
+        mention("ended");
+        update("explicit");
+        mention("explicit", 5);
+        update("bad", { attempts: -1 });
+        mention("bad");
+        update("stale");
+        send({ ...snapshot, invocations: [] });
+        mention("stale");
+        send({ ...snapshot, features: ["report-ack"] });
+        update("modern");
+        mention("modern");
+      });
+    });
+    client = new RoomClient(
+      { serverUrl: `http://127.0.0.1:${port}`, roomId: "general", username: "a", token: "t" },
+      {
+        onSnapshot: vi.fn(),
+        onError: vi.fn(),
+        onMention: (...args) => seen.push([args[0].id, args[10]]),
+      },
+    );
+    client.start();
+    await vi.waitFor(() => expect(seen).toHaveLength(9));
+    expect(seen).toEqual([
+      ["b", 3],
+      ["a", 2],
+      ["a", undefined],
+      ["saved", 4],
+      ["ended", undefined],
+      ["explicit", 5],
+      ["bad", undefined],
+      ["stale", undefined],
+      ["modern", undefined],
+    ]);
+  });
+
+  it("replays a legacy queued attempt after reconnect without retagging a superseded report", async () => {
+    server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await waitFor<void>((resolve) => server!.on("listening", () => resolve()));
+    const port = (server.address() as AddressInfo).port;
+    const attempts = new Map<string, number>();
+    const received: unknown[] = [];
+    let connections = 0;
+    server.on("connection", (socket) => {
+      const first = ++connections === 1;
+      const current = { roomId: "general", agentId: "me", attempts: 2 };
+      socket.on("message", (raw) => {
+        const event = JSON.parse(raw.toString());
+        if (event.type === "invocation.report") received.push(event);
+        if (event.type !== "participant.join") return;
+        socket.send(
+          JSON.stringify({
+            type: "room.snapshot",
+            self: { id: "me" },
+            messages: [],
+            participants: [],
+            latestSeq: 0,
+            invocations: first
+              ? []
+              : [
+                  { ...current, messageId: "old", status: "running", attempts: 3 },
+                  { ...current, messageId: "active", status: "running" },
+                ],
+          }),
+        );
+        if (!first) return;
+        for (const messageId of ["old", "active"]) {
+          socket.send(
+            JSON.stringify({
+              type: "invocation.updated",
+              invocation: { ...current, messageId, status: "queued" },
+            }),
+          );
+          socket.send(
+            JSON.stringify({
+              type: "agent.mentioned",
+              message: { id: messageId, roomId: "general" },
+              latestSeq: 1,
+              retry: true,
+            }),
+          );
+        }
+        socket.close();
+      });
+    });
+    client = new RoomClient(
+      {
+        serverUrl: `http://127.0.0.1:${port}`,
+        roomId: "general",
+        username: "a",
+        token: "t",
+        random: () => 0,
+      },
+      {
+        onSnapshot: vi.fn(),
+        onError: vi.fn(),
+        onMention: (...args) => attempts.set(args[0].id, args[10] ?? 1),
+        attemptFor: (id) => attempts.get(id),
+        onConnectionChange: (online) => {
+          if (!online && connections === 1)
+            for (const messageId of attempts.keys())
+              client!.report({ messageId, status: "uncertain" });
+        },
+      },
+    );
+    client.start();
+    await vi.waitFor(() => expect(connections).toBe(2), { timeout: 3000 });
+    await vi.waitFor(() => expect(client!.undeliveredReports()).toHaveLength(0));
+    await vi.waitFor(() =>
+      expect(received).toEqual([
+        { type: "invocation.report", status: "uncertain", messageId: "active", attempt: 2 },
+      ]),
+    );
+  });
+
   it("buffers invocation reports until joined and keeps terminal states over late progress", async () => {
     server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
     await waitFor<void>((resolve) => server!.on("listening", () => resolve()));
@@ -470,6 +801,43 @@ describe("RoomClient with an older server", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(received.map((event) => event.type)).toEqual(["participant.join"]);
   });
+
+  it.each([false, true])(
+    "only sends literal approvals and timed questions when supported (%s)",
+    async (supported) => {
+      server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+      await waitFor<void>((resolve) => server!.on("listening", () => resolve()));
+      const port = (server.address() as AddressInfo).port;
+      server.on("connection", (socket) =>
+        socket.once("message", () =>
+          socket.send(
+            JSON.stringify({
+              type: "room.snapshot",
+              self: { id: "self" },
+              participants: [],
+              messages: [],
+              latestSeq: 0,
+              features: ["approval", "ask", ...(supported ? ["approval-context"] : [])],
+            }),
+          ),
+        ),
+      );
+      const ready = waitFor<void>((resolve) => {
+        client = new RoomClient(
+          { serverUrl: `http://127.0.0.1:${port}`, roomId: "general", username: "a", token: "t" },
+          { onSnapshot: () => resolve(), onMention: () => undefined, onError: () => undefined },
+        );
+        client.start();
+      });
+      await ready;
+      const base = { messageId: "m", requestId: "r", tool: "permissions", summary: "read" };
+      expect(client!.requestApproval(base)).toBe(true);
+      expect(client!.requestApproval({ ...base, text: true })).toBe(true);
+      expect(client!.requestApproval({ ...base, text: true, timeoutMs: 400 })).toBe(supported);
+      expect(client!.requestApproval({ ...base, detail: "/pkg/@scope" })).toBe(supported);
+      expect(client!.requestApproval({ ...base, summary: "/pkg/@scope" })).toBe(supported);
+    },
+  );
 
   it("reports the provider session after joining a server that supports it, and again on reconnect", async () => {
     server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
@@ -673,7 +1041,7 @@ describe("RoomClient with an older server", () => {
     await secondJoin;
     await new Promise((resolve) => setTimeout(resolve, 50));
     const afterReconnect = received.slice(
-      received.findLastIndex((event) => event.type === "participant.join"),
+      received.map((event) => event.type).lastIndexOf("participant.join"),
     );
     expect(afterReconnect.some((event) => event.type === "agent.session")).toBe(false);
     // 新会话开始后照常报
@@ -740,7 +1108,7 @@ describe("RoomClient with an older server", () => {
     await secondJoin;
     await new Promise((resolve) => setTimeout(resolve, 50));
     const afterReconnect = received.slice(
-      received.findLastIndex((event) => event.type === "participant.join"),
+      received.map((event) => event.type).lastIndexOf("participant.join"),
     );
     expect(
       afterReconnect.filter((event) =>
@@ -816,16 +1184,17 @@ describe("RoomClient with an older server", () => {
   const startClient = async () => {
     await waitFor<void>((resolve) => server!.on("listening", () => resolve()));
     const port = (server!.address() as AddressInfo).port;
-    client = new RoomClient(
+    const room = new RoomClient(
       { serverUrl: `http://127.0.0.1:${port}`, roomId: "general", username: "a", token: "t" },
       { onSnapshot: () => undefined, onMention: () => undefined, onError: () => undefined },
     );
-    client.start();
+    room.start();
+    return room;
   };
 
   it("连着的时候生效、恰好断了：生效通知重连后补发一次，再断一次不重复", async () => {
     const { received, joining, afterJoin } = snapshotServer([]);
-    await startClient();
+    client = await startClient();
     await joining(1);
     client.reportSession("sess-1", "/repo");
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -857,7 +1226,7 @@ describe("RoomClient with an older server", () => {
   it("刚重连、还没拿到快照的那一段不发生效通知：这次加入要是被拒，发出去就白发了", async () => {
     // 第 2 次加入不给快照（被拒），第 3 次才成
     const { received, joining, afterJoin } = snapshotServer([2]);
-    await startClient();
+    client = await startClient();
     await joining(1);
     for (const connection of server!.clients) connection.terminate();
     await waitSocket(3 /* CLOSED */);
@@ -1157,7 +1526,7 @@ describe("RoomClient with an older server", () => {
     await secondJoin;
     await new Promise((resolve) => setTimeout(resolve, 50));
     const afterReconnect = received.slice(
-      received.findLastIndex((e) => e.type === "participant.join"),
+      received.map((event) => event.type).lastIndexOf("participant.join"),
     );
     expect(afterReconnect).toContainEqual({ type: "agent.typing", active: true });
   });

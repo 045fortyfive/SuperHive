@@ -1229,6 +1229,29 @@ describe("HiveDatabase", () => {
     ).toThrowError(/每分钟上限/);
   });
 
+  it("tells a rate-limited sender when the first counted reply leaves the inclusive window", () => {
+    vi.useFakeTimers();
+    try {
+      const root = db.createMessage(human, { content: "root", clientMessageId: "root" }).message;
+      const send = (id: string) =>
+        db.createMessage(agentA, { content: id, clientMessageId: id, parentMessageId: root.id });
+      send("oldest");
+      vi.advanceTimersByTime(20_000);
+      for (let i = 1; i < LIMITS.maxAgentRepliesPerMinute; i++) send(`msg-${i}`);
+      const blocked = (retryAfterMs: number) =>
+        expect(() => send("final")).toThrowError(
+          expect.objectContaining({ code: "RATE_LIMIT", retryAfterMs }),
+        );
+      blocked(40_001);
+      vi.advanceTimersByTime(40_000);
+      blocked(1);
+      vi.advanceTimersByTime(1);
+      expect(send("final").created).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("does not cap the agent messages in one trace", () => {
     vi.useFakeTimers();
     const root = db.createMessage(human, {
