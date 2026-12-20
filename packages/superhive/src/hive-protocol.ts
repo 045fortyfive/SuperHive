@@ -6,6 +6,8 @@ export type ParticipantStatus = "online" | "offline" | "busy";
 /** 和 @superhive/protocol 的 quotaWindowSchema 一致。 */
 export type QuotaWindow = {
   kind: "primary" | "secondary" | "opus" | "sonnet" | "premium" | "chat" | "completions";
+  source?: "codex" | "claude";
+  pool?: "gemini" | "claude-gpt";
   minutes?: number;
   remaining?: number;
   status?: "allowed" | "warning" | "rejected" | "unlimited";
@@ -22,6 +24,7 @@ export type AgentQuotaResultEvent = {
   quota?: QuotaWindow[];
 };
 export const QUOTA_REFRESH_FEATURE = "quota-refresh";
+export const QUOTA_POOLS_FEATURE = "quota-pools";
 
 /** 与协议 LIMITS.maxAgentIdentityLength 一致，接入向导生成的房间身份上限。 */
 export const MAX_AGENT_IDENTITY_LENGTH = 200;

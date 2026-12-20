@@ -2,7 +2,7 @@ import { userFs } from "./user-fs.js";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { acpHiveMcpServer, type HiveMcpConnection } from "./hive-mcp-config.js";
-import type { AgentUsage, TraceStep } from "./hive-protocol.js";
+import type { AgentUsage, QuotaWindow, TraceStep } from "./hive-protocol.js";
 import { ThinkingTrace } from "./trace.js";
 import { classifyAcp, classifyText } from "./failure.js";
 import {
@@ -55,6 +55,8 @@ export type AcpToolCall = {
 export type AcpPermissionRequestMeta = { _meta?: unknown };
 
 export type AcpResponderOptions = {
+  /** 只在房主点击刷新时查询。可用 CLI 子命令或无会话的 ACP 扩展。 */
+  readQuota?: (query: (method: string) => Promise<unknown>) => Promise<Omit<QuotaWindow, "at">[]>;
   /** 个别 CLI 会把执行错误当作正常回复发来，在拼好最后一段文本后识别。 */
   replyError?: (text: string, sessionId: string) => Error | undefined;
   /** 日志与错误里显示的名称，如 "OpenCode" */
@@ -627,6 +629,7 @@ type ActiveTurn = {
 };
 
 export class AcpResponder implements AgentResponder {
+  readonly refreshQuota?: NonNullable<AgentResponder["refreshQuota"]>;
   private agent: AgentProcess | undefined;
   private active: ActiveTurn | undefined;
   private readonly log: (message: string) => void;
@@ -649,6 +652,34 @@ export class AcpResponder implements AgentResponder {
     this.cancelGraceMs = dependencies.cancelGraceMs ?? DEFAULT_CANCEL_GRACE_MS;
     this.idleTimeoutMs = dependencies.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
     this.clientVersion = dependencies.clientVersion ?? packageVersion();
+    const read = options.readQuota;
+    if (read) {
+      this.refreshQuota = async () => {
+        if (this.active) return;
+        // Server 15 秒后不再接收结果。复用握手，不开会话，也不缩短并发正常回合的握手时限。
+        const deadline = Date.now() + 13_000;
+        const readings = await read(async (method) => {
+          const agent = await this.ensureAgent();
+          try {
+            const left = deadline - Date.now();
+            if (this.active || this.agent !== agent || left <= 0) return;
+            const result = await this.request(
+              agent,
+              method,
+              {},
+              true,
+              Math.min(left, this.requestTimeoutMs),
+            );
+            if (this.agent === agent) return result;
+          } finally {
+            if (this.agent === agent && !this.active) this.scheduleIdleRetire();
+          }
+        });
+        if (this.active || !readings.length || Date.now() >= deadline) return;
+        const at = new Date().toISOString();
+        return readings.map((r) => ({ ...r, at }));
+      };
+    }
   }
 
   async reply(input: AgentReplyInput): Promise<AgentReply> {
@@ -1289,6 +1320,7 @@ export class AcpResponder implements AgentResponder {
     method: string,
     params: unknown,
     withTimeout: boolean,
+    timeoutMs = this.requestTimeoutMs,
   ): Promise<any> {
     if (agent.dead) return Promise.reject(new Error(`${this.options.label} 未运行。`));
     const id = agent.nextId++;
@@ -1297,8 +1329,8 @@ export class AcpResponder implements AgentResponder {
       if (withTimeout) {
         pending.timer = setTimeout(() => {
           agent.pending.delete(id);
-          reject(new RequestTimeoutError(`${this.options.label} ${method}`, this.requestTimeoutMs));
-        }, this.requestTimeoutMs);
+          reject(new RequestTimeoutError(`${this.options.label} ${method}`, timeoutMs));
+        }, timeoutMs);
       }
       agent.pending.set(id, pending);
       agent.transport.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }));

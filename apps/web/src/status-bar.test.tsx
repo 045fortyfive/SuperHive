@@ -10,6 +10,7 @@ import type {
 } from "@superhive/protocol";
 import type { AgentCliWithAgents, LocalAgentsState, OwnerPasswordStatus } from "./local-agents";
 import { JOB_POLL_MS } from "./agent-clis";
+import { quotaRows } from "./quota-services";
 import {
   StatusBar,
   agentCounts,
@@ -1530,6 +1531,10 @@ describe("底栏额度", () => {
     at: new Date().toISOString(),
   });
   const trigger = () => screen.getByRole("button", { name: /^剩余额度/ });
+  const expand = async (service: HTMLElement) => {
+    fireEvent.click(service.querySelector("summary")!);
+    await waitFor(() => expect(service.querySelector(".quota-entry")).toBeTruthy());
+  };
   it("只显示当前房间房主的服务，全部离线仍保留入口", () => {
     const participants = [
       agent("offline", "offline", { provider: "claude" }),
@@ -1575,6 +1580,10 @@ describe("底栏额度", () => {
     const popup = screen.getByRole("dialog");
     expect(within(popup).getByText("78%")).toBeTruthy();
     const group = within(popup).getByRole("region", { name: "Codex CLI" });
+    expect(within(group).getByText("读数不同")).toBeTruthy();
+    expect(within(group).getByText("来自 recent")).toBeTruthy();
+    expect(within(group).queryByText("92%")).toBeNull();
+    await expand(group);
     const [early, recent] = group.querySelectorAll(".quota-entry");
     expect(early?.textContent).toContain("92%");
     expect(early?.textContent).toContain("尚未上报");
@@ -1594,7 +1603,7 @@ describe("底栏额度", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("服务和成员在重连、余量变化后位置不动，历史值不进摘要，切房间清掉旧面板", () => {
+  it("服务和成员在重连、余量变化后位置不动，历史值不进摘要，切房间清掉旧面板", async () => {
     const a = agent("a", "online", { provider: "codex", quota: [fresh(15, 10080)] });
     const b = agent("b", "busy", { provider: "codex" });
     const c = agent("c", "online", { provider: "claude", quota: [fresh(4)] });
@@ -1604,6 +1613,7 @@ describe("底栏额度", () => {
     expect(summary()).toBe("15%");
     fireEvent.click(trigger());
     const panel = screen.getByRole("dialog");
+    await expand(within(panel).getByRole("region", { name: "Codex CLI" }));
     const names = () => [...panel.querySelectorAll(".quota-agent")].map((el) => el.textContent);
     expect(names()).toEqual(["a", "b", "c", "d"]);
     const { quota, ...plain } = a;
@@ -1654,7 +1664,7 @@ describe("底栏额度", () => {
     }
   });
 
-  it("刷新只发给选中的空闲 Agent，查询失败或处理中保留读数", () => {
+  it("刷新只发给选中的空闲 Agent，查询失败或处理中保留读数", async () => {
     const one = agent("one", "online", {
       provider: "codex",
       quotaRefresh: "ready",
@@ -1666,6 +1676,7 @@ describe("底栏额度", () => {
     const bar = renderBar({ participants: [one, two, old], refreshQuota });
     fireEvent.click(trigger());
     const panel = within(screen.getByRole("dialog"));
+    await expand(panel.getByRole("region", { name: "Codex CLI" }));
     const button = () => panel.getByRole("button", { name: "刷新 one 的额度" });
     expect(panel.queryByRole("button", { name: "刷新 old 的额度" })).toBeNull();
     fireEvent.click(panel.getByRole("button", { name: "刷新 two 的额度" }));
@@ -1754,6 +1765,211 @@ describe("底栏额度", () => {
     expect(weekly().textContent).toContain("待更新");
     expect(weekly().querySelector(".exhausted")).toBeNull();
     expect(trigger().textContent).toContain("36%");
+  });
+
+  it("同服务的五份相同报告只展示一次，账号不明时保留每位来源，按成员搜索不借用别人的值", async () => {
+    const weekly = fresh(43, 10080);
+    const reports = Array.from({ length: 5 }, (_, i) =>
+      agent("team-" + i, "online", {
+        provider: "codex",
+        quota: [{ ...weekly, at: new Date(Date.now() - i * 60_000).toISOString() }],
+        quotaRefresh: "ready",
+      }),
+    );
+    const gateway = agent("Deepseek", "online", {
+      provider: "codex",
+      lastModel: { id: "deepseek-v4", at: now },
+    });
+    const refreshQuota = vi.fn();
+    const participants = [
+      ...reports,
+      gateway,
+      agent("Grok1", "offline", { provider: "codex" }),
+      agent("private-account", "online", {
+        provider: "copilot",
+        quota: [{ kind: "premium", at: weekly.at, remaining: 43 }],
+      }),
+      agent("Gemini", "online", { provider: "copilot" }),
+    ];
+    const bar = renderBar({ participants, refreshQuota });
+    fireEvent.click(trigger());
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByText("2 个服务")).toBeTruthy();
+    const group = dialog.getByRole("region", { name: "Codex CLI" });
+    expect(group.querySelectorAll(".quota-track")).toHaveLength(1);
+    expect(within(group).getByText("7 个 Agent")).toBeTruthy();
+    expect(within(group).getByText("来自 team-0")).toBeTruthy();
+    expect(dialog.getAllByText("43%")).toHaveLength(2);
+    expect(dialog.queryByText("读数不同")).toBeNull();
+    expect(dialog.getByText(/账号可能不同/)).toBeTruthy();
+    await expand(group);
+    expect(within(group).getAllByText("43%")).toHaveLength(5);
+    expect(within(group).getByText("未返回额度")).toBeTruthy();
+    expect(within(group).getByText("尚未上报")).toBeTruthy();
+    fireEvent.click(within(group).getByRole("button", { name: "刷新 team-3 的额度" }));
+    expect(refreshQuota).toHaveBeenCalledExactlyOnceWith(reports[3]!.id);
+    const updated = participants.map((p) =>
+      p.id === reports[3]!.id ? { ...p, quota: [fresh(12, 10080)] } : p,
+    );
+    bar.rerender({ participants: updated });
+    expect(within(group).getByText("12%")).toBeTruthy();
+    expect(within(group).getAllByText("43%")).toHaveLength(4);
+    fireEvent.click(group.querySelector("summary")!);
+    await waitFor(() => expect(within(group).getByText("读数不同")).toBeTruthy());
+    const search = dialog.getByRole("searchbox");
+    fireEvent.change(search, { target: { value: "deepseek" } });
+    expect(dialog.getByText("未返回额度")).toBeTruthy();
+    expect(dialog.queryByText(/%/)).toBeNull();
+    fireEvent.change(search, { target: { value: "codex" } });
+    expect(await dialog.findByText("team-4")).toBeTruthy();
+    expect(dialog.queryByText("private-account")).toBeNull();
+    fireEvent.change(search, { target: { value: "" } });
+    expect(dialog.getByText("来自 team-3")).toBeTruthy();
+    expect(dialog.getByText("12%")).toBeTruthy();
+  });
+
+  it("不同服务按运行时和明确的上游分开，GLM 模型、别名和历史用量都不是额度", async () => {
+    const via = (name: string, provider: string, id: string) =>
+      agent(name, "online", { provider, lastModel: { id, at: now } });
+    renderBar({
+      participants: [
+        via("Gemini", "copilot", "gemini-3.1-pro"),
+        via("Glm", "grok", "grok-4"),
+        via("Claude", "gemini", "gemini-3.1-pro"),
+        via("rd-agy", "agy", "claude-opus"),
+        via("local-a", "omp", "zhipu-coding-plan/glm-5.3"),
+        via("local-b", "opencode", "zhipu-coding/glm-5.4"),
+        via("local-c", "bee", "zai-coding-cn/glm-5.4"),
+        via("overseas", "bee", "zai/glm-5.4"),
+        via("gateway", "omp", "openrouter/z-ai/glm-5.4"),
+        via("unknown", "omp", "glm-5.3"),
+        via("rd-claude", "claude", "claude-sonnet"),
+      ],
+    });
+    fireEvent.click(trigger());
+    const panel = screen.getByRole("dialog");
+    expect(panel.querySelectorAll(".quota-service")).toHaveLength(9);
+    expect(panel.textContent).not.toContain("%");
+    const group = (name: string) => within(panel).getByRole("region", { name });
+    for (const [name, member] of [
+      ["Copilot CLI", "Gemini"],
+      ["Grok Build", "Glm"],
+      ["Gemini CLI", "Claude"],
+      ["Antigravity", "rd-agy"],
+      ["GLM · Z.ai", "overseas"],
+      ["OpenRouter", "gateway"],
+      ["omp", "unknown"],
+      ["Claude Code", "rd-claude"],
+    ] as const)
+      expect(within(group(name)).getByText(member)).toBeTruthy();
+    const glm = group("GLM · 智谱 Coding Plan");
+    expect(within(glm).getByText("暂不支持")).toBeTruthy();
+    await expand(glm);
+    expect(glm.querySelectorAll(".quota-entry")).toHaveLength(3);
+    expect(within(glm).getAllByText("已有用量记录")).toHaveLength(3);
+    fireEvent.change(within(panel).getByRole("searchbox"), { target: { value: "agy" } });
+    expect(within(panel).getByText("Antigravity")).toBeTruthy();
+  });
+
+  it("没有历史用量时只认匹配运行时且已生效的本机配置", () => {
+    const local = ["chosen", "pending", "moved", "used"].map((name) => ({
+      name,
+      provider: "omp" as const,
+      model: "zhipu-coding-plan/glm-5.3",
+      settingsPendingRestart: name === "pending",
+    }));
+    const groups = quotaRows(
+      [
+        agent("chosen", "online", { provider: "omp" }),
+        agent("pending", "online", { provider: "omp" }),
+        agent("moved", "online", { provider: "opencode" }),
+        agent("used", "online", { provider: "omp", lastModel: { id: "zai/glm-5.1", at: now } }),
+      ],
+      Date.now(),
+      local,
+    );
+    expect(Object.fromEntries(groups.map((g) => [g.key, g.agents[0]!.agent.username]))).toEqual({
+      "glm-cn": "chosen",
+      "glm-zai": "used",
+      omp: "pending",
+      opencode: "moved",
+    });
+    expect(groups.every((g) => g.agents.every((row) => !row.lowest))).toBe(true);
+  });
+
+  it("点聊天空白关闭时拦住锚点抢焦，点输入框仍能直接输入", async () => {
+    renderBar({ participants: [agent("sample", "online", { provider: "agy" })] });
+    const { container } = render(
+      <div className="message-list">
+        <input />
+      </div>,
+    );
+    fireEvent.click(trigger());
+    expect(fireEvent.pointerDown(container.firstElementChild!)).toBe(false);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(trigger()));
+    fireEvent.click(trigger());
+    const input = container.querySelector("input")!;
+    expect(fireEvent.pointerDown(input)).toBe(true);
+    input.focus();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(input);
+  });
+
+  it("跨运行时用订阅响应头分组，缺少来源的旧读数不按最近模型挪动，部分报告不拼接", async () => {
+    renderBar({
+      participants: [
+        agent("member", "online", {
+          provider: "codex",
+          quota: [{ ...fresh(18, 10080), at: new Date(Date.now() - 60_000).toISOString() }],
+        }),
+        agent("bee-a", "online", { provider: "bee", quota: [{ ...fresh(76), source: "codex" }] }),
+        agent("pi", "online", { provider: "picli", quota: [{ ...fresh(76), source: "claude" }] }),
+        agent("bee-b", "online", {
+          provider: "bee",
+          quota: [fresh(22)],
+          lastModel: { id: "openai-codex/gpt-5", at: now },
+        }),
+      ],
+    });
+    fireEvent.click(trigger());
+    const panel = within(screen.getByRole("dialog"));
+    expect(panel.getByText("3 个服务")).toBeTruthy();
+    expect(panel.getByRole("region", { name: "Bee" }).textContent).toContain("22%");
+    expect(panel.getByRole("region", { name: "Claude" }).textContent).toContain("pi");
+    const codex = panel.getByRole("region", { name: "Codex" });
+    expect(within(codex).getByText("来自 bee-a")).toBeTruthy();
+    expect(within(codex).getByText("尚未上报")).toBeTruthy();
+    expect(codex.textContent).not.toContain("18%");
+    await expand(codex);
+    expect(within(codex).getByText("18%")).toBeTruthy();
+    expect(within(codex).getByText("Bee")).toBeTruthy();
+  });
+
+  it("Antigravity 同值同重置的不同池按各自周期显示，离线与已重置的读数不影响摘要", () => {
+    const period = { ...fresh(43, 10080), resetsAt: new Date(Date.now() + 60_000).toISOString() };
+    const participants = [
+      agent("sample", "online", {
+        provider: "agy",
+        quota: [
+          { ...period, pool: "gemini" },
+          { ...period, pool: "claude-gpt" },
+        ],
+      }),
+      agent("old", "offline", { provider: "agy", lastQuota: [fresh(1)] }),
+      agent("reset", "online", {
+        provider: "agy",
+        quota: [{ ...fresh(0), resetsAt: new Date(Date.now() - 1000).toISOString() }],
+      }),
+    ];
+    renderBar({ participants });
+    expect(trigger().textContent).toContain("43%");
+    fireEvent.click(trigger());
+    const popup = within(screen.getByRole("dialog"));
+    expect(popup.getByText("Gemini 每周")).toBeTruthy();
+    expect(popup.getByText("Claude/GPT 每周")).toBeTruthy();
+    expect(popup.getAllByText("43%")).toHaveLength(2);
+    expect(popup.queryByText("读数不同")).toBeNull();
   });
 
   it("超过 8 项可搜索、清空、关闭，服务上报新额度时原地更新", () => {

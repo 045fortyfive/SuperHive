@@ -9,6 +9,8 @@ export type CommandRunner = (
   args: string[],
   options: {
     cwd: string;
+    /** 非交互子命令和同一运行时使用一致的启动配置。 */
+    env?: Record<string, string>;
     input?: string;
     signal?: AbortSignal;
     onStdout?: (chunk: string) => void;
@@ -46,7 +48,7 @@ export const defaultCommandRunner: CommandRunner = (command, args, options) =>
       {
         cwd: options.cwd,
         // 不带拉起 Hive 的那个 Claude Code / Codex 会话的印记
-        env: independentProcessEnv(),
+        env: independentProcessEnv(options.env),
         windowsHide: true,
         encoding: "utf8",
         maxBuffer: 10 * 1024 * 1024,

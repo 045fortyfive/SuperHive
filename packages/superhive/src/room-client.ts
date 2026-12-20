@@ -1,4 +1,4 @@
-import { QUOTA_REFRESH_FEATURE } from "./hive-protocol.js";
+import { QUOTA_POOLS_FEATURE, QUOTA_REFRESH_FEATURE } from "./hive-protocol.js";
 import type {
   AgentQuotaEvent,
   AgentQuotaResultEvent,
@@ -307,7 +307,9 @@ export class RoomClient {
     if (
       !this.joined ||
       !this.serverAcceptsQuota ||
-      !this.options.features?.includes(QUOTA_REFRESH_FEATURE) ||
+      !this.options.features?.some(
+        (f) => f === QUOTA_REFRESH_FEATURE || f === QUOTA_POOLS_FEATURE,
+      ) ||
       !this.handlers.onQuotaRefresh
     )
       return;
@@ -561,7 +563,11 @@ export class RoomClient {
       if (this.serverAcceptsSession && this.session) {
         this.sendRaw({ type: "agent.session", ...this.session });
       }
-      this.serverAcceptsQuota = event.features?.includes("quota") === true;
+      // 降级重连也不能向只接受单一额度池的 Server 补发多池快照。
+      this.serverAcceptsQuota =
+        event.features?.includes("quota") === true &&
+        (!this.options.features?.includes(QUOTA_POOLS_FEATURE) ||
+          event.features.includes(QUOTA_POOLS_FEATURE));
       if (this.serverAcceptsQuota && this.quota) this.sendRaw(this.quota);
       this.serverAcceptsTools = event.features?.includes("tools") === true;
       // 服务端重启后成员信息里没有这一项了：连不上的情况要重新报

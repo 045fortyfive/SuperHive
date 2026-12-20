@@ -11701,7 +11701,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           "tools",
           "room.switch",
           "new-session",
-          ...(agent && connection.principal?.kind === "admin" ? ["quota"] : []),
+          ...(agent && connection.principal?.kind === "admin"
+            ? ["quota", AGENT_FEATURES.quotaPools]
+            : []),
         ],
       });
       if (isLocalOwner(connection)) {
@@ -12007,7 +12009,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
             connection.features = event.features;
             if (
               connection.principal?.kind === "admin" &&
-              event.features?.includes(AGENT_FEATURES.quotaRefresh)
+              (event.features?.includes(AGENT_FEATURES.quotaRefresh) ||
+                event.features?.includes(AGENT_FEATURES.quotaPools))
             ) {
               connection.quotaRefresh = "ready";
             }

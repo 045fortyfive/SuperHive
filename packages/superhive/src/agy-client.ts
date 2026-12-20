@@ -1,4 +1,10 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { AcpResponder, type AcpResponderDependencies, type AcpToolCall } from "./acp-responder.js";
+import { defaultCommandRunner, type CommandRunner } from "./command-runner.js";
+import { agyQuota } from "./quota.js";
+import { compareVersions } from "./update.js";
 import { geminiHomeEnv, hasGeminiApiKey } from "./gemini-client.js";
 import type { HiveMcpConnection } from "./hive-mcp-config.js";
 import { AgentUpstreamError, type AgentAccessMode } from "./responder.js";
@@ -43,9 +49,45 @@ export function agyEagerHiveMcpMeta(): Record<string, unknown> {
 export const AGY_AUTH_HINT =
   "请先在这台电脑的终端运行一次 agy，用 Google 账号登录；也可以在 ~/.gemini/.env 里配置 GEMINI_API_KEY（自建接口再加 GOOGLE_GEMINI_BASE_URL）改用 API key。然后再 @ 它";
 
+function supportsUsage(version?: string) {
+  const match = version
+    ?.trim()
+    .match(
+      /^(?:(?:agy|antigravity)(?: cli)? )?(?:version:? )?v?(\d+\.\d+\.\d+(?:-[\w.-]+)?)(?=\s|$|\+)/im,
+    );
+  return !!match && compareVersions(match[1]!, "1.5.22") >= 0;
+}
+
+/** 只用 1.5.22 起的非交互子命令，不走 -p、登录流程或模型调用。诊断和原始输出不外传。 */
+async function readAgyUsage(
+  command: string,
+  env: Record<string, string>,
+  runner: CommandRunner = defaultCommandRunner,
+) {
+  const cwd = await mkdtemp(path.join(tmpdir(), "hive-agy-usage-"));
+  const run = (args: string[], timeout: number) =>
+    runner(command, args, {
+      cwd,
+      signal: AbortSignal.timeout(timeout),
+      env: { ...env, CI: "1", NO_BROWSER: "1" },
+    });
+  try {
+    // Agent 挂着时 CLI 也可能换版。旧版本不认识 usage，不能把它当成一条提示送进去。
+    const version = await run(["--version"], 3000);
+    if (!supportsUsage(version.stdout || version.stderr)) return;
+    const { stdout } = await run(["usage", "--json"], 9500);
+    return JSON.parse(stdout) as unknown;
+  } catch {
+    return;
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+}
+
 export function createAgyResponder(
   options: {
     command: string;
+    startupVersion?: string;
     cwd: string;
     hive: HiveMcpConnection;
     access?: AgentAccessMode;
@@ -53,14 +95,21 @@ export function createAgyResponder(
     model?: string;
     log?: (message: string) => void;
   },
-  dependencies?: AcpResponderDependencies,
+  dependencies?: AcpResponderDependencies & { usageRunner?: CommandRunner },
 ): AcpResponder {
   const access = options.access ?? "read-only";
   // 关掉自更新是兜底：agy acp 本身不更新（见 cli-self-update.ts）
   const env = { ...geminiHomeEnv(), ...noSelfUpdateEnv("agy") };
+  const hasApiKey = hasGeminiApiKey(env);
   return new AcpResponder(
     {
       label: "agy",
+      ...(!hasApiKey && supportsUsage(options.startupVersion)
+        ? {
+            readQuota: async () =>
+              agyQuota(await readAgyUsage(options.command, env, dependencies?.usageRunner)),
+          }
+        : {}),
       command: options.command,
       // agy acp 没有指定模型的参数：启动时的模型按会话用 session/set_config_option 切
       args: ["acp", ...agyAccessArgs(access)],
@@ -82,7 +131,7 @@ export function createAgyResponder(
       auth: {
         hint: AGY_AUTH_HINT,
         apiKeyMethod: "gemini-api-key",
-        hasApiKey: hasGeminiApiKey(env),
+        hasApiKey,
       },
       ...(options.model ? { defaultModel: options.model } : {}),
       systemPromptMeta: agySystemPromptMeta,

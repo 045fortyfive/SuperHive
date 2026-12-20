@@ -576,6 +576,7 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
           cwd,
           hive,
           access,
+          ...(startupVersion ? { startupVersion } : {}),
           ...(parsed.values.model ? { model: parsed.values.model } : {}),
         });
       case "grok":

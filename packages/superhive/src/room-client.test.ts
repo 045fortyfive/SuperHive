@@ -1348,7 +1348,7 @@ describe("RoomClient with an older server", () => {
     );
   });
 
-  it("额度查询只回给原连接，失败只回请求 ID，查询期间的正常上报优先", async () => {
+  it.each(["quota-refresh", "quota-pools"])("%s 刷新只回原连接，普通上报优先", async (feature) => {
     server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
     await waitFor<void>((resolve) => server!.on("listening", () => resolve()));
     const port = (server.address() as AddressInfo).port;
@@ -1366,7 +1366,7 @@ describe("RoomClient with an older server", () => {
             participants: [],
             messages: [],
             latestSeq: 0,
-            features: ["quota"],
+            features: ["quota", "quota-pools"],
           }),
         );
       });
@@ -1387,7 +1387,7 @@ describe("RoomClient with an older server", () => {
           roomId: "general",
           username: "a",
           token: "t",
-          features: ["quota-refresh"],
+          features: [feature],
         },
         {
           onQuotaRefresh: read,
@@ -1483,6 +1483,38 @@ describe("RoomClient with an older server", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(received.filter((event) => event.type === "agent.tools")).toEqual([]);
     expect(received.filter((event) => event.type === "agent.quota")).toEqual([]);
+    // 只认旧额度格式的 Server 不能接收多池快照，也不能发起这种刷新。
+    client.stop();
+    received.length = 0;
+    features = ["quota"];
+    const refresh = vi.fn();
+    await waitFor<void>((resolve) => {
+      client = new RoomClient(
+        {
+          serverUrl: `http://127.0.0.1:${port}`,
+          roomId: "general",
+          username: "a",
+          token: "t",
+          features: ["quota-pools"],
+        },
+        {
+          onSnapshot: () => resolve(),
+          onQuotaRefresh: refresh,
+          onMention: () => undefined,
+          onError: () => undefined,
+        },
+      );
+      client.reportQuota([
+        { ...quota[0]!, pool: "gemini" },
+        { ...quota[0]!, pool: "claude-gpt" },
+      ]);
+      client.start();
+    });
+    for (const peer of server.clients)
+      peer.send(JSON.stringify({ type: "agent.quota.refresh", requestId: crypto.randomUUID() }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(refresh).not.toHaveBeenCalled();
+    expect(received.filter((event) => event.type !== "participant.join")).toEqual([]);
   });
   it("re-announces that it is busy after reconnecting mid-task", async () => {
     server = new WebSocketServer({ host: "127.0.0.1", port: 0 });

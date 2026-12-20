@@ -71,7 +71,8 @@ import {
 } from "./version-skew";
 import { confirmTakeover } from "./takeover-confirm";
 import "./styles/status-bar.css";
-import { QuotaPopover, quotaRows, quotaSummary } from "./status-quota";
+import { quotaRows } from "./quota-services";
+import { QuotaPopover, quotaSummary } from "./status-quota";
 import { Pressable } from "./pressable";
 
 /* ---------- 纯函数：每一项显示什么（单独测） ---------- */
@@ -185,6 +186,7 @@ function StatusItem({
   popover,
   align = "start",
   panelClassName,
+  dialogTitle,
   badge,
 }: {
   label: ReactNode;
@@ -200,6 +202,8 @@ function StatusItem({
   popover?: (close: () => void) => ReactNode;
   align?: "start" | "end";
   panelClassName?: string;
+  /** 动态摘要仅用于入口，避免过滤或刷新时把其它服务的读数念成面板标题。 */
+  dialogTitle?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [anchor, setAnchor] = useState<{ left?: number; right?: number; bottom: number }>();
@@ -247,6 +251,14 @@ function StatusItem({
       const target = event.target as Node | null;
       if (target && (panelRef.current?.contains(target) || buttonRef.current?.contains(target)))
         return;
+      // 聊天空白处的默认动作会聚焦跳转锚点，触屏还会在回焦之后补一次 mousedown。
+      // 只拦空白背景，正文、链接和输入框仍按原样响应。
+      if (
+        panelClassName === "quota-popover" &&
+        target instanceof Element &&
+        target.matches(".message-list, .chat-panel")
+      )
+        event.preventDefault();
       close("if-lost");
     };
     // 焦点不在面板里时（比如点了面板里的空白处）Esc 也要能关
@@ -261,7 +273,7 @@ function StatusItem({
       document.removeEventListener("pointerdown", onPointer, true);
       document.removeEventListener("keydown", onEscape);
     };
-  }, [open, close]);
+  }, [open, close, panelClassName]);
 
   // 额度浮层首次定位前是隐藏的，等它可见再聚焦，否则浏览器会忽略 focus()。
   const positioned = !panelClassName || anchor !== undefined;
@@ -338,7 +350,7 @@ function StatusItem({
             onKeyDown={onKeyDown}
           >
             <h2 id={titleId} className="status-popover-title">
-              {tooltip}
+              {dialogTitle ?? tooltip}
             </h2>
             {popover(() => close())}
           </div>,
@@ -935,6 +947,7 @@ export function StatusBar(props: StatusBarProps) {
           <QuotaItem
             key={participants[0]?.roomId}
             participants={participants}
+            local={props.local}
             refreshQuota={props.refreshQuota}
           />
         )}
@@ -1663,15 +1676,17 @@ function useNow(enabled: boolean): number {
 
 function QuotaItem({
   participants,
+  local,
   refreshQuota,
-}: Pick<StatusBarProps, "participants" | "refreshQuota">) {
+}: Pick<StatusBarProps, "participants" | "refreshQuota" | "local">) {
   const now = useNow(participants.some((agent) => agent.quota?.length || agent.lastQuota?.length));
-  const rows = quotaRows(participants, now);
+  const rows = quotaRows(participants, now, local.enabled ? local.agents : undefined);
   if (!rows.length) return null;
   return (
     <StatusItem
       className="status-quota"
       panelClassName="quota-popover"
+      dialogTitle={t("剩余额度")}
       {...quotaSummary(rows)}
       popover={(close) => (
         <QuotaPopover rows={rows} now={now} close={close} refreshQuota={refreshQuota} />
