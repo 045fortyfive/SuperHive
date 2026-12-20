@@ -3,6 +3,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "cheerio";
+import sharp from "sharp";
 import { analyticsFor, getSiteConfig, withBase } from "./site-config.mjs";
 import { expectedRoutes } from "./navigation.mjs";
 import { repoUrl } from "./project-links.mjs";
@@ -43,6 +44,7 @@ const titles = new Set();
 const descriptions = new Set();
 const pagesByLang = { "zh-CN": 0, en: 0 };
 const homes = { "zh-CN": new URL(base, site).href, en: new URL(withBase("en/", base), site).href };
+const cards = { "zh-CN": "social-card.png", en: "social-card.en.png" };
 // 英文页允许出现的中文：语言切换里的「简体中文」（带 lang="zh-CN"），以及照抄的 CLI 输出
 const CJK = /[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/;
 const englishAllowlist = ["Web UI："];
@@ -94,6 +96,27 @@ for (const [url, { filepath, dom }] of documents) {
   check(dom("h1").length === 1, `${label}: requires exactly one H1`);
   const robots = dom('meta[name="robots"]').attr("content") || "";
   check(robots.includes("noindex") === (!indexable || is404), `${label}: wrong indexing policy`);
+  const imageUrl = new URL(withBase(cards[lang], base), site).href;
+  const imageAlt = dom('meta[property="og:image:alt"]').attr("content")?.trim();
+  check(
+    imageAlt?.includes("SuperHive") && CJK.test(imageAlt) === (lang === "zh-CN"),
+    `${label}: missing or untranslated sharing image alt`,
+  );
+  for (const [name, expected] of [
+    ["og:image", imageUrl],
+    ["og:image:width", "1200"],
+    ["og:image:height", "630"],
+    ["og:image:alt", imageAlt],
+    ["twitter:card", "summary_large_image"],
+    ["twitter:image", imageUrl],
+    ["twitter:image:alt", imageAlt],
+  ]) {
+    const meta = dom(`meta[${name.startsWith("og:") ? "property" : "name"}="${name}"]`);
+    check(
+      meta.length === 1 && meta.attr("content") === expected,
+      `${label}: expected one ${name} with content "${expected}"`,
+    );
+  }
   if (is404) {
     check(robots.includes("noindex"), "404 must not be indexed");
     check(dom("[data-pagefind-ignore]").length > 0, "404 must be excluded from static search");
@@ -138,12 +161,6 @@ for (const [url, { filepath, dom }] of documents) {
     dom('meta[property="og:description"]').attr("content") === description,
     `${label}: OG description differs`,
   );
-  check(
-    dom('meta[name="twitter:card"]').attr("content") === "summary_large_image",
-    `${label}: missing Twitter card`,
-  );
-  const ogImage = dom('meta[property="og:image"]').attr("content");
-  check(Boolean(ogImage?.endsWith(".png")), `${label}: sharing image must be a raster PNG`);
   check(dom("main").text().trim().length > 100, `${label}: body must be available in static HTML`);
   const schemas = dom('script[type="application/ld+json"]');
   check(schemas.length > 0, `${label}: missing structured data`);
@@ -304,7 +321,15 @@ for (const route of expectedRoutes) {
 }
 check(images >= 6, `Expected at least 6 illustrations, received ${images}`);
 check(existsSync(join(output, "pagefind/pagefind.js")), "Static Pagefind search bundle missing");
-check(existsSync(join(output, "social-card.png")), "Social sharing image missing");
+async function cardPixels(filename) {
+  const image = sharp(join(output, filename));
+  const { format, width, height } = await image.metadata();
+  check(format === "png" && width === 1200 && height === 630, `${filename}: expected 1200×630 PNG`);
+  return image.ensureAlpha().raw().toBuffer();
+}
+const zhCard = await cardPixels(cards["zh-CN"]);
+const enCard = await cardPixels(cards.en);
+check(!zhCard.equals(enCard), "English and Chinese sharing images must differ");
 const robots = readFileSync(join(output, "robots.txt"), "utf8");
 check(
   indexable ? robots.includes("Allow: /") : robots.includes("Disallow: /"),

@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <rect width="1200" height="630" fill="#f9f9f9"/>
+  <image href="hive-mark.svg" x="70" y="72" width="60" height="60"/>
+  <g font-family="Arial, Liberation Sans, sans-serif" fill="#0d0d0d">
+    <text x="152" y="113" font-size="32" font-weight="700">SuperHive / Docs</text>
+    <text x="70" y="258" font-size="56" font-weight="700">One workspace for</text>
+    <text x="70" y="334" font-size="56" font-weight="700">people and AI agents.</text>
+    <text x="74" y="433" font-size="25" fill="#5d5d5d">Quickstart · Teamwork · Permissions · Deployment</text>
+    <text x="74" y="550" font-size="21">PUBLIC WORKSPACE. LOCAL CONTROL.</text>
+  </g>
+  <path d="M940 176v240M862 296h156" stroke="#8f8f8f" stroke-width="3" fill="none"/>
+  <g fill="#fff" stroke="#e8e8e8" stroke-width="2">
+    <rect x="847" y="104" width="186" height="72" rx="16"/>
+    <rect x="750" y="260" width="112" height="72" rx="16"/>
+    <rect x="1018" y="260" width="112" height="72" rx="16"/>
+    <rect x="847" y="416" width="186" height="72" rx="16"/>
+  </g>
+  <rect x="888" y="244" width="104" height="104" rx="23" fill="#0d0d0d"/>
+  <g font-family="Arial, Liberation Sans, sans-serif" text-anchor="middle" font-size="22" fill="#0d0d0d">
+    <text x="940" y="148">Human</text>
+    <text x="806" y="304">Claude</text>
+    <text x="1074" y="304">Codex</text>
+    <text x="940" y="460">Workspace</text>
+    <text x="940" y="305" font-size="25" fill="#fff">Hive</text>
+  </g>
+</svg>

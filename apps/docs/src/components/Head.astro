@@ -14,7 +14,7 @@ const text = ui[lang];
 const pageId = route.id.replace(/^en(?:\/|$)/, "");
 const is404 = pageId === "404";
 const canonical = new URL(Astro.url.pathname, site).href;
-const image = new URL(withBase("social-card.png", base), site).href;
+const image = new URL(withBase(text.ogImage, base), site).href;
 const home = new URL(localePath("", lang, base), site).href;
 // 两种语言都有，x-default 指向中文（根语言）
 const xDefault = new URL(withBase(pageId ? `${pageId}/` : "", base), site).href;
@@ -138,6 +138,7 @@ const schema = {
 <meta property="og:image:height" content="630" />
 <meta property="og:image:alt" content={text.ogImageAlt} />
 <meta name="twitter:image" content={image} />
+<meta name="twitter:image:alt" content={text.ogImageAlt} />
 <meta name="twitter:title" content={route.entry.data.title} />
 <meta name="twitter:description" content={route.entry.data.description} />
 {
