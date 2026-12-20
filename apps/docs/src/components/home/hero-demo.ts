@@ -36,6 +36,10 @@ const ICONS = {
   at: '<circle cx="8" cy="8" r="2.4"/><path d="M10.4 8v1a1.8 1.8 0 0 0 3.6 0V8a6 6 0 1 0-2.4 4.8"/>',
   pulse: '<path d="M1.5 8h3l1.8-4 3.4 8 1.8-4h3"/>',
   warn: '<path d="M8 2.2 14.2 13H1.8z"/><path d="M8 6.5v3M8 11.2v.1"/>',
+  clock: '<circle cx="8" cy="8" r="6"/><path d="M8 4.2V8l2.6 1.6"/>',
+  plug: '<path d="M5.5 2v3m5-3v3M4 5h8v1.6a4 4 0 0 1-8 0zM8 11v3"/>',
+  check: '<path d="m2.8 8.2 3.4 3.4 7-7"/>',
+  pin: '<path d="m8 2 6 6m-1-1-4 3 .3 3-6.3-6.3 3 .3 3-4M6 10l-4 4"/>',
   terminal:
     '<rect x="1.8" y="2.8" width="12.4" height="10.4" rx="1.6"/><path d="m4.6 6.4 2 1.6-2 1.6M8.4 10h3"/>',
   users:
@@ -78,7 +82,7 @@ const FEISHU =
   "</svg>";
 
 const HIVE =
-  '<svg class="hd-logo" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5 20.2 7.2v9.6L12 21.5 3.8 16.8V7.2z"/><path d="M12 7.6 16 9.9v4.6L12 16.8 8 14.5V9.9z"/></svg>';
+  '<svg class="hd-logo" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 1.5 9 5.25v10.5l-9 5.25-9-5.25V6.75z"/><path d="m12 6 5 3v6l-5 3-5-3V9z" opacity=".45"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/></svg>';
 
 export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
   const t: DemoText = demoText[lang];
@@ -121,7 +125,6 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
     }
   }, 100);
 
-  const busy = new Set<string>(["claude-2"]);
   const board = t.board.map((group) => ({ slot: group.slot, items: [...group.items] }));
 
   // Agent 头像和客户端一样画运行时标识；同一个标识在页面上出现多次，渐变 id 每次换个后缀，免得引到别处那份
@@ -138,47 +141,51 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
     return `<span class="hd-av" style="--c:${who.color}" aria-hidden="true">${esc([...who.name][0].toUpperCase())}</span>`;
   };
 
+  const roomRow = (item: ReturnType<typeof roomInfo>) => {
+    const { id, name } = item;
+    const pinned = id === "api" || id === "web";
+    return `<li><button type="button" data-room="${id}" aria-current="${id === "api"}"
+      ${pinned || "chatter" in item ? "" : "disabled"}>
+      <span># ${esc(name)}</span>
+      ${pinned ? icon("pin") : ""}
+      <small>${esc(onlineText(id))}</small>
+      <em class="hd-room-task"></em>
+      ${"unread" in item && item.unread ? `<i class="hd-unread" role="img" aria-label="${esc(t.feishu.unread)}"></i>` : ""}
+    </button></li>`;
+  };
+
   const root = el(`
     <div class="hd" role="region" aria-label="${esc(t.label)}">
       <div class="hd-app">
         <aside class="hd-side">
           <div class="hd-brand">${HIVE}<b>SuperHive</b><i class="hd-online"></i></div>
-          <nav class="hd-nav">
-            <span>${icon("plus")}${esc(t.newRoom)}</span>
-            <span>${icon("search")}${esc(t.search)}</span>
+          <div class="hd-nav">
+            <span class="hd-search">${icon("search")}${esc(t.search)}</span>
             <span>${icon("at")}${esc(t.mentions)}</span>
-            <span>${icon("pulse")}${esc(t.tasks)}<em class="hd-count is-green" data-busy-count>2</em></span>
-            <span>${icon("warn")}${esc(t.incidents)}<em class="hd-count is-warm">3</em></span>
-          </nav>
-          <p class="hd-side-title">${esc(t.roomsTitle)}<em>${t.rooms.length + groups.length}</em></p>
-          <ul class="hd-rooms">
-            ${t.rooms
-              .map(
-                (
-                  room,
-                  index,
-                ) => `<li><button type="button" data-room="${room.id}" ${index > 1 ? "disabled" : ""}
-                  aria-current="${index === 0 ? "true" : "false"}"><span># ${esc(room.name)}</span><small>${esc(onlineText(room.id))}</small></button></li>`,
-              )
-              .join("")}
-          </ul>
-          <div class="hd-group" role="group" aria-label="${esc(t.feishu.title)}">
-            <button type="button" class="hd-group-head" aria-expanded="true" aria-label="${esc(t.feishu.label(groups.length, 0))}">
-              <svg class="hd-i hd-chevron" viewBox="0 0 16 16" aria-hidden="true">${ICONS.chevron}</svg>${FEISHU}<span>${esc(t.feishu.title)}</span><em>${groups.length}</em>
-              <i class="hd-group-unread" data-group-unread hidden></i>
-            </button>
-            <ul class="hd-rooms is-group">
-              ${groups
-                .map(
-                  (room) => `<li><button type="button" data-room="${room.id}" aria-current="false">
-                    <span># ${esc(room.name)}</span><small>${esc(onlineText(room.id))}</small>${
-                      room.unread
-                        ? `<i class="hd-unread" role="img" aria-label="${esc(t.feishu.unread)}"></i>`
-                        : ""
-                    }</button></li>`,
-                )
-                .join("")}
-            </ul>
+            <span>${icon("pulse")}${esc(t.tasks)}
+              <em class="hd-count" data-busy-count aria-label="${esc(t.status.running)}"></em>
+              <em class="hd-count is-warm" data-waiting-count aria-label="${esc(t.status.waiting)}"></em>
+            </span>
+          </div>
+          <p class="hd-side-title">${esc(t.roomsTitle)}<em>${t.rooms.length + groups.length}</em>
+            <span>${icon("plus")}${esc(t.newRoom)}</span>
+          </p>
+          <div class="hd-room-scroll">
+            <ul class="hd-rooms">${t.rooms.map(roomRow).join("")}</ul>
+            <div class="hd-group" role="group" aria-label="${esc(t.feishu.title)}">
+              <button type="button" class="hd-group-head" aria-expanded="true" aria-label="${esc(t.feishu.label(groups.length, 0))}">
+                <svg class="hd-i hd-chevron" viewBox="0 0 16 16" aria-hidden="true">${ICONS.chevron}</svg>${FEISHU}<span>${esc(t.feishu.title)}</span><em>${groups.length}</em>
+                <i class="hd-group-unread" data-group-unread hidden></i>
+              </button>
+              <ul class="hd-rooms is-group">${groups.map(roomRow).join("")}</ul>
+            </div>
+          </div>
+          <div class="hd-tools">
+            <span>${icon("warn")}${esc(t.incidents)}<em>3</em></span>
+            <span>${icon("clock")}${esc(t.schedules)}</span>
+            <span>${icon("board")}${esc(t.progress)}</span>
+            <span>${icon("chat")}IM</span>
+            <span>${icon("plug")}${esc(t.connectors)}</span>
           </div>
           <div class="hd-me">${avatar(me)}<span><b>${esc(t.me)}</b><small>${esc(t.meNote)}</small></span></div>
         </aside>
@@ -221,10 +228,13 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
         </section>
         <aside class="hd-right">
           <div class="hd-tabs" role="tablist">
-            <button type="button" role="tab" aria-selected="true" data-tab="members">${icon("users")}${esc(t.members)}<em data-member-count></em></button>
-            <button type="button" role="tab" aria-selected="false" data-tab="progress">${icon("board")}${esc(t.progress)}<em data-board-count></em></button>
+            <button type="button" role="tab" aria-selected="true" data-tab="members">${icon("users")}<span>${esc(t.members)}</span><em data-member-count></em></button>
+            <button type="button" role="tab" aria-selected="false" data-tab="progress">${icon("board")}<span>${esc(t.progress)}</span><em data-board-count></em></button>
           </div>
-          <ul class="hd-members" data-pane="members"></ul>
+          <div class="hd-roster" data-pane="members">
+            <ul class="hd-members"></ul>
+            <div class="hd-totals"></div>
+          </div>
           <div class="hd-board" data-pane="progress" hidden></div>
           <div class="hd-preview" hidden>
             <div class="hd-preview-head">${icon("file")}<span><b>${esc(t.web.file)}</b><small>${esc(t.web.size)}</small></span>
@@ -313,8 +323,9 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
     // 圆角跟着目标走：往外扩 3px，圆角也加 3px
     const radius = parseFloat(getComputedStyle(target).borderTopLeftRadius) || 0;
     ring.style.setProperty("--r", `${radius + 3}px`);
-    // 贴着演示顶边的目标（顶栏、右栏页签），提示往下弹，免得被窗口标题栏挡住
-    const top = target.getBoundingClientRect().top - root.getBoundingClientRect().top;
+    // 提示不能越过滚动区的上沿，靠上时往下弹。
+    const bounds = target.closest(".hd-room-scroll") ?? root;
+    const top = target.getBoundingClientRect().top - bounds.getBoundingClientRect().top;
     ring.classList.toggle("is-below", top < 80);
     target.classList.add("hd-has-dot");
     target.append(ring);
@@ -347,33 +358,72 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
   };
 
   // ---------- 成员、进展 ----------
-  // 成员栏只列当前房间的人：在线的在上面，群同步来的访客在「离线 · N」下面；页签上的数字是在线人数，和侧栏、顶栏一致
-  const memberRow = (who: DemoMember, off = false) =>
-    `<li${off ? ' class="is-off"' : ""}>${avatar(who)}<span class="hd-member"><b>${esc(who.name)}${
-      who.lead ? `<em class="hd-badge is-lead">${esc(t.lead)}</em>` : ""
-    }${who.local ? `<em class="hd-badge">${esc(t.local)}</em>` : ""}</b><small>${esc(who.role)}</small></span>${
-      busy.has(who.id) ? '<i class="hd-busy" aria-hidden="true"></i>' : ""
-    }</li>`;
+  // 左侧按轮次计数，右侧按当前房间的成员分组。同一 Agent 可以在不同房间或同一间同时接到多条消息。
+  const questionTask = {
+    list: lists.api,
+    agentId: "codex",
+    preview: t.api.loginTask,
+    waiting: true,
+  };
+  const tasks = new Set([questionTask]);
+  const memberRow = (who: DemoMember, task?: typeof questionTask, off = false) => {
+    const status = task?.waiting ? t.status.waiting : t.status.running;
+    return `<li${off ? ' class="is-off"' : ""}>${avatar(who)}<span class="hd-member">
+      <b><span>${esc(who.name)}</span>
+        ${who.lead ? `<em class="hd-badge is-lead">${esc(t.lead)}</em>` : ""}
+        ${who.local ? `<em class="hd-badge">${esc(t.local)}</em>` : ""}
+      </b>
+      ${
+        task
+          ? `<small class="hd-task${task.waiting ? " is-waiting" : ""}"><strong>${esc(status)}</strong>${esc(task.preview.replace(/^@\S+\s+/, ""))}</small>`
+          : `<small>${esc(who.role)}</small>`
+      }
+    </span></li>`;
+  };
+  const memberHeading = (title: string, count: number) =>
+    `<li class="hd-member-heading">${esc(title)}<em>${count}</em></li>`;
   const renderMembers = () => {
+    const running = [...tasks].filter((task) => !task.waiting);
+    q("[data-busy-count]").textContent = running.length ? String(running.length) : "";
+    q("[data-waiting-count]").textContent = questionTask.waiting ? "1" : "";
+    root.querySelectorAll<HTMLButtonElement>("[data-room]").forEach((button) => {
+      const count = running.filter((task) => task.list === lists[button.dataset.room!]).length;
+      button.querySelector(".hd-room-task")!.textContent = count ? String(count) : "";
+    });
+
     const { online, guests } = people(room);
-    q("[data-pane=members]").innerHTML =
-      online.map((who) => memberRow(who)).join("") +
+    const here = new Map<string, typeof questionTask>();
+    for (const task of tasks) {
+      if (task.list === lists[room] && !here.has(task.agentId)) here.set(task.agentId, task);
+    }
+    const active = online.filter((who) => here.has(who.id));
+    const rest = online.filter((who) => !here.has(who.id));
+    q(".hd-members").innerHTML =
+      (active.length ? memberHeading(t.currentTasks, active.length) : "") +
+      active.map((who) => memberRow(who, here.get(who.id))).join("") +
+      (rest.length
+        ? memberHeading(active.length ? t.otherMembers : t.onlineMembers, rest.length)
+        : "") +
+      rest.map((who) => memberRow(who)).join("") +
       (guests.length
-        ? `<li class="hd-off-label">${esc(t.offline(guests.length))}</li>${guests
-            .map((who) => memberRow(who, true))
+        ? `<li class="hd-member-heading">${esc(t.offline(guests.length))}</li>${guests
+            .map((who) => memberRow(who, undefined, true))
             .join("")}`
         : "");
     q("[data-member-count]").textContent = String(online.length);
-    q("[data-busy-count]").textContent = String(busy.size);
+    const agents = online.filter((who) => who.kind === "agent").length;
+    q(".hd-totals").innerHTML = `
+      <span>${icon("users")}${esc(t.human)} <b>${online.length - agents}</b></span>
+      <span>${icon("plug")}${esc(t.agentTag)} <b>${agents}</b></span>`;
   };
   const renderBoard = () => {
     q("[data-pane=progress]").innerHTML = board
       .map(
-        (group) =>
-          `<section><h4>${esc(group.slot)}<em>${group.items.length}</em></h4>${group.items
+        (group, index) =>
+          `<section><h4>${icon(index ? "check" : "pulse")}${esc(group.slot)}<em>${group.items.length}</em></h4>${group.items
             .map(
               (item) =>
-                `<div class="hd-card"><code>${esc(item.key)}</code><p>${esc(item.text)}</p><small>${esc(item.who)}</small></div>`,
+                `<div class="hd-card"><p>${esc(item.text)}</p><small>${avatar(member(item.who))}${esc(item.who)}<code>${esc(item.key)}</code></small></div>`,
             )
             .join("")}</section>`,
       )
@@ -429,6 +479,7 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
     steps: string[],
     options: {
       reply: string;
+      preview: string;
       stepMs: number;
       startAt?: number;
       onState?: (state: State) => void;
@@ -436,7 +487,8 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
     },
   ) => {
     const who = member(agentId);
-    busy.add(agentId);
+    const task = { list, agentId, preview: options.preview, waiting: false };
+    tasks.add(task);
     renderMembers();
     const node =
       el(`<article class="hd-msg hd-run">${avatar(who)}<div class="hd-msg-body"><div class="hd-run-card">
@@ -461,7 +513,7 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
     later(1000, tick);
     const finish = (state: State) => {
       ended = true;
-      busy.delete(agentId);
+      tasks.delete(task);
       renderMembers();
       options.onState?.(state);
     };
@@ -519,6 +571,7 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
   const zhou = message(shop, member("zhou"), t.api.zhou, "15:04");
   const setZhou = chip(zhou, "claude-2", "running");
   const first = run(shop, "claude-2", t.api.claude2Steps, {
+    preview: t.api.ciTask,
     reply: t.api.claude2Reply,
     stepMs: 4200,
     startAt: 36 * 60 + 12,
@@ -536,8 +589,12 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
       question.querySelector(".hd-options-note")!.textContent =
         `${t.api.answered} · ${"ABC"[Number(button.dataset.option)]}`;
       setAsk("running");
+      questionTask.waiting = false;
+      renderMembers();
       later(600, () => {
+        tasks.delete(questionTask);
         const codex = run(shop, "codex", t.api.codexSteps, {
+          preview: t.api.loginTask,
           reply: t.api.codexReply,
           stepMs: 1500,
           onState: setAsk,
@@ -705,6 +762,11 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
 
   // ---------- 切房间 ----------
   const switchRoom = (next: RoomId) => {
+    if (next !== room) {
+      // 进展页签或文件预览打开时，隐藏的名单无法设置 scrollTop。仅切房时换空列表，避免沿用上一间的滚动位置。
+      const roster = q(".hd-members");
+      roster.replaceWith(roster.cloneNode(false));
+    }
     room = next;
     root
       .querySelectorAll<HTMLButtonElement>("[data-room]")
@@ -833,7 +895,11 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
     scrollDown(list);
     if (!agent) return;
     later(500, () =>
-      run(list, agent.id, t.chat.steps, { reply: t.chat.reply(agent.name), stepMs: 1100 }),
+      run(list, agent.id, t.chat.steps, {
+        reply: t.chat.reply(agent.name),
+        preview: text,
+        stepMs: 1100,
+      }),
     );
   });
 
