@@ -134,6 +134,8 @@
 /* ---------- Windows / Linux：右上角给系统按钮让位 ---------- */
 :root[data-titlebar="overlay"] .side-panel-heading {
   padding-right: calc(12px + var(--titlebar-inset-right));
+  /* 系统按钮取 --bg-main，顶栏与它同色，避免右上角出现一块色差。 */
+  background: var(--bg-main);
 }
 
 /* 右侧栏收起（或窄窗口里变成抽屉）时，聊天顶栏是最右边的一块 */

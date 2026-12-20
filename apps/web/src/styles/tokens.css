@@ -8,7 +8,7 @@
   --chat-ink: #20242b;
   --chat-meta: #566273;
   --chat-muted: #f1f3f5;
-  --chat-paper: #ffffff;
+  --chat-paper: var(--bg-main);
   --chat-line: #dce1e6;
   --chat-blue: #095cb8;
   --chat-danger: #b72d2a;
@@ -112,12 +112,11 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  /* 主界面和聊天流共用，金色标当前房间与待答问题，蓝色标执行和链接 */
-  --chat-ink: #f0f2f5;
-  --chat-meta: #b1bbc7;
-  --chat-muted: #292d31;
-  --chat-paper: #191b1e;
-  --chat-line: #393f47;
+  /* 聊天区沿用主题的中性灰阶，只为选中、任务和提问等状态单独配色。 */
+  --chat-ink: var(--text);
+  --chat-meta: var(--text-secondary);
+  --chat-muted: var(--bg-subtle);
+  --chat-line: var(--border);
   --chat-blue: #86c5ff;
   --chat-danger: #ff958d;
   --chat-amber: #ffcd71;
@@ -205,6 +204,7 @@
   .sidebar-user,
   .attention-group,
   .chat-header,
+  .member-summary,
   .member-list,
   .side-panel-heading,
   .member-invite,
@@ -220,6 +220,10 @@
   --warning: var(--chat-amber);
   --warning-soft: var(--chat-selected);
   --accent: var(--chat-blue);
-  --border-light: var(--chat-line);
   --bg-subtle: var(--chat-muted);
+}
+
+/* 分栏和固定操作区沿用主题的淡分隔线。消息和输入区里的控件保留更清楚的边界。 */
+:where(.message-shadow-inner, .composer) {
+  --border-light: var(--chat-line);
 }
