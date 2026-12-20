@@ -121,6 +121,7 @@ test("branding and illustrations no longer contain the retired teal palette", ()
     mark,
     favicon,
     new URL("../src/assets/social-card.svg", import.meta.url),
+    new URL("../src/assets/social-card.en.svg", import.meta.url),
     ...illustrations(new URL("../public/media/", import.meta.url)),
   ];
   for (const image of images) {

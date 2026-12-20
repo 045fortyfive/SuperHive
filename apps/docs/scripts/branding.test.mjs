@@ -40,15 +40,24 @@ test("documentation favicon is byte-identical to the main project's favicon", ()
   );
 });
 
-test("social card reuses the header asset rather than drawing a separate logo", () => {
-  const card = readFileSync(new URL("../src/assets/social-card.svg", import.meta.url), "utf8");
-  const svg = load(card, { xmlMode: true });
-  assert.equal(svg('image[href="hive-mark.svg"]').length, 1);
-  assert.doesNotMatch(card, /m100 83 17 10/);
-  const script = readFileSync(new URL("./social-image.mjs", import.meta.url), "utf8");
-  assert.ok(script.includes('new URL("../src/assets/hive-mark.svg", import.meta.url)'));
-  assert.ok(script.includes("data:image/svg+xml;base64,"));
-  const png = readFileSync(new URL("../public/social-card.png", import.meta.url));
-  assert.equal(png.readUInt32BE(16), 1200);
-  assert.equal(png.readUInt32BE(20), 630);
-});
+for (const name of ["social-card", "social-card.en"]) {
+  test(`${name} uses localized text and the shared header mark`, () => {
+    const card = readFileSync(new URL(`../src/assets/${name}.svg`, import.meta.url), "utf8");
+    const svg = load(card, { xmlMode: true });
+    assert.equal(svg('image[href="hive-mark.svg"]').length, 1);
+    assert.doesNotMatch(card, /m100 83 17 10/);
+    const text = svg("text").text();
+    if (name === "social-card.en") {
+      assert.match(text, /SuperHive \/ Docs/);
+      assert.doesNotMatch(text, /\p{Script=Han}/u);
+    } else {
+      assert.match(text, /SuperHive \/ 文档/);
+    }
+    const script = readFileSync(new URL("./social-image.mjs", import.meta.url), "utf8");
+    assert.ok(script.includes('new URL("../src/assets/hive-mark.svg", import.meta.url)'));
+    assert.ok(script.includes("data:image/svg+xml;base64,"));
+    const png = readFileSync(new URL(`../public/${name}.png`, import.meta.url));
+    assert.equal(png.readUInt32BE(16), 1200);
+    assert.equal(png.readUInt32BE(20), 630);
+  });
+}
