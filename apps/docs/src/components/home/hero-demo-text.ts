@@ -84,6 +84,8 @@ export interface DemoText {
   mentions: string;
   tasks: string;
   incidents: string;
+  schedules: string;
+  connectors: string;
   roomsTitle: string;
   rooms: { id: string; name: string; members: string[] }[];
   /** 「5 在线」：侧栏房间名右边、顶栏房间名后面 */
@@ -115,6 +117,9 @@ export interface DemoText {
   meNote: string;
   terminal: string;
   members: string;
+  currentTasks: string;
+  onlineMembers: string;
+  otherMembers: string;
   progress: string;
   local: string;
   lead: string;
@@ -137,6 +142,8 @@ export interface DemoText {
   agentTag: string;
   api: {
     ask: string;
+    loginTask: string;
+    ciTask: string;
     question: string;
     options: string[];
     single: string;
@@ -409,11 +416,13 @@ const testOutput = [
 export const demoText: Record<"zh-CN" | "en", DemoText> = {
   "zh-CN": {
     label: "SuperHive 可交互演示（演示数据）",
-    newRoom: "新建房间",
-    search: "搜索",
+    newRoom: "新建",
+    search: "搜索消息",
     mentions: "提及我",
     tasks: "Agent 任务",
     incidents: "故障",
+    schedules: "定时",
+    connectors: "连接器",
     roomsTitle: "房间列表",
     rooms: [
       { id: "api", name: "api", members: roomMembers.api },
@@ -518,10 +527,13 @@ export const demoText: Record<"zh-CN" | "en", DemoText> = {
     meNote: "当前身份",
     terminal: "终端",
     members: "成员",
+    currentTasks: "当前任务",
+    onlineMembers: "在线成员",
+    otherMembers: "其他在线成员",
     progress: "进展",
     local: "本机",
     lead: "主",
-    human: "Human",
+    human: "人类",
     memberList: zhMembers,
     board: [
       {
@@ -561,6 +573,8 @@ export const demoText: Record<"zh-CN" | "en", DemoText> = {
     },
     agentTag: "Agent",
     api: {
+      loginTask: "登录偶发 401",
+      ciTask: "排查 CI 超时",
       ask: "@codex 登录接口偶发 401，帮我查一下 token 刷新是不是有并发问题。",
       question:
         "@荣顶 查到了：两个请求同时发现 token 过期，会各刷新一次，后一次把前一次签发的 refresh token 作废，前一个请求就 401。修法选哪种？",
@@ -804,11 +818,13 @@ export const demoText: Record<"zh-CN" | "en", DemoText> = {
   },
   en: {
     label: "Interactive SuperHive demo (demo data)",
-    newRoom: "New room",
+    newRoom: "New",
     search: "Search",
     mentions: "Mentions",
     tasks: "Agent tasks",
     incidents: "Incidents",
+    schedules: "Scheduled",
+    connectors: "Connectors",
     roomsTitle: "Rooms",
     rooms: [
       { id: "api", name: "api", members: roomMembers.api },
@@ -925,6 +941,9 @@ export const demoText: Record<"zh-CN" | "en", DemoText> = {
     meNote: "Current identity",
     terminal: "Terminal",
     members: "Members",
+    currentTasks: "Current tasks",
+    onlineMembers: "Online members",
+    otherMembers: "Also online",
     progress: "Progress",
     local: "Local",
     lead: "Lead",
@@ -976,6 +995,8 @@ export const demoText: Record<"zh-CN" | "en", DemoText> = {
     },
     agentTag: "Agent",
     api: {
+      loginTask: "Login 401s",
+      ciTask: "CI timeouts",
       ask: "@codex login returns a 401 now and then. Can you check whether token refresh has a race?",
       question:
         "@Rong Found it: when two requests see an expired token at once, each refreshes, and the second revokes the refresh token the first just got, so the first request 401s. Which fix?",
@@ -1214,8 +1235,8 @@ export const demoText: Record<"zh-CN" | "en", DemoText> = {
       composer: "Type @ to pick an agent and send a message",
       terminal: "Open the built-in terminal",
       progress: "See progress on the whiteboard",
-      room: "Go to #web to see a delivered result",
-      feishu: "Feishu group chats show up here too",
+      room: "See the file in #web",
+      feishu: "Read a Feishu chat",
       file: "Open the file in the side panel",
     },
     now: "now",
