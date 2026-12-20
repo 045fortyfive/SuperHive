@@ -818,12 +818,14 @@ const toastIcons: Record<AttentionKind, string> = {
  */
 export function AttentionToasts({
   toasts,
+  dockQuestions = false,
   roomName,
   onOpen,
   onDismiss,
   onDismissAll,
 }: {
   toasts: readonly AttentionToast[];
+  dockQuestions?: boolean;
   roomName: (roomId: string) => string;
   onOpen: (invocation: Invocation) => void;
   onDismiss: (id: string) => void;
@@ -837,8 +839,17 @@ export function AttentionToasts({
   const room = visibleToasts - shownWaiting.length;
   const shown = [...shownWaiting, ...(room > 0 ? rest.slice(-room) : [])];
   const hidden = toasts.length - shown.length;
+  // 窄屏没有常显的右栏，待答提醒也要在工作区里排版，避免盖住抽屉和输入框。
+  const docked = shown.some(
+    ({ kind }) => kind === "decide" || (dockQuestions && kind === "question"),
+  );
   return (
-    <div className="attention-toasts" role="region" aria-label={t("任务提醒")} aria-live="polite">
+    <div
+      className={docked ? "attention-toasts docked" : "attention-toasts"}
+      role="region"
+      aria-label={t("任务提醒")}
+      aria-live="polite"
+    >
       {toasts.length > 1 && (
         <div className="attention-toasts-bar">
           <span>{hidden > 0 ? t("还有 {0} 条", { 0: hidden }) : ""}</span>
