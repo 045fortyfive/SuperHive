@@ -1174,7 +1174,23 @@
   color: var(--text);
 }
 
+.hd-tabs:lang(en) {
+  margin-inline: 0.5em;
+}
+
+.hd-tabs:lang(en) button {
+  gap: 0.2em;
+  padding-inline: 0;
+}
+
+/* 计数须完整留在自己的点击区内，空间不足时先收窄文字。 */
+.hd-tabs button > span:not(.hd-dot) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .hd-tabs em {
+  flex: none;
   min-width: 1.55em;
   padding: 0 0.38em;
   border-radius: 999px;
@@ -1676,6 +1692,13 @@
   }
 }
 
+/* 英文双页签仍能并排显示名称和计数时，先省去图标。 */
+@container (50lh < width <= 55lh) {
+  .hd-tabs:lang(en) .hd-i {
+    display: none;
+  }
+}
+
 /* 浏览器设了最小字号时，按演示的实际行高给房间名、任务状态和页签让位。 */
 @container (max-width: 50lh) {
   .hd-rooms small,
@@ -1721,6 +1744,17 @@
   .hd-av {
     min-width: 1.35lh;
     min-height: 1.35lh;
+  }
+}
+
+/* 大字号下只展示当前页签的计数，给另一页签保留独立的图标按钮。 */
+@container (max-width: 34lh) {
+  .hd-tabs:lang(en) button[aria-selected="false"] {
+    flex: 0 0 2.5em;
+  }
+
+  .hd-tabs:lang(en) [aria-selected="false"] em {
+    display: none;
   }
 }
 
