@@ -1,78 +1,138 @@
-/*
- * 「进展」：等你处理 / 在做 / 最近完成三组，每条一行人话，整行可点跳回聊天；
- * 最下面折叠着 Agent 白板原文（.whiteboard 原样嵌进去）。
- */
-.progress {
+/* 升级为同页的摘要、待办和白板，标题、返回和底部入口不参与列表滚动。 */
+.progress-panel,
+.progress:not([hidden]),
+.progress-subpage {
   display: flex;
+  flex: 1;
   flex-direction: column;
-  gap: 16px;
-  padding-top: 6px;
+  min-height: 0;
+  min-width: 0;
+  color: var(--chat-ink);
 }
 
-.progress-section h3 {
+.progress-panel {
+  container: progress / size;
+}
+
+.progress-toolbar,
+.progress-footer,
+.progress-heading,
+.progress-heading h3 {
   display: flex;
   align-items: center;
   gap: 7px;
-  margin: 0 8px 4px;
-  color: var(--text-tertiary);
-  font-size: var(--text-xs);
-  font-weight: var(--weight-medium);
 }
 
-.progress-dot {
-  width: 6px;
-  height: 6px;
-  flex: 0 0 auto;
-  border-radius: 50%;
-  background: var(--text-tertiary);
+.progress-toolbar {
+  padding: 10px 8px 6px;
 }
 
-.progress-section.attention .progress-dot {
-  background: var(--warning);
+.progress-toolbar h2,
+.progress-heading h3 {
+  margin: 0;
+  font-size: var(--text-message);
+  font-weight: var(--weight-semibold);
 }
 
-.progress-section.doing .progress-dot {
-  background: var(--accent);
+.progress .progress-toolbar h2 {
+  margin-left: 10px;
 }
 
-.progress-section.done .progress-dot {
-  background: var(--success);
-}
-.progress-section.ready .progress-dot {
-  background: var(--success);
+.progress-heading h3 {
+  margin-right: auto;
 }
 
-/* 有事等你处理时整组标题醒目一些 */
-.progress-section.attention:not([data-empty]) h3 {
-  color: var(--text);
+.progress-overview-link {
+  margin-left: auto;
 }
 
 .progress-count {
-  margin-left: auto;
-  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  color: var(--chat-meta);
   font-variant-numeric: tabular-nums;
 }
 
+.progress-feed,
+.progress-board-body,
+.todo-scroll {
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.progress-feed {
+  padding: 0 8px 12px;
+}
+
+.progress-section + .progress-section {
+  margin-top: 14px;
+}
+
+/* 吸顶的标题沿用所在侧栏的底色，遮住滚到它下面的内容。 */
+.progress-panel,
+.progress,
+.progress-feed,
+.progress-section,
+.progress-section-tools {
+  background-color: inherit;
+}
+
+.progress-section-tools {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.progress-section-tools:has(input) {
+  padding: 0 8px 6px;
+}
+
+.progress-section-tools:has(input) .progress-heading {
+  padding-left: 2px;
+  margin-bottom: 4px;
+}
+
+.progress-heading {
+  min-height: 28px;
+  padding-left: 10px;
+}
+
+.progress-heading h3 {
+  font-size: var(--text-sm);
+  color: var(--chat-meta);
+}
+
+.progress-section.attention h3,
+.progress-section.blocked h3 {
+  color: var(--chat-amber);
+}
+
+.progress-section.doing h3 svg {
+  color: var(--chat-blue);
+}
+
+.progress-section.results h3 svg {
+  color: var(--success);
+}
+
 .progress-section ul {
-  display: flex;
-  flex-direction: column;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.progress-item {
-  position: relative;
-}
-
 .progress-row {
+  scroll-margin-top: 70px;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 5px;
   width: 100%;
   border: 0;
   border-radius: var(--radius-lg);
-  padding: 7px 10px;
+  padding: 8px 10px;
   background: transparent;
   color: inherit;
   font: inherit;
@@ -80,8 +140,13 @@
   transition: background var(--duration-fast);
 }
 
-button.progress-row {
-  cursor: pointer;
+.progress-section.attention .progress-row {
+  background: var(--chat-question);
+  box-shadow: inset 0 0 0 1px var(--chat-question-line);
+}
+
+.progress-section.attention .progress-item + .progress-item {
+  margin-top: 6px;
 }
 
 button.progress-row:hover {
@@ -92,50 +157,27 @@ button.progress-row:hover {
   padding-block: 5px;
 }
 
-/* 等你处理：左侧 2px 警示条 */
-.progress-item.attention::before {
-  position: absolute;
-  top: 8px;
-  bottom: 8px;
-  left: 2px;
-  width: 2px;
-  border-radius: 1px;
-  background: var(--warning);
-  content: "";
-}
-
 .progress-title {
   display: -webkit-box;
   overflow: hidden;
-  color: var(--text);
-  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
   line-height: 1.5;
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
 
-.progress-item.done .progress-title {
-  color: var(--text-secondary);
+.progress-item[data-stale] {
+  color: var(--chat-meta);
 }
 
-/* 在做里超过 1 天没更新的：整行标灰，多半已经没人在做 */
-.progress-item[data-stale] .progress-title {
-  color: var(--text-tertiary);
-}
-
-.progress-item[data-stale] .progress-badge {
-  opacity: 0.6;
-}
-
-/* 放不下时折行：英文的「Waiting for your answer · question #10」加上时间超出 320px 的右侧栏，时间会被栏边切掉 */
 .progress-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 2px 6px;
+  gap: 3px 9px;
   min-width: 0;
-  color: var(--text-tertiary);
+  color: var(--chat-meta);
   font-size: var(--text-xs);
 }
 
@@ -147,125 +189,90 @@ button.progress-row:hover {
 }
 
 .progress-meta time {
-  flex: 0 0 auto;
-  margin-left: auto;
   font-variant-numeric: tabular-nums;
 }
 
-.progress-badge {
-  flex: 0 0 auto;
-  border-radius: var(--radius-pill);
-  padding: 0 7px;
-  font-size: 11px;
+.progress-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+  color: var(--chat-blue);
   font-weight: var(--weight-medium);
-  line-height: 18px;
+}
+
+.progress-badge {
+  font-weight: var(--weight-medium);
+  overflow-wrap: anywhere;
 }
 
 .progress-badge.warning {
-  background: var(--warning-soft);
-  color: var(--warning);
+  color: var(--chat-amber);
 }
 
 .progress-badge.accent {
-  background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--chat-blue);
 }
 
 .progress-badge.success {
-  background: var(--success-soft);
-  color: var(--success);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 
-.progress-badge.muted {
-  background: var(--bg-subtle);
-  color: var(--text-secondary);
+.progress-badge.success::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
 }
 
 .progress-empty {
-  margin: 0 8px;
-  padding: 2px 10px;
-  color: var(--text-tertiary);
-  font-size: var(--text-xs);
+  margin: 8px 10px;
+  color: var(--chat-meta);
+  font-size: var(--text-sm);
 }
 
-.progress-more {
-  margin: 2px 8px 0;
-}
-
-/* Agent 白板原文：默认折叠，样式同任务目录分组 */
-.progress-board {
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius-md);
-  background: var(--bg-sidebar);
-}
-
-.progress-board > summary {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 11px 12px;
-  color: var(--text-secondary);
-  font-size: var(--text-xs);
-  font-weight: var(--weight-medium);
-  list-style: none;
-  cursor: pointer;
-  transition: background var(--duration-fast) var(--ease-out);
-}
-
-.progress-board > summary::-webkit-details-marker {
-  display: none;
-}
-
-.progress-board > summary:hover {
-  background: var(--bg-hover);
-}
-
-.progress-board-hint {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-tertiary);
-  font-weight: normal;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.progress-board > summary > svg {
-  flex: 0 0 auto;
-  margin-left: auto;
-  transition: transform var(--duration-fast) var(--ease-out);
-}
-
-.progress-board[open] > summary > svg {
-  transform: rotate(180deg);
-}
-
-.progress-board-body {
-  padding: 0 8px 8px;
-  background: var(--bg-main);
-  border-radius: 0 0 var(--radius-md) var(--radius-md);
-}
-
-/* 嵌进来的白板工具栏吸顶时底色要和外框一致 */
-.progress-board-body .whiteboard-toolbar {
-  margin-inline: -8px;
+.progress-footer {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding: 8px;
+  border-top: 1px solid var(--border-light);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .progress-row,
-  .progress-board > summary,
-  .progress-board > summary > svg {
+  .progress-row {
     transition: none;
   }
 }
 
-/* 顶上的「所有房间」：打开所有房间的「进展」看板大面板，贴右放，不另占一大行 */
-.progress-toolbar {
-  display: flex;
-  justify-content: flex-end;
-  margin: -4px 0 -12px;
+@media (max-height: 740px) {
+  .progress-row {
+    padding-block: 5px;
+  }
+
+  .progress-section + .progress-section {
+    margin-top: 6px;
+  }
 }
 
-.progress-overview-link {
-  gap: 4px;
-  color: var(--text-secondary);
+/* 提醒、底栏都会压缩实际可用高度。保留面板标题和入口，搜索随结果滚动。 */
+@container progress (max-height: 270px) {
+  .progress-toolbar,
+  .progress-footer {
+    padding-block: 1px;
+  }
+
+  .progress-section-tools {
+    position: static;
+  }
+
+  .progress-row {
+    scroll-margin-top: 0;
+  }
+
+  .progress-feed {
+    padding-bottom: 3px;
+  }
 }

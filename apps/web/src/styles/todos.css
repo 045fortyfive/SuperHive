@@ -1,128 +1,201 @@
 .todos {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.todo-tools {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
+  padding: 4px 12px 8px;
+  --control-row-min: 110px;
 }
-.todo-hint,
-.todo-empty,
-.todo-meta {
-  color: var(--text-secondary);
-  font-size: var(--text-xs);
-}
-.todo-hint,
-.todo-empty {
-  margin: 0 8px;
-  line-height: 1.6;
-}
-.todo-heading,
-.todo-actions {
+
+.todo-filters {
   display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.todo-add {
-  margin: 0 8px 4px;
-}
-.todo-order {
-  display: flex;
-  flex: 0 0 auto;
-  opacity: 0;
-}
-.todo-row:hover .todo-order,
-.todo-row:focus-within .todo-order {
-  opacity: 1;
-}
-.todo-menu-trigger {
-  flex: 0 0 auto;
-}
-@media (hover: none) {
-  .todo-order {
-    opacity: 1;
-  }
-}
-.todo-actions {
   flex-wrap: wrap;
+  gap: 0 14px;
 }
-.todo-row:focus-within {
-  background: var(--bg-hover);
+
+.todo-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 0 0 2px;
+  border: 0;
+  color: var(--chat-meta);
+  background: transparent;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
 }
-.todos .progress-dot {
-  background: var(--text-secondary);
-  border-radius: 2px;
+
+.todo-filter:hover,
+.todo-filter[aria-pressed="true"] {
+  color: var(--chat-ink);
 }
+
+.todo-filter[aria-pressed="true"] {
+  padding-bottom: 0;
+  border-bottom: 2px solid currentColor;
+  font-weight: var(--weight-semibold);
+}
+
+.todo-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.todo-scroll {
+  padding: 0 12px 12px;
+}
+
 .todo-list {
   list-style: none;
   margin: 0;
   padding: 0;
 }
+
 .todo-item {
-  min-width: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 0 8px;
+  padding-inline: 4px;
 }
+
+.todo-item + .todo-item {
+  border-top: 1px solid var(--border-light);
+}
+
+.todo-check {
+  display: flex;
+  padding-top: 14px;
+}
+
+.todo-details > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-block: 12px;
+}
+
+.todo-details > summary > svg {
+  order: 1;
+  margin-left: auto;
+  color: var(--chat-meta);
+}
+
 .todo-title {
-  flex: 1;
-  min-width: 0;
-  overflow-wrap: anywhere;
+  font-size: var(--text-sm);
   font-weight: var(--weight-medium);
+  overflow-wrap: anywhere;
 }
+
+.todo-details:not([open]) .todo-title {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
 .todo-item.completed .todo-title {
-  color: var(--text-secondary);
+  color: var(--chat-meta);
   text-decoration: line-through;
 }
-.todo-notes {
-  white-space: pre-wrap;
+
+.todo-detail {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 10px;
+  margin-bottom: 10px;
+  border-radius: var(--radius-md);
+  background: var(--chat-muted);
   overflow-wrap: anywhere;
-  font-size: var(--text-xs);
-  max-height: 180px;
-  overflow: auto;
 }
+
+.todo-hint,
+.todo-empty,
+.todo-meta {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--chat-meta);
+  font-size: var(--text-xs);
+}
+
+.todo-empty {
+  padding: 12px 4px;
+}
+
 .todo-meta {
   display: flex;
-  flex-wrap: nowrap;
-  gap: 2px 0;
-  margin: 4px 0 0;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
 }
-.todo-meta > span {
-  display: inline-flex;
-  align-items: baseline;
-  min-width: 0;
-  flex: 0 1 auto;
+
+.todo-notes {
+  margin: 0;
+  white-space: pre-wrap;
+  line-height: 1.6;
+  font-size: var(--text-sm);
 }
-.todo-meta > .todo-source {
-  flex: 0 0 auto;
+
+.todo-order {
+  display: flex;
+  margin-left: auto;
 }
-.todo-attribution {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+
+.todo-actions:not(:has(.todo-order)) .todo-menu-trigger {
+  margin-left: auto;
 }
-.todo-meta > span + span::before {
-  content: "·";
-  margin-inline: 5px;
-}
+
 .todo-edit,
 .todo-handoff {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
-  margin-top: 8px;
 }
+
 .todo-edit label,
-.todo-edit .todo-field,
-.todo-handoff .todo-field {
+.todo-field {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
   font-size: var(--text-xs);
 }
-.todo-completed summary {
-  cursor: pointer;
-  font-size: var(--text-xs);
-  color: var(--text-secondary);
-}
-.todo-completed {
-  margin: 2px 8px 0;
-}
-.todo-completed .todo-row {
-  padding-inline: 2px;
-}
+
 .todo-error {
-  color: var(--danger);
+  grid-column: 1 / -1;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--chat-danger);
   font-size: var(--text-xs);
+}
+
+/* 短面板只固定返回栏，让添加、错误提示和列表共用一个滚动区。 */
+@container progress (max-height: 270px) {
+  .todos {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+  }
+
+  .todo-tools {
+    flex: none;
+    gap: 4px;
+    padding-block: 2px;
+  }
+
+  .todos .todo-scroll {
+    flex: none;
+    overflow: visible;
+    overscroll-behavior: auto;
+    scrollbar-gutter: auto;
+  }
 }

@@ -395,6 +395,47 @@ describe("room to-dos", () => {
     expect((await handoff()).statusCode).toBe(409);
   });
 
+  it("confirms a lost handoff response without overwriting a later edit or reassignment", async () => {
+    const { app, add, join, owner } = await start();
+    const agent = await join("worker", "agent");
+    const todo = await add();
+    const url = `/api/rooms/general/todos/${todo.id}`;
+    const send = (clientMessageId: string, expectedAssigneeId?: string | null) =>
+      app.inject({
+        method: "POST",
+        url: `${url}/handoff`,
+        headers: OWNER,
+        payload: { username: "owner", agentId: agent.self.id, clientMessageId, expectedAssigneeId },
+      });
+    const first = await send("original", null);
+    expect(first.statusCode).toBe(200);
+    await agent.peer.next((event) => event.type === "agent.mentioned");
+    const edit = await app.inject({
+      method: "PATCH",
+      url,
+      headers: OWNER,
+      payload: { title: "Updated", notes: "Keep this", assigneeId: owner.self.id },
+    });
+    expect(edit.statusCode).toBe(200);
+    for (const expected of [null, undefined]) {
+      const retry = await send("original", expected);
+      expect(retry.statusCode).toBe(200);
+      expect(retry.json().message.id).toBe(first.json().message.id);
+      expect(retry.json().todo).toEqual(edit.json().todo);
+    }
+    // 首次请求根本没抵达时，原负责人已经变化也不能强行派发。
+    expect((await send("undelivered", null)).statusCode).toBe(409);
+    const list = await app.inject({
+      method: "GET",
+      url: "/api/rooms/general/todos",
+      headers: OWNER,
+    });
+    expect(list.json().todos).toEqual([edit.json().todo]);
+    const marker = await add({ title: "End of test" });
+    await agent.peer.next((event) => event.type === "todo.updated" && event.todo.id === marker.id);
+    expect(agent.peer.events.filter((event) => event.type === "agent.mentioned")).toHaveLength(0);
+  });
+
   it("exposes room-bound MCP list, add and completion tools", async () => {
     const { join, port } = await start();
     const agent = await join("worker", "agent");

@@ -10962,6 +10962,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           username: z.string().trim().min(1).max(32),
           agentId: z.string().uuid(),
           clientMessageId: z.string().min(1).max(100),
+          expectedAssigneeId: z.string().uuid().nullable().optional(),
           locale: z.enum(["zh-CN", "en"]).default("zh-CN"),
         })
         .safeParse(request.body);
@@ -10981,14 +10982,21 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         const todo = database.getTodo(params.data.roomId, params.data.todoId);
         if (todo.completed)
           throw new HiveError("TODO_COMPLETED", serverText("error.todo.completed"));
+        const clientMessageId = createHash("sha256")
+          .update(`todo:${todo.id}:${agent.id}:${body.data.clientMessageId}`)
+          .digest("hex");
+        // 回执丢失时只确认原消息。即使期间已改派，也不能再写一次负责人。
+        const previous = database.findMessageByClientId(human.id, clientMessageId);
+        if (previous) return { todo, message: previous };
+        const { expectedAssigneeId } = body.data;
+        if (expectedAssigneeId !== undefined && expectedAssigneeId !== todo.assigneeId)
+          throw new HiveError("TODO_CONFLICT", serverText("error.todo.conflict"));
         const source = todo.sourceMessageId ? database.getMessage(todo.sourceMessageId) : undefined;
         const content = `@${agent.username} ${renderServerText(serverText("todo.handoff", { title: todo.title.replaceAll("@", "＠") }), body.data.locale)}`;
         const { message } = createAndDispatchMessage(human, {
           content,
           todoHandoff: { todoId: todo.id, notes: todo.notes },
-          clientMessageId: createHash("sha256")
-            .update(`todo:${todo.id}:${agent.id}:${body.data.clientMessageId}`)
-            .digest("hex"),
+          clientMessageId,
           ...(source && !source.deletedAt ? { replyToMessageId: source.id } : {}),
         });
         const updated = database.updateTodo(todo.roomId, todo.id, { assigneeId: agent.id });

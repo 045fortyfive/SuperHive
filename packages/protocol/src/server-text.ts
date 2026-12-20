@@ -44,6 +44,10 @@ export const serverTexts = {
     zh: "已完成的待办不能交给 Agent，请先重新打开。",
     en: "Reopen the completed to-do before handing it to an agent.",
   },
+  "error.todo.conflict": {
+    zh: "负责人已变更，请取消后重新选择。",
+    en: "The assignee changed. Cancel and select an agent again.",
+  },
   "error.whiteboard.conflict": {
     zh: "白板事项已变化，请刷新后重新选择。",
     en: "The whiteboard items changed. Refresh and select them again.",
