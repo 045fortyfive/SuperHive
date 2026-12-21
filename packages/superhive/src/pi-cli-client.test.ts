@@ -1005,6 +1005,32 @@ describe("PiCliResponder", () => {
     expect(reply.compacted).toBe(true);
   });
 
+  it("keeps going when a tool call only names the MCP namespace", async () => {
+    const { responder } = setup({}, (fake) => {
+      fake.onPrompt = (pi) => {
+        pi.emit({
+          type: "tool_execution_start",
+          toolCallId: "t1",
+          toolName: "mcp__hive",
+          args: {},
+        });
+        pi.emit({ type: "tool_execution_end", toolCallId: "t1", toolName: "mcp__hive", isError: true });
+        pi.answer("done");
+      };
+    });
+    const progress: string[] = [];
+    const steps: string[] = [];
+    const reply = await responder.reply(
+      input({
+        onProgress: (text) => progress.push(text),
+        onTrace: (step) => steps.push(`${step.kind}:${step.summary ?? ""}`),
+      }),
+    );
+    expect(reply.text).toBe("done");
+    expect(steps).toContain("tool:mcp__hive");
+    expect(progress).toContain("调用工具：mcp__hive");
+  });
+
   it("classifies model errors and stops when asked", async () => {
     const failing = setup({}, (fake) => {
       fake.onPrompt = (pi) =>

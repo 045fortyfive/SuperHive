@@ -51,6 +51,9 @@ describe("execution trace", () => {
     expect(step.text).toHaveLength(2000);
     expect(claudeToolSummary("Grep", { pattern: "TODO", path: "src" })).toBe("TODO  in src");
     expect(claudeToolSummary("mcp__hive__hive_board_update", {})).toBe("hive_board_update");
+    // 只叫了命名空间、没带工具名：原样返回，不能是 undefined（会把进度显示弄崩）
+    expect(claudeToolSummary("mcp__hive", {})).toBe("mcp__hive");
+    expect(claudeToolSummary("mcp__other", {})).toBe("mcp__other");
   });
 
   it("turns Claude stream-json into ordered steps: thinking, interim text, tool start and result", () => {

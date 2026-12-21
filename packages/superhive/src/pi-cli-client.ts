@@ -409,7 +409,8 @@ const EXTENSION_TOOL = "pi 扩展";
 const ABORT_GRACE_MS = 15_000;
 
 function truncate(text: string, max: number): string {
-  const line = text.replace(/\s+/g, " ").trim();
+  // 上游字段偶尔是 undefined：这里一律当空串，别让进度显示把整轮对话崩掉
+  const line = String(text ?? "").replace(/\s+/g, " ").trim();
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
 

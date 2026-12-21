@@ -564,8 +564,10 @@ export function claudeToolSummary(name: string, input: Record<string, unknown>):
   }
   if (name.startsWith("mcp__")) {
     const [, server, tool] = name.split("__");
+    // 只有命名空间、没有工具名（模型偶尔会这么叫）：原样显示，别返回 undefined 把调用方弄崩
+    if (!server || !tool) return name;
     // Hive 自己的工具不必再带服务名
-    const label = server === "hive" ? tool! : `${server}.${tool}`;
+    const label = server === "hive" ? tool : `${server}.${tool}`;
     return pick ? `${label}  ${pick}` : label;
   }
   return pick ?? "";
